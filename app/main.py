@@ -94,8 +94,8 @@ def _load_settings_raw() -> Dict[str, Any]:
         "ansible_user": "ansible",
         "ansible_port": 22,
         "ai_flavor": "OpenAI-Compatible",
-        "ai_model": "gpt-4.1",
-        "ai_url": "https://api.openai.com/v1",
+        "ai_model": "qwen2.5-coder:7b",
+        "ai_url": "http://10.0.2.17:3000/api",
         "inject_guardrails": True,
         "git_provider": "gitea",
         "git_repo_url": "",
@@ -147,7 +147,8 @@ async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[
     if not api_key and "ollama" not in settings.get("ai_url", "").lower():
         raise HTTPException(400, "AI API key is not configured in Settings.")
 
-    async with httpx.AsyncClient(timeout=90.0) as client:
+    # 120-second timeout accommodates cold-loading local models into RAM/VRAM
+    async with httpx.AsyncClient(timeout=120.0) as client:
         if flavor == "Google Gemini":
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
             contents = [
@@ -181,12 +182,22 @@ async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[
                 raise HTTPException(r.status_code, f"Anthropic error: {r.text}")
             return r.json()["content"][0]["text"]
 
+        # OpenAI-Compatible / Open WebUI / Ollama / LiteLLM
         base = (settings.get("ai_url") or "https://api.openai.com/v1").rstrip("/")
+        # URL normalization: prevent 405 Method Not Allowed if user provided root port
+        if base.endswith(":3000"):
+            base += "/api"
+        elif base.endswith(":11434") or base.endswith(":4000"):
+            base += "/v1"
+
         headers = {"Authorization": f"Bearer {api_key or 'ollama'}", "Content-Type": "application/json"}
         full_msgs = [{"role": "system", "content": system_prompt}] + messages
         r = await client.post(f"{base}/chat/completions", headers=headers, json={"model": model, "messages": full_msgs, "temperature": 0.2})
         if r.status_code >= 400:
-            raise HTTPException(r.status_code, f"AI API error: {r.text}")
+            hint = ""
+            if r.status_code == 405:
+                hint = " (Check your API Base URL: Open WebUI usually requires '/api' at the end, Ollama/LiteLLM requires '/v1')"
+            raise HTTPException(r.status_code, f"AI API error: {r.text}{hint}")
         return r.json()["choices"][0]["message"]["content"]
 
 
@@ -481,7 +492,8 @@ async def test_semaphore():
 
 
 async def _probe_host(ip_str: str, sem: asyncio.Semaphore) -> Optional[Dict[str, Any]]:
-    ports_to_check = [22, 2375, 2376, 8006, 8007]
+    # Port probes: SSH, Docker API, Proxmox VE/PBS, and Local AI servers (Ollama, LiteLLM, Open WebUI, LocalAI/vLLM)
+    ports_to_check = [22, 2375, 2376, 8006, 8007, 11434, 4000, 3000, 8000]
     open_ports: List[int] = []
     async with sem:
         for p in ports_to_check:
@@ -495,14 +507,43 @@ async def _probe_host(ip_str: str, sem: asyncio.Semaphore) -> Optional[Dict[str,
                 pass
     if not open_ports:
         return None
-    role = "Linux / SSH Host"
+
+    roles: List[str] = []
+    ai_endpoint: Optional[str] = None
+
     if 8006 in open_ports:
-        role = "Proxmox VE"
-    elif 8007 in open_ports:
-        role = "Proxmox Backup Server"
-    elif 2375 in open_ports or 2376 in open_ports:
-        role = "Docker Host"
-    return {"ip": ip_str, "ports": open_ports, "role": role}
+        roles.append("Proxmox VE")
+    if 8007 in open_ports:
+        roles.append("Proxmox Backup Server")
+    if 2375 in open_ports or 2376 in open_ports:
+        roles.append("Docker Host")
+
+    # Local AI server detection
+    if 11434 in open_ports:
+        roles.append("Ollama (AI :11434)")
+        ai_endpoint = f"http://{ip_str}:11434/v1"
+    if 4000 in open_ports:
+        roles.append("LiteLLM (AI :4000)")
+        if not ai_endpoint:
+            ai_endpoint = f"http://{ip_str}:4000/v1"
+    if 3000 in open_ports:
+        roles.append("Open WebUI / Web (:3000)")
+        if not ai_endpoint:
+            ai_endpoint = f"http://{ip_str}:3000/api"
+    if 8000 in open_ports and not any("AI" in r for r in roles):
+        roles.append("LocalAI / vLLM (:8000)")
+        if not ai_endpoint:
+            ai_endpoint = f"http://{ip_str}:8000/v1"
+
+    if not roles and 22 in open_ports:
+        roles.append("Linux / SSH Host")
+
+    return {
+        "ip": ip_str,
+        "ports": open_ports,
+        "role": " · ".join(roles) if roles else "Active Host",
+        "ai_endpoint": ai_endpoint,
+    }
 
 
 @app.post("/api/network/scan")
