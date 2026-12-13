@@ -7,97 +7,103 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Ansible_Core-2.16+-EE0000?style=flat-square&logo=ansible&logoColor=white" alt="Ansible Core 2.16+">
   <img src="https://img.shields.io/badge/Python-3.12+-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+">
-  <img src="https://img.shields.io/badge/FastAPI-Modern_Backend-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI">
-  <img src="https://img.shields.io/badge/BYO--AI-Ollama_|_LiteLLM_|_Claude_|_Gemini-E09132?style=flat-square" alt="BYO-AI">
+  <img src="https://img.shields.io/badge/FastAPI-Backend-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI">
+  <img src="https://img.shields.io/badge/BYO--AI-Ollama_|_LiteLLM_|_Open_WebUI_|_Claude_|_Gemini-E09132?style=flat-square" alt="BYO-AI">
   <img src="https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square" alt="License: MIT">
+</p>
+
+<p align="center">
+  <img src="images/main.png" alt="Playbook Studio Main Workbench" width="100%">
 </p>
 
 ---
 
 ## Overview
 
-**Playbook Studio** bridges the gap between raw text editors and complex automation stacks. It was created out of real-world trials across production fleets and complex homelabs—built specifically to eliminate common failure modes (such as interactive APT prompts, dropped WAN sockets, broken reboot rescue logic, and Cloudflare WAF blocks).
+**Playbook Studio** is a self-hosted automation studio that streamlines authoring, linting, testing, and maintaining Ansible playbooks. Built from real-world homelab and production deployments, it eliminates common automation failure modes—such as interactive APT prompts, dropped WAN sockets, broken reboot rescue logic, and Cloudflare WAF blocks—before playbooks ever hit your servers.
 
-Instead of relying on fragile shell snippets or single-line commands, Playbook Studio combines an **Industrial 3-Pane Workbench**, a **Deterministic Best-Practice Linter**, and a **Bring-Your-Own-AI Assistant** that can turn simple descriptions into robust, non-interactive playbooks that work seamlessly on CLI or inside Semaphore UI.
-
----
-
-## Visual Interface Simulation
-
-### 1. The 3-Zone Studio Workbench
-```text
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ [PS] Playbook Studio                     Mode: [Hold my hands]   AI: [OpenAI-Compatible]                       │
-├───────────────────────┬─────────────────────────────────────────────────┬──────────────────────────────────────┤
-│ [+ New Playbook]      │ [1. Idea]  [2. Specifics]  [3. Setup]  [4. Export]      │ [Playbook YAML] [Inventory / Vars]   │
-│ [Filter playbooks...] ├─────────────────────────────────────────────────┼──────────────────────────────────────┤
-│                       │ STEP 1 — DESCRIBE GOAL & TARGETS                │ ---                                  │
-│ SAVED SESSIONS        │ Description:                                    │ - name: Check host reachability      │
-│ ▸ update-pve-nucs.yml │ [Update Debian/Ubuntu hosts non-interactively, ]│   hosts: all                         │
-│   Updates · PVE       │ [skip offline nodes, and send Gotify summary... ]│   gather_facts: false                │
-│ ▸ dockhand-sync.yaml  │                                                 │   tasks:                             │
-│   Docker · Compose    │ Filename: [update-debian-ubuntu-hosts.yml     ] │     - block:                         │
-│ ▸ harden-ssh-ufw.yml  │ Repo Path: [playbooks/personal/update-hosts.yml] │         - name: Wait for connection  │
-│   Security · UFW      │ Target Group: [linux_hosts                    ] │           ansible.builtin.wait_...   │
-│ ▸ init-pve-node.yml   │                                                 │             timeout: 10              │
-│   Bootstrap · PVE     │ Mentioned Hosts Detected:                       │             check_mode: false        │
-│                       │   web-01  -> [10.0.1.20                       ] │                                      │
-│                       │   db-01   -> [10.0.1.21                       ] │ ------------------------------------ │
-│                       │                                  [Save & Next →]│ LINT & HOMELAB GUARDRAILS            │
-│                       ├─────────────────────────────────────────────────┤ [OK]  Deterministic rules passed     │
-│                       │ CONTINUOUS REFINEMENT CHAT                      │ [OK]  ansible_facts['...'] FQCN      │
-│                       │ User: Skip offline servers cleanly.             │ [OK]  check_mode: false on probe     │
-│ ───────────────────── │ AI: Added 10s wait_for_connection + group_by.   │ [OK]  Cloudflare User-Agent set      │
-│ Mode: [Hold my hands] │                                                 ├──────────────────────────────────────┤
-│ [Getting Started]     │ [Paste Semaphore error log or prompt...] [Send] │ [Copy] [Download .yml] [Push to Git] │
-│ [Settings]            │                                                 │                                      │
-└───────────────────────┴─────────────────────────────────────────────────┴──────────────────────────────────────┘
-```
-
-### 2. Multi-VLAN Host & Local AI Scanner
-```text
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ Multi-VLAN Host & AI Discovery Scanner                                                   [Scan Networks]       │
-├────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ Probing TCP 22 (SSH), 2375/2376 (Docker), 8006 (PVE), 8007 (PBS), and Local AI (11434, 4000, 3000, 8000)...   │
-│ Target Subnets: [10.0.1.0/24, 10.0.2.0/24                                                                    ] │
-├─────────────────┬───────────────────────────┬───────────────────────────────────────┬──────────────────────────┤
-│ IP ADDRESS      │ OPEN PORTS                │ DETECTED ROLE                         │ ACTION                   │
-├─────────────────┼───────────────────────────┼───────────────────────────────────────┼──────────────────────────┤
-│ 10.0.1.7        │ 22, 8006                  │ Proxmox VE                            │                          │
-│ 10.0.1.10       │ 22, 8007                  │ Proxmox Backup Server                 │                          │
-│ 10.0.2.17       │ 22, 2375, 3000            │ Docker Host · Open WebUI (:3000)      │ [Use as AI Endpoint]     │
-│ 10.0.2.19       │ 22, 2375, 11434           │ Docker Host · Ollama (:11434)         │ [Use as AI Endpoint]     │
-│ 10.0.2.33       │ 22, 2375, 4000            │ Docker Host · LiteLLM (:4000)         │ [Use as AI Endpoint]     │
-└─────────────────┴───────────────────────────┴───────────────────────────────────────┴──────────────────────────┘
-```
+Whether you run plain `ansible-playbook` on the CLI or orchestrate hundreds of tasks through **Semaphore UI**, Playbook Studio provides an intuitive 4-step workflow backed by external AI and real-time deterministic guardrails.
 
 ---
 
-## Core Features
+## Visual Tour
 
-- **No AI Lock-In (BYO-AI)**: Connect your favorite model endpoint:
-  - **OpenAI-Compatible**: Works with local **Ollama**, **LiteLLM**, **Open WebUI**, **LocalAI**, or commercial APIs like **OpenAI** and **OpenRouter**. Includes automatic URL normalization (e.g., auto-resolving `:3000/api` for Open WebUI).
-  - **Google Gemini**: Direct API integration (`gemini-2.5-pro`, `gemini-2.5-flash`).
-  - **Anthropic Claude**: Direct API integration (`claude-sonnet-4-5`, `claude-opus-4-5`).
-- **Deterministic Homelab Guardrails**: Built-in linter enforcing hard-learned reliability patterns:
-  - Enforces `ansible_facts['...']` (blocks deprecated `ansible_*` variables before Ansible 2.24 removal).
-  - Enforces `check_mode: false` on reachability checks to ensure Semaphore **Dry Run (`--check`)** functions properly.
-  - Injects `ignore_unreachable: true` on reboot tasks to prevent connection drops from bypassing `rescue` blocks.
-  - Enforces non-interactive APT flags (`UCF_FORCE_CONFFOLD=1`, `NEEDRESTART_MODE=a`) and prevents unsupported `exclude:` options on APT modules.
-  - Automatically adds custom `User-Agent` headers to notifications behind Cloudflare Tunnels (preventing HTTP 403 blocks).
-  - Protects Proxmox VE/PDM nodes by enforcing `prohibit-password` rather than breaking cluster migrations with `PermitRootLogin no`.
-- **4-Step Progressive Disclosure Stepper**:
-  - **Step 1 (Idea & Targets)**: Describe your playbook in natural language. Automatically extracts mentioned hostnames, generates clean filenames, and builds inventory templates.
-  - **Step 2 (Specifics Form)**: AI-generated interactive switches (e.g., reachability checks, dry-run safety, reboot handling).
-  - **Step 3 (Prerequisites Checklist)**: Tells you exactly what to configure in Semaphore Variable Groups (Extra vs. Secrets vs. Environment), Key Store, and Inventory.
-  - **Step 4 (Review & Export)**: Syntax validation, real-time diffing, one-click Git commits, and Semaphore sync.
-- **3-Tier Automation Modes**:
-  - `Do it all for me`: Fully automates repository initialization, commits, and Semaphore configuration via API.
-  - `Hold my hands`: Interactive step-by-step guidance with live connectivity testing before execution.
-  - `Tell me what to do`: Generates pure YAML and actionable manual setup instructions.
-- **Apprise-Style Session Management**: Each playbook maintains its own independent history, inventory context, specific switches, and refinement chat log. Temporary drafts never clutter your saved list.
-- **Multi-VLAN Network Scanner**: Concurrent async TCP prober capable of mapping hypervisors, containers, and local AI servers across routed subnets.
+### 1. Main Workbench
+The interface features an industrial 3-zone layout: an Apprise-style session manager on the left, a guided step builder and continuous refinement chat in the center, and a live YAML editor with a real-time linter on the right.
+
+<p align="center">
+  <img src="images/main.png" alt="Playbook Studio Workbench" width="95%">
+</p>
+
+---
+
+### 2. Guided 4-Step Playbook Builder
+
+```text
+[1. Idea & Targets] ──▶ [2. Specific Requirements] ──▶ [3. Ansible / Semaphore Setup] ──▶ [4. Review, Lint & Push]
+```
+
+- **Step 1 (Idea & Targets)**: Describe your playbook goal in plain English. The studio parses mentioned hostnames, suggests inventory groups, and auto-generates a clean filename.
+- **Step 2 (Specific Requirements)**: AI-driven toggles let you configure reachability probes, non-interactive APT parameters, firmware/kernel detection, and Cloudflare-safe headers without writing manual boilerplate.
+
+<p align="center">
+  <img src="images/specifics.png" alt="Step 2 - Specific Requirements" width="85%">
+</p>
+
+- **Step 3 (Ansible / Semaphore Prerequisites)**: Generates the exact checklist needed before running the playbook—including Variable Groups (Extra vs. Secrets vs. Environment), Key Store configurations, and inventory settings. Includes an inline **Test Connection** button for connected instances.
+
+<p align="center">
+  <img src="images/ansible.png" alt="Step 3 - Ansible / Semaphore Setup" width="85%">
+</p>
+
+- **Step 4 (Review, Lint & Push)**: Inspect the generated playbook, verify compliance against production guardrails, and commit directly to your Git repository or download the `.yml` file.
+
+<p align="center">
+  <img src="images/review.png" alt="Step 4 - Review and Export" width="85%">
+</p>
+
+---
+
+### 3. Real-Time Editor & Guardrail Linter
+The right-hand pane provides tabbed access to the playbook YAML and generated inventory definitions. A live background linter checks for syntax errors, deprecations, and custom production guardrails as you type.
+
+<p align="center">
+  <img src="images/playbook-yaml.png" alt="Playbook YAML Editor" width="75%">
+</p>
+
+---
+
+### 4. Getting Started Wizard & Multi-VLAN Scanner
+Configure your environment with choice-driven setup paths for Semaphore UI, Gitea/GitHub repositories, and existing playbooks. Includes a concurrent TCP network scanner that probes subnets for hypervisors (Proxmox VE/PBS), Docker engines, and local AI servers (Ollama, LiteLLM, Open WebUI).
+
+<p align="center">
+  <img src="images/getting-started.png" alt="Getting Started Wizard" width="90%">
+</p>
+
+---
+
+### 5. BYO-AI Settings & Appearance
+Connect your own AI backend (Open WebUI, Ollama, LiteLLM, Google Gemini, or Anthropic Claude) with encrypted local secret storage. Customize the UI theme, density, accent color, and default SSH parameters.
+
+<p align="center">
+  <img src="images/settings.png" alt="Settings Page" width="90%">
+</p>
+
+---
+
+## Production Guardrails
+
+Playbook Studio automatically checks and enforces battle-tested reliability patterns:
+
+| Rule Code | Severity | Description |
+| :--- | :--- | :--- |
+| `injected-facts` | **Warning** | Flags top-level `ansible_*` variables and enforces `ansible_facts['...']` syntax for Ansible 2.24+ compatibility. |
+| `dry-run-reachability` | **Warning** | Flags `wait_for_connection` tasks missing `check_mode: false` (which causes Semaphore `--check` Dry Runs to skip reachability). |
+| `apt-exclude-unsupported` | **Error** | Flags unsupported `exclude:` options on `ansible.builtin.apt` and guides you to use `apt-mark hold/unhold` inside a `block`/`always`. |
+| `reboot-unreachable` | **Warning** | Ensures `ansible.builtin.reboot` has `ignore_unreachable: true` so failed reboots don't bypass error handlers. |
+| `cloudflare-user-agent` | **Warning** | Enforces custom `User-Agent` headers on HTTPS `uri` tasks to prevent Cloudflare WAF Error 1010 blocks. |
+| `folded-multiline-alert` | **Warning** | Flags `>-` scalar folded block formatting in notifications, enforcing `\|-` so alert line breaks are preserved. |
+| `proxmox-root-ssh` | **Warning** | Prevents applying `PermitRootLogin no` to Proxmox VE hosts (which breaks cluster corosync & PDM migrations; enforces `prohibit-password`). |
 
 ---
 
@@ -124,7 +130,7 @@ Instead of relying on fragile shell snippets or single-line commands, Playbook S
          TZ: America/New_York
          PORT: "8420"
          PS_DATA_DIR: /data
-         # PS_SECRET_KEY: "" # Optional: specify a custom 44-character Fernet key
+         # PS_SECRET_KEY: "" # Optional: set custom 44-character Fernet key
        volumes:
          - ./data:/data
    ```
@@ -148,7 +154,7 @@ cd /opt/playbook-studio
 sudo bash install-lxc.sh
 ```
 
-The script sets up a dedicated system user, creates an isolated Python virtual environment, installs system dependencies (`git`, `curl`, `ansible-lint`), and registers a persistent `systemd` service (`playbook-studio.service`).
+This sets up a dedicated system user, creates an isolated Python virtual environment, installs system dependencies (`git`, `curl`, `ansible-lint`), and registers a persistent `systemd` service (`playbook-studio.service`).
 
 ---
 
@@ -170,7 +176,7 @@ The script sets up a dedicated system user, creates an isolated Python virtual e
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `PORT` | `8420` | Web server listening port |
-| `PS_DATA_DIR` | `/data` | Directory where SQLite database and keys are stored |
+| `PS_DATA_DIR` | `/data` | Directory where SQLite database and encryption keys are stored |
 | `PS_SECRET_KEY` | *(Auto-generated)* | 32-byte base64-encoded Fernet key used to encrypt API tokens at rest |
 | `TZ` | `America/New_York` | Container system timezone |
 
@@ -179,7 +185,7 @@ The script sets up a dedicated system user, creates an isolated Python virtual e
 Playbook Studio encrypts all external API tokens (AI keys, Git personal access tokens, Semaphore bearer tokens, and notification webhooks) in a local SQLite database (`studio.db`) using **AES-128-CBC with HMAC authentication (Fernet)**.
 
 - **Automatic Key Generation**: If `PS_SECRET_KEY` is not explicitly set, a cryptographically secure key is generated upon first boot and stored in `/data/.secret.key` with restricted `0600` permissions.
-- **Manual Key Specification**: To manage your key externally via password manager:
+- **Manual Key Specification**: To manage your key externally via a password manager:
   ```bash
   python3 -c 'import secrets, base64; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())'
   ```
@@ -209,22 +215,6 @@ Navigate to **Settings** &rarr; **BYO-AI Provider**:
 
 ### Commercial APIs (Claude / Gemini / OpenAI)
 - Select the provider from the dropdown, supply your standard API key, and choose your preferred model name.
-
----
-
-## Production Guardrail Rules Reference
-
-The internal linter runs automatically on keystroke and before Git operations:
-
-| Rule Code | Severity | Description |
-| :--- | :--- | :--- |
-| `injected-facts` | **Warning** | Flags top-level `ansible_*` variables and enforces `ansible_facts['...']` syntax for Ansible 2.24 compatibility. |
-| `dry-run-reachability` | **Warning** | Flags `wait_for_connection` tasks missing `check_mode: false` (which causes Dry Run `--check` to skip reachability). |
-| `apt-exclude-unsupported` | **Error** | Flags unsupported `exclude:` options on `ansible.builtin.apt` and guides user to `apt-mark hold/unhold`. |
-| `reboot-unreachable` | **Warning** | Ensures `ansible.builtin.reboot` has `ignore_unreachable: true` so failed reboots don't bypass error handlers. |
-| `cloudflare-user-agent` | **Warning** | Enforces custom `User-Agent` headers on HTTPS `uri` tasks to prevent Cloudflare WAF Error 1010 blocks. |
-| `folded-multiline-alert` | **Warning** | Flags `>-` scalar folded block formatting in notifications, enforcing `\|-` so alert line breaks are preserved. |
-| `proxmox-root-ssh` | **Warning** | Prevents applying `PermitRootLogin no` to Proxmox VE hosts (which breaks cluster corosync & PDM migrations). |
 
 ---
 
