@@ -4,6 +4,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import sqlite3
 import time
 from pathlib import Path
@@ -199,6 +200,8 @@ async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[
         return r.json()["choices"][0]["message"]["content"]
 
 
+# -------------------- Models --------------------
+
 class SessionIn(BaseModel):
     id: str
     name: str
@@ -253,6 +256,26 @@ class GitCreateRepoIn(BaseModel):
 class ScanIn(BaseModel):
     cidrs: str
 
+
+class SshCheckIn(BaseModel):
+    host: str
+    port: int = 22
+    user: str = "root"
+    password: Optional[str] = None
+
+
+class DeployStackIn(BaseModel):
+    app: str  # semaphore | gitea
+    method: str  # docker | lxc | truenas
+    host: str
+    ssh_port: int = 22
+    ssh_user: str = "root"
+    ssh_password: Optional[str] = None
+    web_port: int = 3000
+    storage_path: Optional[str] = None
+
+
+# -------------------- Routes --------------------
 
 @app.get("/")
 def serve_index():
@@ -558,3 +581,165 @@ async def network_scan(body: ScanIn):
     results = await asyncio.gather(*[_probe_host(ip, sem) for ip in ips])
     found = [r for r in results if r is not None]
     return {"hosts": found, "scanned": len(ips)}
+
+
+# -------------------- SSH Probe & Deployment Execution --------------------
+
+@app.post("/api/stack/check-ssh")
+async def check_ssh(body: SshCheckIn):
+    # Step 1: Fast TCP port 22 probe
+    try:
+        conn = asyncio.open_connection(body.host, body.port)
+        _, writer = await asyncio.wait_for(conn, timeout=2.0)
+        writer.close()
+        await writer.wait_closed()
+        port_open = True
+    except Exception:
+        port_open = False
+
+    if not port_open:
+        return {
+            "port_open": False,
+            "auth_ok": False,
+            "message": f"Port {body.port} is closed or unreachable on {body.host}.",
+            "bootstrap_cmd_vm": "sudo apt update && sudo apt install -y openssh-server curl && sudo systemctl enable --now ssh",
+            "bootstrap_cmd_pve_lxc": "apt update && apt install -y openssh-server sudo curl && systemctl enable --now ssh",
+        }
+
+    # Step 2: Test SSH authentication if password or user provided
+    auth_ok = False
+    auth_msg = ""
+    cmd = [
+        "ssh", "-o", "BatchMode=no" if body.password else "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+        "-o", "ConnectTimeout=5", "-p", str(body.port),
+        f"{body.user}@{body.host}", "echo 'SSH_AUTH_SUCCESS'"
+    ]
+    if body.password:
+        cmd = ["sshpass", "-p", body.password] + cmd
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+        stdout, stderr = await proc.communicate()
+        if "SSH_AUTH_SUCCESS" in stdout.decode("utf-8", "replace"):
+            auth_ok = True
+            auth_msg = "SSH authentication successful."
+        else:
+            auth_msg = stderr.decode("utf-8", "replace").strip() or "Authentication failed (bad password/key or root login disabled)."
+    except Exception as e:
+        auth_msg = str(e)
+
+    return {
+        "port_open": True,
+        "auth_ok": auth_ok,
+        "message": auth_msg,
+        "bootstrap_cmd_vm": "sudo apt update && sudo apt install -y openssh-server curl && sudo systemctl enable --now ssh",
+        "bootstrap_cmd_pve_lxc": "apt update && apt install -y openssh-server sudo curl && systemctl enable --now ssh",
+    }
+
+
+@app.post("/api/stack/deploy")
+async def deploy_stack(body: DeployStackIn):
+    if not body.host:
+        raise HTTPException(400, "Target host is required.")
+
+    # Generate random encryption keys & tokens
+    fernet_key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
+    db_pass = secrets.token_hex(16)
+
+    # Build remote compose based on target app
+    if body.app == "semaphore":
+        compose_text = f"""services:
+  semaphore:
+    image: semaphoreui/semaphore:latest
+    container_name: semaphore
+    restart: unless-stopped
+    ports:
+      - "{body.web_port}:3000"
+    environment:
+      SEMAPHORE_DB_DIALECT: bolt
+      SEMAPHORE_ADMIN_NAME: Admin
+      SEMAPHORE_ADMIN_EMAIL: admin@localhost
+      SEMAPHORE_ADMIN_PASSWORD: admin
+      SEMAPHORE_ADMIN: admin
+      SEMAPHORE_ACCESS_KEY_ENCRYPTION: "{fernet_key}"
+      ANSIBLE_SSH_ARGS: "-o ServerAliveInterval=30 -o ServerAliveCountMax=3"
+      ANSIBLE_FORKS: "15"
+      TZ: America/New_York
+    volumes:
+      - ./data:/etc/semaphore
+"""
+        remote_dir = body.storage_path or f"/opt/{body.app}"
+    else:  # gitea
+        compose_text = f"""services:
+  server:
+    image: gitea/gitea:latest
+    container_name: gitea
+    restart: unless-stopped
+    environment:
+      - USER_UID=1000
+      - USER_GID=1000
+    volumes:
+      - ./data:/data
+      - /etc/timezone:/etc/timezone:ro
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - "{body.web_port}:3000"
+      - "2222:22"
+"""
+        remote_dir = body.storage_path or f"/opt/{body.app}"
+
+    # Build SSH command runner
+    ssh_prefix = [
+        "ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+        "-o", "ConnectTimeout=10", "-p", str(body.ssh_port)
+    ]
+    if body.ssh_password:
+        ssh_prefix = ["sshpass", "-p", body.ssh_password] + ssh_prefix
+    ssh_prefix.append(f"{body.ssh_user}@{body.host}")
+
+    async def run_remote(command_str: str) -> tuple[int, str]:
+        cmd = ssh_prefix + [command_str]
+        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        stdout, stderr = await proc.communicate()
+        out = (stdout + b"\n" + stderr).decode("utf-8", "replace").strip()
+        return proc.returncode, out
+
+    logs: List[str] = [f"[1/4] Connecting to {body.host}:{body.ssh_port} as {body.ssh_user}..."]
+
+    # 1. Create directory and ensure docker/compose exists
+    rc, out = await run_remote(f"mkdir -p {remote_dir} && which docker && (docker compose version || docker-compose version)")
+    if rc != 0:
+        return {"success": False, "logs": logs + [f"[FAIL] Docker or Docker Compose is not installed on {body.host}.", out]}
+    logs.append(f"[2/4] Directory {remote_dir} created; Docker verified.")
+
+    # 2. Write compose.yaml on remote host
+    b64_compose = base64.b64encode(compose_text.encode("utf-8")).decode("ascii")
+    rc, out = await run_remote(f"echo '{b64_compose}' | base64 -d > {remote_dir}/compose.yaml")
+    if rc != 0:
+        return {"success": False, "logs": logs + [f"[FAIL] Failed to write compose.yaml to {remote_dir}.", out]}
+    logs.append(f"[3/4] Wrote pre-tuned compose.yaml to {remote_dir}/compose.yaml.")
+
+    # 3. Pull and start container
+    rc, out = await run_remote(f"cd {remote_dir} && docker compose up -d")
+    if rc != 0:
+        # Fallback to legacy docker-compose if modern compose plugin is missing
+        rc, out = await run_remote(f"cd {remote_dir} && docker-compose up -d")
+        if rc != 0:
+            return {"success": False, "logs": logs + [f"[FAIL] 'docker compose up -d' failed in {remote_dir}.", out]}
+    logs.append(f"[4/4] Container started successfully. Web UI listening on http://{body.host}:{body.web_port}")
+
+    # Auto-record into Settings
+    if body.app == "semaphore":
+        save_settings({"semaphore_url": f"http://{body.host}:{body.web_port}", "semaphore_host": body.host})
+    elif body.app == "gitea":
+        save_settings({"gitea_host": body.host})
+
+    return {
+        "success": True,
+        "logs": logs,
+        "url": f"http://{body.host}:{body.web_port}",
+        "dir": remote_dir
+    }
