@@ -39,7 +39,6 @@
   button, input, select, textarea { font-family: inherit; color: var(--text); }
   .app { display: grid; grid-template-rows: 48px 1fr; height: 100vh; }
 
-  /* Topbar */
   .topbar {
     display: flex; align-items: center; justify-content: space-between;
     padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--border);
@@ -59,7 +58,6 @@
   }
   .pill strong { color: var(--text); font-weight: 600; }
 
-  /* Main Body */
   .body { display: grid; grid-template-columns: 270px 1fr; min-height: 0; }
   .sidebar {
     background: var(--panel); border-right: 1px solid var(--border);
@@ -106,7 +104,6 @@
   }
   .sidebar-footer .field label { font-size: 11px; color: var(--muted); font-weight: 600; }
 
-  /* Content Workspace */
   .main { display: flex; flex-direction: column; min-height: 0; overflow: hidden; position: relative; }
   .studio-grid { display: grid; grid-template-columns: 1.05fr 0.95fr; flex: 1; min-height: 0; }
   .left-pane { display: flex; flex-direction: column; border-right: 1px solid var(--border); min-height: 0; }
@@ -140,14 +137,12 @@
   }
   .chip:hover { border-color: var(--accent); color: var(--text); }
 
-  /* Empty / Blank Playbook View */
   .empty-state { flex: 1; display: grid; place-items: center; padding: 32px; }
   .empty-card {
     max-width: 540px; width: 100%; background: var(--card); border: 1px solid var(--border);
     border-radius: 6px; padding: 24px; display: flex; flex-direction: column; gap: 12px;
   }
 
-  /* Refinement Chat Dock */
   .chat-dock {
     border-top: 1px solid var(--border); background: var(--panel);
     display: flex; flex-direction: column; max-height: 225px; min-height: 145px;
@@ -158,7 +153,6 @@
   .msg.ai { background: var(--input); align-self: flex-start; max-width: 92%; }
   .chat-bar { display: flex; gap: 8px; padding: 8px var(--pad); border-top: 1px solid var(--border); }
 
-  /* Right Pane Code & Lint */
   .pane-tabs {
     display: flex; justify-content: space-between; align-items: center;
     padding: 6px 12px; border-bottom: 1px solid var(--border);
@@ -171,7 +165,7 @@
     border-top: 1px solid var(--border); padding: 10px 12px; max-height: 145px; overflow-y: auto;
     display: flex; flex-direction: column; gap: 6px; background: var(--panel);
   }
-  .lint-item { font-size: 11.5px; display: flex; gap: 8px; align-items: flex-start; font-family: var(--mono); }
+  .lint-item { font-size: 11.5px; display: flex; gap: 8px; align-items: flex-start; font-family: var(--mono); line-height: 1.4; }
   .badge { padding: 1px 6px; border-radius: 3px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; flex-shrink: 0; }
   .b-ok { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok); }
   .b-warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
@@ -181,7 +175,6 @@
     display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 12px; border-top: 1px solid var(--border); background: var(--card);
   }
 
-  /* Checkboxes & Tooltips */
   .check-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; }
   .check-row input { width: auto; accent-color: var(--accent); }
   .tip {
@@ -191,7 +184,6 @@
   }
   .tip:hover { border-color: var(--accent); color: var(--accent); }
 
-  /* Wizard & Settings 75% Width Wrapper */
   .page-wrap { flex: 1; overflow-y: auto; padding: 20px 0; }
   .view-page { width: 75%; max-width: 75%; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
   @media (max-width: 1100px) { .view-page { width: 92%; max-width: 92%; } }
@@ -202,7 +194,6 @@
   table.scan th, table.scan td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
   table.scan th { color: var(--muted); font-family: var(--sans); font-size: 11px; text-transform: uppercase; }
 
-  /* Modal & Toast */
   .modal-backdrop {
     position: fixed; inset: 0; background: rgba(0,0,0,0.62); display: grid; place-items: center; z-index: 50;
   }
@@ -219,7 +210,6 @@
 </head>
 <body data-theme="amber" data-density="comfortable">
 <div class="app">
-  <!-- TOPBAR -->
   <header class="topbar">
     <button class="brand" onclick="openBrandHome()" title="Return to main workspace">
       <div class="brand-mark">PS</div>
@@ -233,7 +223,6 @@
   </header>
 
   <div class="body">
-    <!-- SIDEBAR -->
     <aside class="sidebar">
       <button class="btn btn-primary" onclick="newPlaybook()">+ New Playbook</button>
       <input class="input" id="searchBox" placeholder="Filter saved playbooks..." oninput="renderSessions()" />
@@ -253,13 +242,12 @@
       </div>
     </aside>
 
-    <!-- MAIN -->
     <main class="main">
-      <!-- 0. BLANK / WELCOME -->
+      <!-- 0. BLANK -->
       <div id="view-blank" class="empty-state hidden">
         <div class="empty-card">
           <div class="card-title" style="font-size:16px;">No Playbook Open</div>
-          <div class="muted">Select a saved playbook on the left, start a new playbook draft, or open Getting Started to configure Semaphore, Gitea/GitHub, and your AI provider.</div>
+          <div class="muted">Select a saved playbook on the left, start a new draft, or open Getting Started to configure Semaphore, Gitea/GitHub, and your AI provider.</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
             <button class="btn btn-primary" onclick="newPlaybook()">+ New Playbook</button>
             <button class="btn" onclick="switchView('wizard')">Getting Started</button>
@@ -311,7 +299,7 @@
         </div>
       </div>
 
-      <!-- 2. WIZARD (75% width) -->
+      <!-- 2. WIZARD -->
       <div id="view-wizard" class="page-wrap hidden">
         <div class="view-page">
           <div class="card">
@@ -374,7 +362,7 @@
               <label class="check-row">
                 <input type="checkbox" id="wizHasPlaybooks" onchange="renderWizardOutputs()" />
                 <span>I already have playbooks stored in a repo or folder</span>
-                <span class="tip" title="Point to an existing Git repo or local folder so Playbook Studio tracks your existing conventions.">?</span>
+                <span class="tip" title="Point to an existing Git repo or folder so Playbook Studio tracks your conventions.">?</span>
               </label>
               <div id="wizExistingPlaybooks" class="field"></div>
             </div>
@@ -385,13 +373,12 @@
             </div>
           </div>
 
-          <!-- Multi-VLAN Network Scanner with AI Server Detection -->
           <div class="card">
             <div class="card-title">
               <span>Multi-VLAN Host &amp; AI Discovery Scanner</span>
               <button class="btn btn-sm btn-primary" id="scanBtn" onclick="runNetworkScan()">Scan Networks</button>
             </div>
-            <div class="muted">Probes TCP ports 22 (SSH), 2375/2376 (Docker), 8006 (Proxmox VE), 8007 (PBS), and <strong>Local AI ports (11434 Ollama, 4000 LiteLLM, 3000 Open WebUI, 8000 LocalAI)</strong> across routed VLANs (requires firewall permission to target subnets, capped at 1024 IPs per scan).</div>
+            <div class="muted">Probes TCP 22 (SSH), 2375/2376 (Docker), 8006 (Proxmox VE), 8007 (PBS), and <strong>Local AI ports (11434 Ollama, 4000 LiteLLM, 3000 Open WebUI, 8000 LocalAI)</strong> across routed VLANs.</div>
             <div class="field">
               <label>Target Subnets (comma-separated CIDRs)</label>
               <input class="input" id="scanCidrs" value="10.0.1.0/24, 10.0.2.0/24" placeholder="10.0.1.0/24, 10.0.2.0/24" />
@@ -406,7 +393,7 @@
         </div>
       </div>
 
-      <!-- 3. SETTINGS (75% width) -->
+      <!-- 3. SETTINGS -->
       <div id="view-settings" class="page-wrap hidden">
         <div class="view-page">
           <div class="card">
@@ -441,7 +428,6 @@
               </div>
             </div>
 
-            <!-- In-UI Helper for Open WebUI / Ollama / Local Models -->
             <pre class="mini" id="openWebUiHelp" style="color:var(--muted);border-left:3px solid var(--accent);">
 <strong>Open WebUI / Local AI Setup Guide:</strong>
 • <strong>Base URL:</strong> <code>http://&lt;ip&gt;:3000/api</code> for Open WebUI (or <code>http://&lt;ip&gt;:11434/v1</code> for direct Ollama).
@@ -453,7 +439,7 @@
             <label class="check-row">
               <input type="checkbox" id="setGuardrails" checked onchange="markUnsaved()" />
               <span>Inject Ansible &amp; Homelab Best-Practices Guardrails</span>
-              <span class="tip" title="Automatically enforces ansible_facts['...'], wait_for_connection check_mode:false, ignore_unreachable on reboots, non-interactive APT flags, and Cloudflare-safe User-Agent headers.">?</span>
+              <span class="tip" title="Enforces ansible_facts['...'], wait_for_connection check_mode:false, ignore_unreachable on reboots, strict booleans, named blocks, and Cloudflare-safe headers.">?</span>
             </label>
           </div>
 
@@ -499,7 +485,7 @@
               <label class="check-row">
                 <input type="checkbox" id="setCloudflare" onchange="markUnsaved()" />
                 <span>Services sit behind Cloudflare Tunnel</span>
-                <span class="tip" title="Adds a custom User-Agent header to ansible.builtin.uri requests so Cloudflare Browser Integrity Check does not block Python requests with HTTP 403.">?</span>
+                <span class="tip" title="Adds custom User-Agent so Cloudflare WAF does not block Python requests with 403.">?</span>
               </label>
               <div class="row">
                 <div class="field"><label>Primary NTP Server</label><input class="input" id="setNtp" placeholder="pool.ntp.org" oninput="markUnsaved()" /></div>
@@ -539,7 +525,6 @@
   </div>
 </div>
 
-<!-- DELETE CONFIRMATION MODAL -->
 <div id="deleteModal" class="modal-backdrop hidden">
   <div class="modal">
     <div class="card-title">Delete Playbook</div>
@@ -568,14 +553,15 @@ const DEFAULT_SEED = [
     specifics: { reachability: true, nonInteractive: true, autoReboot: true, firmwareCheck: true, behindCloudflare: false, summaryNotify: true },
     chat: [
       { role: "user", text: "Skip offline servers cleanly and avoid APT config prompts." },
-      { role: "ai", text: "Added 10s wait_for_connection (check_mode: false), UCF_FORCE_CONFFOLD=1, and kernel/firmware checks." }
+      { role: "ai", text: "Added 10s wait_for_connection (check_mode: false), UCF_FORCE_CONFFOLD=1, strict booleans, and kernel/firmware checks." }
     ],
     yaml: `---
 - name: Check host reachability
   hosts: all
   gather_facts: false
   tasks:
-    - block:
+    - name: Reachability check block
+      block:
         - name: Wait up to 10s for SSH connection
           ansible.builtin.wait_for_connection:
             connect_timeout: 5
@@ -597,15 +583,16 @@ const DEFAULT_SEED = [
   tasks:
     - name: Update APT cache and upgrade packages
       ansible.builtin.apt:
-        update_cache: yes
+        update_cache: true
         upgrade: dist
-        force_apt_get: yes
+        force_apt_get: true
         dpkg_options: 'force-confdef,force-confold'
       environment:
         DEBIAN_FRONTEND: noninteractive
         APT_LISTCHANGES_FRONTEND: none
         UCF_FORCE_CONFFOLD: "1"
-        NEEDRESTART_MODE: "a"`,
+        NEEDRESTART_MODE: "a"
+`,
     git_pushed: false
   }
 ];
@@ -773,7 +760,7 @@ function newPlaybook() {
     customFileEdited: false,
     specifics: { reachability: true, nonInteractive: true, autoReboot: false, firmwareCheck: false, behindCloudflare: false, summaryNotify: true },
     chat: [{ role: "ai", text: "Describe your playbook in Step 1. Nothing is saved to the sidebar until you save or generate." }],
-    yaml: "---\n- name: Check host reachability\n  hosts: all\n  gather_facts: false\n  tasks:\n    - name: Wait up to 10s for SSH connection\n      ansible.builtin.wait_for_connection:\n        timeout: 10\n      check_mode: false\n",
+    yaml: "---\n- name: Check host reachability\n  hosts: all\n  gather_facts: false\n  tasks:\n    - name: Reachability check block\n      block:\n        - name: Wait up to 10s for SSH connection\n          ansible.builtin.wait_for_connection:\n            timeout: 10\n          check_mode: false\n",
     git_pushed: false
   };
   activeId = id;
@@ -1055,7 +1042,7 @@ async function lintYamlServer(yaml) {
 
 function renderLintFindings(findings) {
   document.getElementById("lintPanel").innerHTML = findings.map(f =>
-    `<div class="lint-item"><span class="badge b-${f.level === "ok" ? "ok" : f.level === "err" ? "err" : "warn"}">${esc(f.level)}</span><span>${esc(f.message)}</span></div>`
+    `<div class="lint-item"><span class="badge b-${f.level === "ok" ? "ok" : f.level === "err" ? "err" : "warn"}">${esc(f.level)}</span> <span>${esc(f.message)}</span></div>`
   ).join("");
 }
 
