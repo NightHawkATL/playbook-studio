@@ -309,8 +309,8 @@
               <div class="field">
                 <label>Automation Mode</label>
                 <select id="wizMode" onchange="syncMode(this.value, true)">
-                  <option value="do-it-all">Do it all for me — auto-create Git repo, push playbooks, and sync Semaphore</option>
-                  <option value="hold-hands" selected>Hold my hands — guided checklist with Test Connection buttons</option>
+                  <option value="do-it-all">Do it all for me — auto-create Git repo, push playbooks, and deploy stacks directly</option>
+                  <option value="hold-hands" selected>Hold my hands — guided checklist with Test Connection buttons &amp; verify probes</option>
                   <option value="tell-me">Tell me what to do and where — generate YAML &amp; manual steps only</option>
                 </select>
               </div>
@@ -326,9 +326,9 @@
 
           <div class="row">
             <div class="card">
-              <div class="card-title">1. Semaphore UI</div>
+              <div class="card-title">1. Semaphore UI Deployment</div>
               <div class="field">
-                <label>Semaphore Deployment</label>
+                <label>Deployment Method</label>
                 <select id="wizSemChoice" onchange="renderWizardOutputs()">
                   <option value="deploy-docker">Deploy new Semaphore (Docker)</option>
                   <option value="deploy-lxc">Deploy new Semaphore (Proxmox LXC)</option>
@@ -373,6 +373,7 @@
             </div>
           </div>
 
+          <!-- Multi-VLAN Network Scanner with AI Server Detection -->
           <div class="card">
             <div class="card-title">
               <span>Multi-VLAN Host &amp; AI Discovery Scanner</span>
@@ -386,8 +387,13 @@
             <div id="scanResults"></div>
           </div>
 
+          <!-- Live Deployment Action Terminal / Preview -->
           <div class="card">
-            <div class="card-title">Generated Stack &amp; Repo Plan <button class="btn btn-sm btn-primary" onclick="saveWizardAndContinue()">Save &amp; Continue to Settings →</button></div>
+            <div class="card-title">
+              <span>Stack Deployment Actions</span>
+              <button class="btn btn-sm btn-primary" onclick="saveWizardAndContinue()">Save &amp; Continue to Settings →</button>
+            </div>
+            <div id="deployActionArea" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;"></div>
             <pre class="mini" id="wizPreview"></pre>
           </div>
         </div>
@@ -1101,19 +1107,44 @@ function renderWizardOutputs() {
   const skipBoth = (sem === "skip" && git === "skip");
 
   const prevSem = document.getElementById("wizSemTarget")?.value || "192.168.10.10";
+  const prevSshUser = document.getElementById("wizSshUser")?.value || "root";
   document.getElementById("wizSemDetails").innerHTML =
-    sem === "deploy-docker" ? `<label>Target Docker Host</label><input class="input" id="wizSemTarget" value="${esc(prevSem)}" oninput="syncHostsFromWizard()" />` :
-    sem === "deploy-lxc" ? `<label>Target Proxmox Host</label><input class="input" id="wizSemTarget" value="${esc(prevSem)}" oninput="syncHostsFromWizard()" />` :
-    sem === "deploy-truenas" ? `<label>TrueNAS SCALE Host &amp; ZFS Dataset</label><input class="input" id="wizSemTarget" value="${esc(prevSem)} (/mnt/tank/apps/semaphore)" oninput="syncHostsFromWizard()" />` :
+    sem.startsWith("deploy-") ? `
+      <div class="row">
+        <div class="field"><label>Target Host IP</label><input class="input" id="wizSemTarget" value="${esc(prevSem)}" oninput="syncHostsFromWizard()" /></div>
+        <div class="field"><label>Target SSH Port</label><input class="input" id="wizSemSshPort" value="22" /></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>SSH User (must have sudo/root)</label><input class="input" id="wizSemSshUser" value="${esc(prevSshUser)}" /></div>
+        <div class="field"><label>SSH Password</label><input class="input" type="password" id="wizSemSshPass" placeholder="Leave blank if using SSH key" /></div>
+      </div>
+      <div class="field"><label>Semaphore Web Port</label><input class="input" id="wizSemWebPort" value="3000" /></div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <button class="btn btn-sm" id="btnTestSemSsh" onclick="testTargetSsh('sem')">Probe SSH on Host</button>
+        <span id="semSshProbeBadge" class="badge hidden"></span>
+      </div>
+      <div id="semSshHelpBox"></div>` :
     sem === "existing" ? `<label>Existing Semaphore URL</label><input class="input" id="wizSemTarget" placeholder="http://semaphore.example.com:3000" oninput="renderPreviewOnly()" />` :
     `<span class="muted">Playbooks will target standard ansible-playbook CLI.</span>`;
 
   const prevGit = document.getElementById("wizGitTarget")?.value || "192.168.10.11";
   const prevRepoExists = document.getElementById("wizRepoExists")?.value || "yes";
   document.getElementById("wizGitDetails").innerHTML =
-    git === "deploy-gitea-docker" ? `<label>Target Docker Host</label><input class="input" id="wizGitTarget" value="${esc(prevGit)}" oninput="syncHostsFromWizard()" />` :
-    git === "deploy-gitea-lxc" ? `<label>Target Proxmox Host</label><input class="input" id="wizGitTarget" value="${esc(prevGit)}" oninput="syncHostsFromWizard()" />` :
-    git === "deploy-gitea-truenas" ? `<label>TrueNAS SCALE Host &amp; ZFS Dataset</label><input class="input" id="wizGitTarget" value="${esc(prevGit)} (/mnt/tank/apps/gitea)" oninput="syncHostsFromWizard()" />` :
+    git.startsWith("deploy-gitea-") ? `
+      <div class="row">
+        <div class="field"><label>Target Host IP</label><input class="input" id="wizGitTarget" value="${esc(prevGit)}" oninput="syncHostsFromWizard()" /></div>
+        <div class="field"><label>Target SSH Port</label><input class="input" id="wizGitSshPort" value="22" /></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>SSH User</label><input class="input" id="wizGitSshUser" value="${esc(prevSshUser)}" /></div>
+        <div class="field"><label>SSH Password</label><input class="input" type="password" id="wizGitSshPass" placeholder="Leave blank if using SSH key" /></div>
+      </div>
+      <div class="field"><label>Gitea Web Port</label><input class="input" id="wizGitWebPort" value="3001" /></div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <button class="btn btn-sm" id="btnTestGitSsh" onclick="testTargetSsh('git')">Probe SSH on Host</button>
+        <span id="gitSshProbeBadge" class="badge hidden"></span>
+      </div>
+      <div id="gitSshHelpBox"></div>` :
     git === "existing-git" ? `
       <label>Do you already have a playbooks repository created?</label>
       <select id="wizRepoExists" onchange="renderWizardOutputs()">
@@ -1165,27 +1196,125 @@ function renderPreviewOnly() {
   const gitT = document.getElementById("wizGitTarget")?.value || "target-host";
   const lines = ["# Deployment Plan", `- Default SSH: user=${document.getElementById("wizSshUser").value}, port=${document.getElementById("wizSshPort").value}`];
 
-  if (sem === "deploy-docker") lines.push(`- Semaphore (Docker on ${semT}): compose.yaml with ANSIBLE_SSH_ARGS & ANSIBLE_FORKS=15`);
-  else if (sem === "deploy-lxc") lines.push(`- Semaphore (Proxmox LXC on ${semT}): Debian/Ubuntu LXC systemd install`);
-  else if (sem === "deploy-truenas") lines.push(`- Semaphore (TrueNAS SCALE on ${semT}): Custom App Compose + ZFS dataset`);
-  else if (sem === "existing") lines.push(`- Semaphore (Existing): ${semT || "configured URL"}`);
-  else lines.push(`- Semaphore: Skipped (Ansible CLI mode)`);
+  const actions = [];
+  if (sem === "deploy-docker") {
+    lines.push(`- Semaphore (Docker on ${semT}): Compose with ANSIBLE_SSH_ARGS & ANSIBLE_FORKS=15`);
+    actions.push(`<button class="btn btn-sm btn-primary" id="btnDeploySem" onclick="executeStackDeploy('semaphore','docker')">Deploy Semaphore to ${esc(semT)}</button>`);
+  } else if (sem === "deploy-lxc") {
+    lines.push(`- Semaphore (Proxmox LXC on ${semT}): Debian/Ubuntu LXC systemd install`);
+  } else if (sem === "deploy-truenas") {
+    lines.push(`- Semaphore (TrueNAS SCALE on ${semT}): Custom App Compose + ZFS dataset`);
+    actions.push(`<button class="btn btn-sm btn-primary" id="btnDeploySem" onclick="executeStackDeploy('semaphore','truenas')">Deploy Semaphore to TrueNAS</button>`);
+  } else if (sem === "existing") {
+    lines.push(`- Semaphore (Existing): ${semT || "configured URL"}`);
+  }
 
-  if (git === "deploy-gitea-docker") lines.push(`- Gitea (Docker on ${gitT}): compose.yaml + create private 'ansible-playbooks' repo`);
-  else if (git === "deploy-gitea-lxc") lines.push(`- Gitea (Proxmox LXC on ${gitT}): LXC install + create private 'ansible-playbooks' repo`);
-  else if (git === "deploy-gitea-truenas") lines.push(`- Gitea (TrueNAS SCALE on ${gitT}): Custom App Compose + ZFS dataset`);
-  else if (git === "existing-git") {
+  if (git === "deploy-gitea-docker") {
+    lines.push(`- Gitea (Docker on ${gitT}): Compose + create private 'ansible-playbooks' repo`);
+    actions.push(`<button class="btn btn-sm" id="btnDeployGit" onclick="executeStackDeploy('gitea','docker')">Deploy Gitea to ${esc(gitT)}</button>`);
+  } else if (git === "deploy-gitea-lxc") {
+    lines.push(`- Gitea (Proxmox LXC on ${gitT}): LXC install + create private 'ansible-playbooks' repo`);
+  } else if (git === "deploy-gitea-truenas") {
+    lines.push(`- Gitea (TrueNAS SCALE on ${gitT}): Custom App Compose + ZFS dataset`);
+    actions.push(`<button class="btn btn-sm" id="btnDeployGit" onclick="executeStackDeploy('gitea','truenas')">Deploy Gitea to TrueNAS</button>`);
+  } else if (git === "existing-git") {
     const exists = document.getElementById("wizRepoExists")?.value || "yes";
     lines.push(exists === "yes"
       ? `- Git (Existing Repo): ${document.getElementById("wizRepoUrl")?.value || "awaiting URL"}`
       : `- Git (New Repo Setup): Assisted creation with license -> ${document.getElementById("wizLicense")?.value || "Private"}`);
-  } else lines.push(`- Git: Skipped (local .yml export)`);
-
-  if (document.getElementById("wizHasPlaybooks").checked) {
-    lines.push(`- Existing Playbooks: ${document.getElementById("wizPbPath")?.value || "path pending"}`);
   }
-  lines.push(`- CLI Inventory: ${document.getElementById("wizCliInv").value}`);
+
+  document.getElementById("deployActionArea").innerHTML = actions.join("");
   document.getElementById("wizPreview").textContent = lines.join("\n");
+}
+
+async function testTargetSsh(type) {
+  const isSem = (type === "sem");
+  const host = document.getElementById(isSem ? "wizSemTarget" : "wizGitTarget")?.value.trim();
+  const port = Number(document.getElementById(isSem ? "wizSemSshPort" : "wizGitSshPort")?.value) || 22;
+  const user = document.getElementById(isSem ? "wizSemSshUser" : "wizGitSshUser")?.value.trim() || "root";
+  const pass = document.getElementById(isSem ? "wizSemSshPass" : "wizGitSshPass")?.value || "";
+  const badge = document.getElementById(isSem ? "semSshProbeBadge" : "gitSshProbeBadge");
+  const help = document.getElementById(isSem ? "semSshHelpBox" : "gitSshHelpBox");
+  const btn = document.getElementById(isSem ? "btnTestSemSsh" : "btnTestGitSsh");
+
+  btn.disabled = true;
+  btn.textContent = "Probing...";
+  badge.className = "badge b-warn";
+  badge.textContent = "Probing port " + port + "...";
+  badge.classList.remove("hidden");
+  help.innerHTML = "";
+
+  try {
+    const res = await apiJson("/api/stack/check-ssh", {
+      method: "POST",
+      body: JSON.stringify({ host, port, user, password: pass })
+    });
+    if (res.auth_ok) {
+      badge.className = "badge b-ok";
+      badge.textContent = "SSH Connected (Auth OK)";
+    } else if (res.port_open) {
+      badge.className = "badge b-warn";
+      badge.textContent = "Port 22 Open (Auth Failed: " + res.message + ")";
+    } else {
+      badge.className = "badge b-err";
+      badge.textContent = "Port " + port + " Closed / Unreachable";
+      help.innerHTML = `
+        <pre class="mini" style="margin-top:6px;border-left:3px solid var(--err);">
+<strong>SSH Server Not Detected on ${esc(host)}:</strong>
+If this is a fresh VM, bare metal, or minimal LXC, install OpenSSH from the host console:
+
+• <strong>Proxmox LXC (from PVE Console):</strong>
+  <code>pct enter &lt;CTID&gt;</code>
+  <code>${esc(res.bootstrap_cmd_pve_lxc)}</code>
+
+• <strong>Bare Metal / Debian / Ubuntu VM (from Console):</strong>
+  <code>${esc(res.bootstrap_cmd_vm)}</code>
+Once running, click 'Probe SSH on Host' again.</pre>`;
+    }
+  } catch (e) {
+    badge.className = "badge b-err";
+    badge.textContent = "Probe error: " + e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Probe SSH on Host";
+  }
+}
+
+async function executeStackDeploy(app, method) {
+  const isSem = (app === "semaphore");
+  const host = document.getElementById(isSem ? "wizSemTarget" : "wizGitTarget")?.value.trim();
+  const ssh_port = Number(document.getElementById(isSem ? "wizSemSshPort" : "wizGitSshPort")?.value) || 22;
+  const ssh_user = document.getElementById(isSem ? "wizSemSshUser" : "wizGitSshUser")?.value.trim() || "root";
+  const ssh_password = document.getElementById(isSem ? "wizSemSshPass" : "wizGitSshPass")?.value || "";
+  const web_port = Number(document.getElementById(isSem ? "wizSemWebPort" : "wizGitWebPort")?.value) || (isSem ? 3000 : 3001);
+  const btn = document.getElementById(isSem ? "btnDeploySem" : "btnDeployGit");
+
+  if (!host) { alert("Enter a target host IP first."); return; }
+  btn.disabled = true;
+  btn.textContent = "Deploying " + app + "...";
+  toast("Deploying " + app + " to " + host + "...");
+
+  try {
+    const res = await apiJson("/api/stack/deploy", {
+      method: "POST",
+      body: JSON.stringify({ app, method, host, ssh_port, ssh_user, ssh_password, web_port })
+    });
+    document.getElementById("wizPreview").textContent = res.logs.join("\n");
+    if (res.success) {
+      toast("Deployed " + app + " at " + res.url);
+      btn.textContent = "Deployed ✓ (" + res.url + ")";
+      btn.className = "btn btn-sm btn-primary";
+    } else {
+      toast("Deployment failed. See logs.");
+      btn.textContent = "Retry Deploy " + app;
+      btn.disabled = false;
+    }
+  } catch (e) {
+    toast("Deploy error: " + e.message);
+    btn.disabled = false;
+    btn.textContent = "Retry Deploy " + app;
+  }
 }
 
 async function runNetworkScan() {
