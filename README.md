@@ -1,7 +1,7 @@
 # playbook-studio
 
 Easily deploy the things needed for creating easy playbooks for Ansible and Semaphore.
-
+```
 playbook-studio/
 ├── compose.yaml
 ├── Dockerfile
@@ -13,3 +13,4 @@ playbook-studio/
     ├── main.py
     └── static/
         └── index.html   (Part 2)
+```
