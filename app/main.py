@@ -97,6 +97,7 @@ def _load_settings_raw() -> Dict[str, Any]:
         "mode": "hold-hands",
         "ansible_user": "ansible",
         "ansible_port": 22,
+        "onboarding_completed": False,
         "ai_flavor": "OpenAI-Compatible",
         "ai_model": "qwen2.5-coder:7b",
         "ai_url": "http://10.0.2.17:3000/api",
@@ -200,8 +201,6 @@ async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[
         return r.json()["choices"][0]["message"]["content"]
 
 
-# -------------------- Models --------------------
-
 class SessionIn(BaseModel):
     id: str
     name: str
@@ -253,6 +252,12 @@ class GitCreateRepoIn(BaseModel):
     license: str = ""
 
 
+class GitTestIn(BaseModel):
+    repo_url: str
+    token: str
+    branch: str = "main"
+
+
 class ScanIn(BaseModel):
     cidrs: str
 
@@ -265,8 +270,8 @@ class SshCheckIn(BaseModel):
 
 
 class DeployStackIn(BaseModel):
-    app: str  # semaphore | gitea
-    method: str  # docker | lxc | truenas
+    app: str
+    method: str
     host: str
     ssh_port: int = 22
     ssh_user: str = "root"
@@ -274,8 +279,6 @@ class DeployStackIn(BaseModel):
     web_port: int = 3000
     storage_path: Optional[str] = None
 
-
-# -------------------- Routes --------------------
 
 @app.get("/")
 def serve_index():
@@ -494,6 +497,22 @@ async def git_create_repo(body: GitCreateRepoIn):
         return {"clone_url": data.get("clone_url"), "html_url": data.get("html_url")}
 
 
+@app.post("/api/git/test")
+async def test_git(body: GitTestIn):
+    if not body.repo_url or not body.token:
+        raise HTTPException(400, "Repository URL and token are required.")
+    info = _parse_git_repo(body.repo_url)
+    is_gh = info["is_github"] == "True"
+    api_url = f"https://api.github.com/repos/{info['owner']}/{info['repo']}" if is_gh else f"{info['base']}/api/v1/repos/{info['owner']}/{info['repo']}"
+    headers = {"Authorization": f"{'Bearer' if is_gh else 'token'} {body.token}", "Accept": "application/json"}
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        r = await client.get(api_url, headers=headers)
+        if r.status_code != 200:
+            raise HTTPException(r.status_code, f"Git test failed: {r.text}")
+        data = r.json()
+        return {"ok": True, "repo": data.get("full_name", info["repo"]), "private": data.get("private", True)}
+
+
 @app.post("/api/semaphore/test")
 async def test_semaphore():
     s = _load_settings_raw()
@@ -583,11 +602,8 @@ async def network_scan(body: ScanIn):
     return {"hosts": found, "scanned": len(ips)}
 
 
-# -------------------- SSH Probe & Deployment Execution --------------------
-
 @app.post("/api/stack/check-ssh")
 async def check_ssh(body: SshCheckIn):
-    # Step 1: Fast TCP port 22 probe
     try:
         conn = asyncio.open_connection(body.host, body.port)
         _, writer = await asyncio.wait_for(conn, timeout=2.0)
@@ -606,7 +622,6 @@ async def check_ssh(body: SshCheckIn):
             "bootstrap_cmd_pve_lxc": "apt update && apt install -y openssh-server sudo curl && systemctl enable --now ssh",
         }
 
-    # Step 2: Test SSH authentication if password or user provided
     auth_ok = False
     auth_msg = ""
     cmd = [
@@ -645,11 +660,8 @@ async def deploy_stack(body: DeployStackIn):
     if not body.host:
         raise HTTPException(400, "Target host is required.")
 
-    # Generate random encryption keys & tokens
     fernet_key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
-    db_pass = secrets.token_hex(16)
 
-    # Build remote compose based on target app
     if body.app == "semaphore":
         compose_text = f"""services:
   semaphore:
@@ -672,7 +684,7 @@ async def deploy_stack(body: DeployStackIn):
       - ./data:/etc/semaphore
 """
         remote_dir = body.storage_path or f"/opt/{body.app}"
-    else:  # gitea
+    else:
         compose_text = f"""services:
   server:
     image: gitea/gitea:latest
@@ -691,7 +703,6 @@ async def deploy_stack(body: DeployStackIn):
 """
         remote_dir = body.storage_path or f"/opt/{body.app}"
 
-    # Build SSH command runner
     ssh_prefix = [
         "ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
         "-o", "ConnectTimeout=10", "-p", str(body.ssh_port)
@@ -709,29 +720,24 @@ async def deploy_stack(body: DeployStackIn):
 
     logs: List[str] = [f"[1/4] Connecting to {body.host}:{body.ssh_port} as {body.ssh_user}..."]
 
-    # 1. Create directory and ensure docker/compose exists
     rc, out = await run_remote(f"mkdir -p {remote_dir} && which docker && (docker compose version || docker-compose version)")
     if rc != 0:
         return {"success": False, "logs": logs + [f"[FAIL] Docker or Docker Compose is not installed on {body.host}.", out]}
     logs.append(f"[2/4] Directory {remote_dir} created; Docker verified.")
 
-    # 2. Write compose.yaml on remote host
     b64_compose = base64.b64encode(compose_text.encode("utf-8")).decode("ascii")
     rc, out = await run_remote(f"echo '{b64_compose}' | base64 -d > {remote_dir}/compose.yaml")
     if rc != 0:
         return {"success": False, "logs": logs + [f"[FAIL] Failed to write compose.yaml to {remote_dir}.", out]}
     logs.append(f"[3/4] Wrote pre-tuned compose.yaml to {remote_dir}/compose.yaml.")
 
-    # 3. Pull and start container
     rc, out = await run_remote(f"cd {remote_dir} && docker compose up -d")
     if rc != 0:
-        # Fallback to legacy docker-compose if modern compose plugin is missing
         rc, out = await run_remote(f"cd {remote_dir} && docker-compose up -d")
         if rc != 0:
             return {"success": False, "logs": logs + [f"[FAIL] 'docker compose up -d' failed in {remote_dir}.", out]}
     logs.append(f"[4/4] Container started successfully. Web UI listening on http://{body.host}:{body.web_port}")
 
-    # Auto-record into Settings
     if body.app == "semaphore":
         save_settings({"semaphore_url": f"http://{body.host}:{body.web_port}", "semaphore_host": body.host})
     elif body.app == "gitea":
