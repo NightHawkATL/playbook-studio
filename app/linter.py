@@ -1,3 +1,4 @@
+import os
 import re
 import shutil
 import subprocess
@@ -25,7 +26,7 @@ def lint_playbook(yaml_text: str, run_ansible_lint: bool = True) -> List[Dict[st
             "message": "Top-level playbook must be a YAML list of play dictionaries (each with 'hosts:' or 'import_playbook:').",
         })
 
-    # Deterministic best-practice checks learned from production troubleshooting
+    # Deterministic homelab guardrails learned from production troubleshooting
     if re.search(r"\bansible_(hostname|default_ipv4|date_time|distribution|distribution_release|os_family|virtualization_type)\b", yaml_text):
         findings.append({
             "level": "warn",
@@ -75,24 +76,40 @@ def lint_playbook(yaml_text: str, run_ansible_lint: bool = True) -> List[Dict[st
             "message": "Setting 'PermitRootLogin no' on Proxmox VE/PDM nodes breaks cluster migrations; use 'prohibit-password' on Proxmox.",
         })
 
+    # Run official ansible-lint if installed, suppressing internal Python warnings
     if run_ansible_lint and shutil.which("ansible-lint"):
         try:
             with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=True) as tmp:
                 tmp.write(yaml_text)
                 tmp.flush()
+                env = os.environ.copy()
+                env["PYTHONWARNINGS"] = "ignore"
                 proc = subprocess.run(
-                    ["ansible-lint", "--nocolor", "-q", tmp.name],
+                    ["ansible-lint", "--nocolor", "-p", "-q", tmp.name],
                     capture_output=True,
                     text=True,
+                    env=env,
                     timeout=20,
                 )
-                for line in (proc.stdout + "\n" + proc.stderr).splitlines():
+                raw_output = proc.stdout + "\n" + proc.stderr
+                for line in raw_output.splitlines():
                     line = line.strip()
-                    if not line or line.startswith("WARNING"):
+                    if not line:
+                        continue
+                    # Filter out Python runtime deprecation/cryptography warnings and library internals
+                    if any(ign in line for ign in [
+                        "CryptographyDeprecationWarning",
+                        "DeprecationWarning",
+                        "UserWarning",
+                        "site-packages/ansible",
+                        "from cryptography",
+                        "import cryptography",
+                        "WARNING  Overriding",
+                    ]):
                         continue
                     cleaned = Path(tmp.name).name
                     msg = line.replace(tmp.name, "playbook.yml").replace(cleaned, "playbook.yml")
-                    if len(findings) < 12:
+                    if len(findings) < 12 and not any(f["message"] == msg for f in findings):
                         findings.append({"level": "warn", "rule": "ansible-lint", "message": msg})
         except Exception:
             pass
