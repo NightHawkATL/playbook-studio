@@ -198,7 +198,7 @@
     position: fixed; inset: 0; background: rgba(0,0,0,0.62); display: grid; place-items: center; z-index: 50;
   }
   .modal {
-    width: 440px; max-width: 92vw; background: var(--card); border: 1px solid var(--border);
+    width: 480px; max-width: 92vw; background: var(--card); border: 1px solid var(--border);
     border-radius: 6px; padding: 18px; display: flex; flex-direction: column; gap: 12px;
   }
   .toast {
@@ -243,7 +243,6 @@
     </aside>
 
     <main class="main">
-      <!-- 0. BLANK -->
       <div id="view-blank" class="empty-state hidden">
         <div class="empty-card">
           <div class="card-title" style="font-size:16px;">No Playbook Open</div>
@@ -256,7 +255,6 @@
         </div>
       </div>
 
-      <!-- 1. STUDIO -->
       <div id="view-studio" class="studio-grid hidden">
         <div class="left-pane">
           <div class="stepper">
@@ -299,18 +297,17 @@
         </div>
       </div>
 
-      <!-- 2. WIZARD -->
       <div id="view-wizard" class="page-wrap hidden">
         <div class="view-page">
           <div class="card">
             <div class="card-title">Getting Started — Environment &amp; Automation Mode</div>
-            <div class="muted">Configure where Semaphore, Gitea/GitHub, and your playbooks live. Choices carry directly into Settings.</div>
+            <div class="muted">Configure Semaphore, Gitea/GitHub, and your playbooks. Choices carry directly into Settings and populate your workspaces.</div>
             <div class="row">
               <div class="field">
                 <label>Automation Mode</label>
                 <select id="wizMode" onchange="syncMode(this.value, true)">
-                  <option value="do-it-all">Do it all for me — auto-create Git repo, push playbooks, and deploy stacks directly</option>
-                  <option value="hold-hands" selected>Hold my hands — guided checklist with Test Connection buttons &amp; verify probes</option>
+                  <option value="do-it-all">Do it all for me — automated stack deploys, auto repo creation &amp; direct sync</option>
+                  <option value="hold-hands" selected>Hold my hands — guided checklist with live Test Connection buttons &amp; verify probes</option>
                   <option value="tell-me">Tell me what to do and where — generate YAML &amp; manual steps only</option>
                 </select>
               </div>
@@ -373,7 +370,6 @@
             </div>
           </div>
 
-          <!-- Multi-VLAN Network Scanner with AI Server Detection -->
           <div class="card">
             <div class="card-title">
               <span>Multi-VLAN Host &amp; AI Discovery Scanner</span>
@@ -387,11 +383,10 @@
             <div id="scanResults"></div>
           </div>
 
-          <!-- Live Deployment Action Terminal / Preview -->
           <div class="card">
             <div class="card-title">
-              <span>Stack Deployment Actions</span>
-              <button class="btn btn-sm btn-primary" onclick="saveWizardAndContinue()">Save &amp; Continue to Settings →</button>
+              <span>Stack Deployment Actions &amp; Preview</span>
+              <button class="btn btn-sm btn-primary" onclick="finishOnboardingAndLaunch()">Finish Setup &amp; Launch Studio →</button>
             </div>
             <div id="deployActionArea" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;"></div>
             <pre class="mini" id="wizPreview"></pre>
@@ -399,7 +394,6 @@
         </div>
       </div>
 
-      <!-- 3. SETTINGS -->
       <div id="view-settings" class="page-wrap hidden">
         <div class="view-page">
           <div class="card">
@@ -543,6 +537,16 @@
   </div>
 </div>
 
+<div id="guideModal" class="modal-backdrop hidden">
+  <div class="modal">
+    <div class="card-title" id="guideModalTitle">Walkthrough</div>
+    <div class="muted" id="guideModalText" style="line-height:1.5;"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button class="btn btn-primary" onclick="closeGuideModal()">Got it</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden"></div>
 
 <script>
@@ -620,11 +624,20 @@ function toast(msg) {
   el.textContent = msg;
   el.classList.remove("hidden");
   clearTimeout(window._toastTimer);
-  window._toastTimer = setTimeout(() => el.classList.add("hidden"), 3200);
+  window._toastTimer = setTimeout(() => el.classList.add("hidden"), 3400);
 }
 function activeSession() {
   if (draftSession && activeId === draftSession.id) return draftSession;
   return sessions.find(s => s.id === activeId) || null;
+}
+
+function showGuideModal(title, text) {
+  document.getElementById("guideModalTitle").textContent = title;
+  document.getElementById("guideModalText").innerHTML = text;
+  document.getElementById("guideModal").classList.remove("hidden");
+}
+function closeGuideModal() {
+  document.getElementById("guideModal").classList.add("hidden");
 }
 
 async function apiJson(url, opts = {}) {
@@ -646,22 +659,28 @@ async function initApp() {
       sessions = DEFAULT_SEED;
       await apiJson("/api/sessions", { method: "POST", body: JSON.stringify(DEFAULT_SEED[0]) });
     }
-    activeId = sessions[0].id;
-    switchView("studio");
-    renderSessions();
-    renderStep();
-    renderRightPane();
-    renderChat();
+
+    if (!s.onboarding_completed) {
+      switchView("wizard");
+      toast("Welcome! Configure your environment to get started.");
+    } else {
+      activeId = sessions[0].id;
+      switchView("studio");
+      renderSessions();
+      renderStep();
+      renderRightPane();
+      renderChat();
+    }
   } catch (err) {
     sessions = DEFAULT_SEED;
     activeId = sessions[0].id;
-    switchView("studio");
+    switchView("wizard");
     renderSessions();
     renderStep();
     renderRightPane();
     renderChat();
     onAiFlavorChange(false);
-    toast("Offline preview mode (" + err.message + ")");
+    toast("Welcome! Configure your environment to get started.");
   }
 }
 
@@ -1124,7 +1143,13 @@ function renderWizardOutputs() {
         <span id="semSshProbeBadge" class="badge hidden"></span>
       </div>
       <div id="semSshHelpBox"></div>` :
-    sem === "existing" ? `<label>Existing Semaphore URL</label><input class="input" id="wizSemTarget" placeholder="http://semaphore.example.com:3000" oninput="renderPreviewOnly()" />` :
+    sem === "existing" ? `
+      <div class="field"><label>Existing Semaphore URL</label><input class="input" id="wizSemTarget" placeholder="http://semaphore.example.com:3000" oninput="renderPreviewOnly()" /></div>
+      <div class="field"><label>Semaphore API Token</label><input class="input" type="password" id="wizSemTokenInput" placeholder="Bearer token" oninput="document.getElementById('setSemToken').value=this.value;renderPreviewOnly()" /></div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <button class="btn btn-sm" id="btnTestExistingSem" onclick="testExistingSemaphoreFromWizard()">Test Semaphore Connection</button>
+        <span id="semExistingBadge" class="badge hidden"></span>
+      </div>` :
     `<span class="muted">Playbooks will target standard ansible-playbook CLI.</span>`;
 
   const prevGit = document.getElementById("wizGitTarget")?.value || "192.168.10.11";
@@ -1157,7 +1182,16 @@ function renderWizardOutputs() {
   const sub = document.getElementById("wizRepoSub");
   if (sub) {
     sub.innerHTML = prevRepoExists === "yes"
-      ? `<input class="input" id="wizRepoUrl" placeholder="https://git.example.com/org/ansible-playbooks.git" oninput="renderPreviewOnly()" />`
+      ? `
+        <div class="field"><label>Git Repo URL (.git)</label><input class="input" id="wizRepoUrl" placeholder="https://git.example.com/org/ansible-playbooks.git" oninput="renderPreviewOnly()" /></div>
+        <div class="row">
+          <div class="field"><label>Git Branch</label><input class="input" id="wizGitBranchInput" value="main" oninput="document.getElementById('setGitBranch').value=this.value" /></div>
+          <div class="field"><label>Git Personal Access Token</label><input class="input" type="password" id="wizGitTokenInput" placeholder="write:repository token" oninput="document.getElementById('setGitToken').value=this.value" /></div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button class="btn btn-sm" id="btnTestGitConn" onclick="testExistingGitFromWizard()">Test Git Connection</button>
+          <span id="gitExistingBadge" class="badge hidden"></span>
+        </div>`
       : `<label>Recommended License</label>
          <select id="wizLicense" onchange="renderPreviewOnly()">
            <option value="Private">Private / No License (Recommended for internal/homelab)</option>
@@ -1264,11 +1298,11 @@ async function testTargetSsh(type) {
 <strong>SSH Server Not Detected on ${esc(host)}:</strong>
 If this is a fresh VM, bare metal, or minimal LXC, install OpenSSH from the host console:
 
-• <strong>Proxmox LXC (from PVE Console):</strong>
+• <strong>Proxmox LXC (from PVE Host Shell):</strong>
   <code>pct enter &lt;CTID&gt;</code>
   <code>${esc(res.bootstrap_cmd_pve_lxc)}</code>
 
-• <strong>Bare Metal / Debian / Ubuntu VM (from Console):</strong>
+• <strong>Bare Metal / Debian / Ubuntu VM (from Server Console):</strong>
   <code>${esc(res.bootstrap_cmd_vm)}</code>
 Once running, click 'Probe SSH on Host' again.</pre>`;
     }
@@ -1278,6 +1312,73 @@ Once running, click 'Probe SSH on Host' again.</pre>`;
   } finally {
     btn.disabled = false;
     btn.textContent = "Probe SSH on Host";
+  }
+}
+
+async function testExistingSemaphoreFromWizard() {
+  const url = document.getElementById("wizSemTarget")?.value.trim();
+  const token = document.getElementById("wizSemTokenInput")?.value.trim();
+  const badge = document.getElementById("semExistingBadge");
+  const btn = document.getElementById("btnTestExistingSem");
+  if (!url || !token) { alert("Enter Semaphore URL and API Token first."); return; }
+
+  btn.disabled = true;
+  btn.textContent = "Testing...";
+  badge.className = "badge b-warn";
+  badge.textContent = "Connecting...";
+  badge.classList.remove("hidden");
+
+  try {
+    document.getElementById("setSemUrl").value = url;
+    document.getElementById("setSemToken").value = token;
+    await persistSettings(true);
+    const res = await apiJson("/api/semaphore/test", { method: "POST" });
+    badge.className = "badge b-ok";
+    badge.textContent = "Connected as " + res.user;
+    toast("Semaphore verified: " + res.user);
+  } catch (e) {
+    badge.className = "badge b-err";
+    badge.textContent = "Auth failed: " + e.message;
+    toast("Semaphore connection failed: " + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Test Semaphore Connection";
+  }
+}
+
+async function testExistingGitFromWizard() {
+  const repo_url = document.getElementById("wizRepoUrl")?.value.trim();
+  const token = document.getElementById("wizGitTokenInput")?.value.trim();
+  const branch = document.getElementById("wizGitBranchInput")?.value.trim() || "main";
+  const badge = document.getElementById("gitExistingBadge");
+  const btn = document.getElementById("btnTestGitConn");
+  if (!repo_url || !token) { alert("Enter Git repository URL and access token first."); return; }
+
+  btn.disabled = true;
+  btn.textContent = "Testing...";
+  badge.className = "badge b-warn";
+  badge.textContent = "Connecting...";
+  badge.classList.remove("hidden");
+
+  try {
+    const res = await apiJson("/api/git/test", {
+      method: "POST",
+      body: JSON.stringify({ repo_url, token, branch })
+    });
+    badge.className = "badge b-ok";
+    badge.textContent = "Connected: " + res.repo + (res.private ? " (private)" : " (public)");
+    document.getElementById("setGitRepoUrl").value = repo_url;
+    document.getElementById("setGitToken").value = token;
+    document.getElementById("setGitBranch").value = branch;
+    await persistSettings(true);
+    toast("Git repository verified.");
+  } catch (e) {
+    badge.className = "badge b-err";
+    badge.textContent = "Failed: " + e.message;
+    toast("Git connection failed: " + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Test Git Connection";
   }
 }
 
@@ -1356,10 +1457,24 @@ function setDiscoveredAi(url) {
   toast("Set AI Base URL to " + url);
 }
 
-async function saveWizardAndContinue() {
+async function finishOnboardingAndLaunch() {
   syncHostsFromWizard();
-  await persistSettings(false);
-  switchView("settings");
+  try {
+    await persistSettings(true, true);
+    toast("Setup complete! Studio ready.");
+    if (sessions.length > 0) {
+      activeId = sessions[0].id;
+      switchView("studio");
+      renderSessions();
+      renderStep();
+      renderRightPane();
+      renderChat();
+    } else {
+      switchView("blank");
+    }
+  } catch (e) {
+    toast("Save failed: " + e.message);
+  }
 }
 
 async function syncMode(val, persist = false) {
@@ -1367,6 +1482,14 @@ async function syncMode(val, persist = false) {
   document.getElementById("wizMode").value = val;
   const labels = { "do-it-all": "Do it all for me", "hold-hands": "Hold my hands", "tell-me": "Tell me what to do" };
   document.getElementById("topModeLabel").textContent = labels[val] || val;
+
+  if (val === "do-it-all") {
+    showGuideModal(
+      "Mode: Do it all for me",
+      "Playbook Studio will deploy stacks directly, automatically create your private Git repository, and sync Semaphore configuration over the API without manual steps."
+    );
+  }
+
   if (currentView === "studio" && activeStep === 3) renderStep();
   if (persist) {
     try { await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ mode: val }) }); } catch {}
@@ -1410,7 +1533,7 @@ function markUnsaved() {
   document.getElementById("unsavedPill").classList.remove("hidden");
 }
 
-async function persistSettings(silent = false) {
+async function persistSettings(silent = false, markOnboardingComplete = false) {
   const payload = {
     title: document.getElementById("setTitle").value || "Playbook Studio",
     theme: document.getElementById("setTheme").value,
@@ -1433,6 +1556,8 @@ async function persistSettings(silent = false) {
     ntp_server: document.getElementById("setNtp").value,
     apt_cache_host: document.getElementById("setAptCache").value,
   };
+  if (markOnboardingComplete) payload.onboarding_completed = true;
+
   const aiK = document.getElementById("setAiKey").value; if (aiK) payload.ai_api_key = aiK;
   const gitT = document.getElementById("setGitToken").value; if (gitT) payload.git_token = gitT;
   const semT = document.getElementById("setSemToken").value; if (semT) payload.semaphore_token = semT;
@@ -1449,6 +1574,7 @@ async function persistSettings(silent = false) {
     if (!silent) toast("Settings saved.");
   } catch (e) {
     if (!silent) toast("Save failed: " + e.message);
+    throw e;
   }
 }
 
