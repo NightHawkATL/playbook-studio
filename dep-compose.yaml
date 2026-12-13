@@ -1,0 +1,31 @@
+services:
+  playbook-studio:
+    build: .
+    container_name: playbook-studio
+    restart: unless-stopped
+    ports:
+      - "8420:8420"
+    environment:
+      TZ: ${TZ}
+      PORT: "8420"
+      PS_DATA_DIR: /data
+      # ------------------------------------------------------------------
+      # Encryption Key for Stored Tokens (AI, Git, Semaphore, Notifications)
+      # ------------------------------------------------------------------
+      # Playbook Studio encrypts sensitive tokens in /data/studio.db using
+      # a 32-byte URL-safe base64 Fernet key.
+      #
+      # Option 1 (Default / Easiest): Leave PS_SECRET_KEY commented out.
+      #   The app will auto-generate /data/.secret.key on first run.
+      #   Keep ./data backed up—if you lose .secret.key, saved tokens
+      #   in studio.db cannot be decrypted.
+      #
+      # Option 2 (Explicit Key): Generate a key once with either command:
+      #   python3 -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())'
+      #   # OR: openssl rand -base64 32 | tr '+/' '-_'
+      #   Then uncomment PS_SECRET_KEY below (or put it in a .env file)
+      #   and DO NOT change it once you have saved tokens in Settings.
+      #
+      # PS_SECRET_KEY: "replace-with-generated-44-char-fernet-key="
+    volumes:
+      - /mnt/Apps/Storage/playbook-studio:/data
