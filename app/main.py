@@ -1,0 +1,527 @@
+import asyncio
+import base64
+import ipaddress
+import json
+import os
+import re
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
+
+import httpx
+from cryptography.fernet import Fernet
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+from app.linter import lint_playbook
+
+DATA_DIR = Path(os.environ.get("PS_DATA_DIR", "/data"))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+DB_PATH = DATA_DIR / "studio.db"
+STATIC_DIR = Path(__file__).parent / "static"
+
+SECRET_FIELDS = {"ai_api_key", "git_token", "semaphore_token", "notify_token"}
+
+BEST_PRACTICES_SYSTEM_PROMPT = """You are an expert Ansible & Semaphore automation engineer.
+Follow these strict production rules for all generated playbooks:
+1. Always use FQCN modules (ansible.builtin.*, community.general.*, community.docker.*, ansible.posix.*).
+2. Never use deprecated top-level ansible_* facts (e.g., ansible_hostname, ansible_default_ipv4, ansible_date_time); always use ansible_facts['...'].
+3. When targeting multiple remote hosts, start with a 10s wait_for_connection (check_mode: false) + group_by (reachable_hosts / unreachable_hosts) so offline hosts skip cleanly and Dry Run (--check) works.
+4. On ansible.builtin.reboot, set ignore_unreachable: true and check 'reboot_result is unreachable' because Ansible rescue blocks do not catch UNREACHABLE errors.
+5. For Debian/Ubuntu APT tasks, set upgrade: dist (for OS/PVE upgrades), force_apt_get: yes, dpkg_options: 'force-confdef,force-confold', DEBIAN_FRONTEND: noninteractive, APT_LISTCHANGES_FRONTEND: none, UCF_FORCE_CONFFOLD: '1', NEEDRESTART_MODE: 'a', and async: 900 / poll: 15. Never use 'exclude:' with apt (use apt-mark hold/unhold in block/always).
+6. For multi-line notification bodies, always use YAML literal block '|-' (never '>-') and include User-Agent: 'ansible-playbook-studio/1.0' on HTTPS uri calls.
+7. Never apply 'PermitRootLogin no' to Proxmox VE/PDM nodes (use 'prohibit-password' for cluster/PDM key SSH).
+8. For Docker Compose stacks, prefer community.docker.docker_compose_v2 with pull: always and wait: true.
+"""
+
+
+def _get_fernet() -> Fernet:
+    env_key = os.environ.get("PS_SECRET_KEY", "").strip()
+    if env_key:
+        return Fernet(env_key.encode())
+    key_file = DATA_DIR / ".secret.key"
+    if not key_file.exists():
+        key_bytes = Fernet.generate_key()
+        key_file.write_bytes(key_bytes)
+        os.chmod(key_file, 0o600)
+    return Fernet(key_file.read_bytes().strip())
+
+
+FERNET = _get_fernet()
+
+
+def _db() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _init_db() -> None:
+    with _db() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                path TEXT NOT NULL,
+                target TEXT NOT NULL,
+                idea TEXT NOT NULL,
+                detected_hosts_json TEXT NOT NULL,
+                specifics_json TEXT NOT NULL,
+                chat_json TEXT NOT NULL,
+                yaml TEXT NOT NULL,
+                git_pushed INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            )
+        """)
+
+
+_init_db()
+app = FastAPI(title="Playbook Studio API")
+
+
+def _load_settings_raw() -> Dict[str, Any]:
+    defaults = {
+        "title": "Playbook Studio",
+        "theme": "amber",
+        "density": "comfortable",
+        "accent": "#e09132",
+        "mode": "hold-hands",
+        "ansible_user": "ansible",
+        "ansible_port": 22,
+        "ai_flavor": "OpenAI-Compatible",
+        "ai_model": "gpt-4.1",
+        "ai_url": "https://api.openai.com/v1",
+        "inject_guardrails": True,
+        "git_provider": "gitea",
+        "git_repo_url": "",
+        "git_branch": "main",
+        "semaphore_url": "",
+        "semaphore_host": "",
+        "gitea_host": "",
+        "notify_type": "gotify",
+        "notify_url": "",
+        "behind_cloudflare": False,
+        "ntp_server": "pool.ntp.org",
+        "apt_cache_host": "",
+    }
+    with _db() as conn:
+        row = conn.execute("SELECT v FROM kv WHERE k='settings'").fetchone()
+        if row:
+            defaults.update(json.loads(row["v"]))
+        for sf in SECRET_FIELDS:
+            srow = conn.execute("SELECT v FROM kv WHERE k=?", (f"secret:{sf}",)).fetchone()
+            defaults[sf] = FERNET.decrypt(srow["v"].encode()).decode() if srow else ""
+    return defaults
+
+
+def _parse_git_repo(repo_url: str) -> Dict[str, str]:
+    parsed = urlparse(repo_url.strip())
+    if not parsed.scheme or not parsed.netloc:
+        raise HTTPException(400, "Invalid Git repository URL.")
+    parts = [p for p in parsed.path.strip("/").split("/") if p]
+    if len(parts) < 2:
+        raise HTTPException(400, "Git URL must include owner and repository name.")
+    owner, repo = parts[-2], re.sub(r"\.git$", "", parts[-1])
+    base = f"{parsed.scheme}://{parsed.netloc}"
+    is_github = "github.com" in parsed.netloc.lower()
+    return {"base": base, "owner": owner, "repo": repo, "is_github": str(is_github)}
+
+
+def _extract_json(text: str) -> Any:
+    cleaned = text.strip()
+    m = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned)
+    if m:
+        cleaned = m.group(1).strip()
+    return json.loads(cleaned)
+
+
+async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[Dict[str, str]]) -> str:
+    flavor = settings.get("ai_flavor", "OpenAI-Compatible")
+    model = settings.get("ai_model", "").strip()
+    api_key = settings.get("ai_api_key", "").strip()
+    if not api_key and "ollama" not in settings.get("ai_url", "").lower():
+        raise HTTPException(400, "AI API key is not configured in Settings.")
+
+    async with httpx.AsyncClient(timeout=90.0) as client:
+        if flavor == "Google Gemini":
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+            contents = [
+                {"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
+                for m in messages
+            ]
+            payload = {
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": contents,
+                "generationConfig": {"temperature": 0.2},
+            }
+            r = await client.post(url, json=payload)
+            if r.status_code >= 400:
+                raise HTTPException(r.status_code, f"Gemini error: {r.text}")
+            return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+
+        if flavor == "Anthropic Claude":
+            headers = {
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+            }
+            payload = {
+                "model": model,
+                "max_tokens": 4096,
+                "system": system_prompt,
+                "messages": [{"role": m["role"], "content": m["content"]} for m in messages],
+            }
+            r = await client.post("https://api.anthropic.com/v1/messages", headers=headers, json=payload)
+            if r.status_code >= 400:
+                raise HTTPException(r.status_code, f"Anthropic error: {r.text}")
+            return r.json()["content"][0]["text"]
+
+        base = (settings.get("ai_url") or "https://api.openai.com/v1").rstrip("/")
+        headers = {"Authorization": f"Bearer {api_key or 'ollama'}", "Content-Type": "application/json"}
+        full_msgs = [{"role": "system", "content": system_prompt}] + messages
+        r = await client.post(f"{base}/chat/completions", headers=headers, json={"model": model, "messages": full_msgs, "temperature": 0.2})
+        if r.status_code >= 400:
+            raise HTTPException(r.status_code, f"AI API error: {r.text}")
+        return r.json()["choices"][0]["message"]["content"]
+
+
+# -------------------- Models --------------------
+
+class SessionIn(BaseModel):
+    id: str
+    name: str
+    category: str = "Custom"
+    path: str
+    target: str = "all"
+    idea: str = ""
+    detected_hosts: List[Dict[str, str]] = []
+    specifics: Dict[str, Any] = {}
+    chat: List[Dict[str, str]] = []
+    yaml: str = ""
+    git_pushed: bool = False
+
+
+class LintIn(BaseModel):
+    yaml: str
+
+
+class AiIdeaIn(BaseModel):
+    idea: str
+    target: str = "all"
+
+
+class AiGenerateIn(BaseModel):
+    idea: str
+    target: str
+    path: str
+    specifics: Dict[str, Any] = {}
+    detected_hosts: List[Dict[str, str]] = []
+
+
+class AiChatIn(BaseModel):
+    yaml: str
+    history: List[Dict[str, str]] = []
+    message: str
+
+
+class GitPushIn(BaseModel):
+    path: str
+    yaml: str
+    commit_message: Optional[str] = None
+
+
+class GitCreateRepoIn(BaseModel):
+    base_url: str
+    token: str
+    name: str
+    private: bool = True
+    license: str = ""
+
+
+class ScanIn(BaseModel):
+    cidrs: str
+
+
+# -------------------- Routes --------------------
+
+@app.get("/")
+def serve_index():
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.get("/api/settings")
+def get_settings():
+    raw = _load_settings_raw()
+    out = {k: v for k, v in raw.items() if k not in SECRET_FIELDS}
+    for sf in SECRET_FIELDS:
+        out[f"has_{sf}"] = bool(raw.get(sf))
+    return out
+
+
+@app.post("/api/settings")
+def save_settings(payload: Dict[str, Any]):
+    current = _load_settings_raw()
+    with _db() as conn:
+        for sf in SECRET_FIELDS:
+            val = payload.pop(sf, None)
+            if val is not None and val != "" and val != "********":
+                enc = FERNET.encrypt(str(val).encode()).decode()
+                conn.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", (f"secret:{sf}", enc))
+        merged = {k: v for k, v in current.items() if k not in SECRET_FIELDS}
+        for k, v in payload.items():
+            if not k.startswith("has_"):
+                merged[k] = v
+        conn.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", ("settings", json.dumps(merged)))
+    return {"saved": True}
+
+
+@app.post("/api/ai/test")
+async def test_ai():
+    s = _load_settings_raw()
+    reply = await _call_ai(s, "Reply with exactly OK.", [{"role": "user", "content": "Reply with OK."}])
+    return {"ok": True, "reply": reply.strip()[:120]}
+
+
+@app.post("/api/ai/generate-questions")
+async def generate_questions(body: AiIdeaIn):
+    s = _load_settings_raw()
+    sys_p = "Return ONLY valid JSON array of 4-6 concise follow-up configuration questions: [{\"id\":\"...\",\"label\":\"...\",\"type\":\"boolean|text\",\"default\":true,\"help\":\"...\"}]."
+    user_p = f"Ansible user={s['ansible_user']}, port={s['ansible_port']}, target={body.target}, notify={s['notify_type']}.\nIdea: {body.idea}"
+    txt = await _call_ai(s, sys_p, [{"role": "user", "content": user_p}])
+    return {"questions": _extract_json(txt)}
+
+
+@app.post("/api/ai/generate-playbook")
+async def generate_playbook(body: AiGenerateIn):
+    s = _load_settings_raw()
+    guard = BEST_PRACTICES_SYSTEM_PROMPT if s.get("inject_guardrails", True) else ""
+    sys_p = f"""{guard}
+Return ONLY valid JSON with keys:
+- "yaml": complete valid Ansible playbook YAML string
+- "prerequisites": short checklist string for Semaphore/Ansible (Variable Group, Key Store, Inventory)
+- "summary": 1-2 sentence explanation"""
+    user_p = (
+        f"Context: ssh_user={s['ansible_user']}, ssh_port={s['ansible_port']}, notify={s['notify_type']} ({s['notify_url']}), "
+        f"cloudflare={s['behind_cloudflare']}, ntp={s['ntp_server']}, apt_cache={s['apt_cache_host']}.\n"
+        f"Target={body.target}, Path={body.path}, Hosts={json.dumps(body.detected_hosts)}, Specifics={json.dumps(body.specifics)}.\n"
+        f"Idea: {body.idea}"
+    )
+    txt = await _call_ai(s, sys_p, [{"role": "user", "content": user_p}])
+    res = _extract_json(txt)
+    res["lint"] = lint_playbook(res.get("yaml", ""))
+    return res
+
+
+@app.post("/api/ai/chat")
+async def refine_chat(body: AiChatIn):
+    s = _load_settings_raw()
+    guard = BEST_PRACTICES_SYSTEM_PROMPT if s.get("inject_guardrails", True) else ""
+    sys_p = f"""{guard}
+You are refining an existing Ansible playbook. Return ONLY valid JSON:
+{{"yaml": "<full updated playbook yaml>", "reply": "<concise explanation of changes>"}}"""
+    msgs = list(body.history[-8:]) + [{
+        "role": "user",
+        "content": f"Current YAML:\n```yaml\n{body.yaml}\n```\n\nRequest / Error log:\n{body.message}",
+    }]
+    txt = await _call_ai(s, sys_p, msgs)
+    res = _extract_json(txt)
+    res["lint"] = lint_playbook(res.get("yaml", ""))
+    return res
+
+
+@app.post("/api/lint")
+def api_lint(body: LintIn):
+    return {"findings": lint_playbook(body.yaml)}
+
+
+@app.get("/api/sessions")
+def list_sessions():
+    with _db() as conn:
+        rows = conn.execute("SELECT * FROM sessions ORDER BY updated_at DESC").fetchall()
+        return [{
+            "id": r["id"], "name": r["name"], "category": r["category"], "path": r["path"],
+            "target": r["target"], "idea": r["idea"],
+            "detected_hosts": json.loads(r["detected_hosts_json"]),
+            "specifics": json.loads(r["specifics_json"]),
+            "chat": json.loads(r["chat_json"]),
+            "yaml": r["yaml"], "git_pushed": bool(r["git_pushed"]),
+        } for r in rows]
+
+
+@app.post("/api/sessions")
+def upsert_session(body: SessionIn):
+    with _db() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO sessions
+            (id, name, category, path, target, idea, detected_hosts_json, specifics_json, chat_json, yaml, git_pushed, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            body.id, body.name, body.category, body.path, body.target, body.idea,
+            json.dumps(body.detected_hosts), json.dumps(body.specifics), json.dumps(body.chat),
+            body.yaml, int(body.git_pushed), int(time.time()),
+        ))
+    return {"saved": True}
+
+
+@app.delete("/api/sessions/{session_id}")
+async def delete_session(session_id: str, delete_git: bool = Query(False)):
+    with _db() as conn:
+        row = conn.execute("SELECT path, git_pushed FROM sessions WHERE id=?", (session_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Playbook session not found.")
+        file_path = row["path"]
+        was_pushed = bool(row["git_pushed"])
+
+    git_deleted = False
+    if delete_git and was_pushed:
+        s = _load_settings_raw()
+        token = s.get("git_token", "")
+        repo_url = s.get("git_repo_url", "")
+        branch = s.get("git_branch", "main")
+        if not token or not repo_url:
+            raise HTTPException(400, "Git repo URL or token not configured.")
+        info = _parse_git_repo(repo_url)
+        clean_path = file_path.lstrip("/")
+        is_gh = info["is_github"] == "True"
+        api_url = (f"https://api.github.com/repos/{info['owner']}/{info['repo']}/contents/{clean_path}"
+                   if is_gh else f"{info['base']}/api/v1/repos/{info['owner']}/{info['repo']}/contents/{clean_path}")
+        headers = {"Authorization": f"{'Bearer' if is_gh else 'token'} {token}", "Accept": "application/json"}
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            gr = await client.get(api_url, headers=headers, params={"ref": branch})
+            if gr.status_code == 200:
+                sha = gr.json().get("sha")
+                dr = await client.request("DELETE", api_url, headers=headers, json={
+                    "message": f"Delete {clean_path} via Playbook Studio",
+                    "sha": sha,
+                    "branch": branch,
+                })
+                if dr.status_code not in (200, 204):
+                    raise HTTPException(dr.status_code, f"Git delete failed: {dr.text}")
+                git_deleted = True
+
+    with _db() as conn:
+        conn.execute("DELETE FROM sessions WHERE id=?", (session_id,))
+    return {"deleted": True, "git_deleted": git_deleted}
+
+
+@app.post("/api/git/push")
+async def git_push(body: GitPushIn):
+    s = _load_settings_raw()
+    token = s.get("git_token", "")
+    repo_url = s.get("git_repo_url", "")
+    branch = s.get("git_branch", "main")
+    if not token or not repo_url:
+        raise HTTPException(400, "Configure Git repo URL and write-enabled token in Settings first.")
+
+    info = _parse_git_repo(repo_url)
+    clean_path = body.path.lstrip("/")
+    is_gh = info["is_github"] == "True"
+    api_url = (f"https://api.github.com/repos/{info['owner']}/{info['repo']}/contents/{clean_path}"
+               if is_gh else f"{info['base']}/api/v1/repos/{info['owner']}/{info['repo']}/contents/{clean_path}")
+    headers = {"Authorization": f"{'Bearer' if is_gh else 'token'} {token}", "Accept": "application/json"}
+    b64 = base64.b64encode(body.yaml.encode("utf-8")).decode("ascii")
+    msg = body.commit_message or f"Update {clean_path} via Playbook Studio"
+
+    async with httpx.AsyncClient(timeout=25.0) as client:
+        gr = await client.get(api_url, headers=headers, params={"ref": branch})
+        payload: Dict[str, Any] = {"content": b64, "message": msg, "branch": branch}
+        if gr.status_code == 200:
+            payload["sha"] = gr.json().get("sha")
+            wr = await client.put(api_url, headers=headers, json=payload)
+        elif gr.status_code == 404:
+            method = "PUT" if is_gh else "POST"
+            wr = await client.request(method, api_url, headers=headers, json=payload)
+        else:
+            raise HTTPException(gr.status_code, f"Git lookup failed: {gr.text}")
+
+        if wr.status_code not in (200, 201):
+            raise HTTPException(wr.status_code, f"Git push failed: {wr.text}")
+    return {"pushed": True, "path": clean_path}
+
+
+@app.post("/api/git/create-repo")
+async def git_create_repo(body: GitCreateRepoIn):
+    base = body.base_url.rstrip("/")
+    is_gh = "github.com" in base.lower()
+    api_url = "https://api.github.com/user/repos" if is_gh else f"{base}/api/v1/user/repos"
+    headers = {"Authorization": f"{'Bearer' if is_gh else 'token'} {body.token}", "Accept": "application/json"}
+    payload: Dict[str, Any] = {"name": body.name, "private": body.private, "auto_init": True}
+    if body.license and body.license.lower() != "private":
+        payload["license_template" if is_gh else "license"] = body.license
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        r = await client.post(api_url, headers=headers, json=payload)
+        if r.status_code not in (200, 201):
+            raise HTTPException(r.status_code, f"Create repo failed: {r.text}")
+        data = r.json()
+        return {"clone_url": data.get("clone_url"), "html_url": data.get("html_url")}
+
+
+@app.post("/api/semaphore/test")
+async def test_semaphore():
+    s = _load_settings_raw()
+    sem_url = (s.get("semaphore_url") or "").rstrip("/")
+    sem_tok = s.get("semaphore_token", "")
+    if not sem_url or not sem_tok:
+        raise HTTPException(400, "Semaphore URL and API token are required.")
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        r = await client.get(f"{sem_url}/api/user", headers={"Authorization": f"Bearer {sem_tok}", "Accept": "application/json"})
+        if r.status_code != 200:
+            raise HTTPException(r.status_code, f"Semaphore auth failed: {r.text}")
+        return {"ok": True, "user": r.json().get("username")}
+
+
+async def _probe_host(ip_str: str, sem: asyncio.Semaphore) -> Optional[Dict[str, Any]]:
+    ports_to_check = [22, 2375, 2376, 8006, 8007]
+    open_ports: List[int] = []
+    async with sem:
+        for p in ports_to_check:
+            try:
+                conn = asyncio.open_connection(ip_str, p)
+                _, writer = await asyncio.wait_for(conn, timeout=0.6)
+                writer.close()
+                await writer.wait_closed()
+                open_ports.append(p)
+            except Exception:
+                pass
+    if not open_ports:
+        return None
+    role = "Linux / SSH Host"
+    if 8006 in open_ports:
+        role = "Proxmox VE"
+    elif 8007 in open_ports:
+        role = "Proxmox Backup Server"
+    elif 2375 in open_ports or 2376 in open_ports:
+        role = "Docker Host"
+    return {"ip": ip_str, "ports": open_ports, "role": role}
+
+
+@app.post("/api/network/scan")
+async def network_scan(body: ScanIn):
+    ips: List[str] = []
+    for raw_cidr in body.cidrs.split(","):
+        c = raw_cidr.strip()
+        if not c:
+            continue
+        try:
+            net = ipaddress.ip_network(c, strict=False)
+        except ValueError as exc:
+            raise HTTPException(400, f"Invalid CIDR '{c}': {exc}")
+        for host in net.hosts():
+            ips.append(str(host))
+            if len(ips) > 1024:
+                raise HTTPException(400, "Scan capped at 1024 IPs per request; scan smaller subnets (e.g. /24).")
+
+    sem = asyncio.Semaphore(128)
+    results = await asyncio.gather(*[_probe_host(ip, sem) for ip in ips])
+    found = [r for r in results if r is not None]
+    return {"hosts": found, "scanned": len(ips)}
