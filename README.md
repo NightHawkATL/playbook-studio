@@ -1,7 +1,7 @@
 # Playbook Studio
 
 <p align="center">
-  <strong>A self-hosted visual workbench &amp; AI-assisted studio for crafting production-ready Ansible playbooks and Semaphore UI workflows.</strong>
+  <strong>A self-hosted visual workbench &amp; AI-assisted studio for crafting production-ready Ansible playbooks and deploying Semaphore UI &amp; Gitea stacks.</strong>
 </p>
 
 <p align="center">
@@ -20,16 +20,16 @@
 
 ## Overview
 
-**Playbook Studio** is a self-hosted automation studio that streamlines authoring, linting, testing, and maintaining Ansible playbooks. Built from real-world homelab and production deployments, it eliminates common automation failure modes—such as interactive APT prompts, dropped WAN sockets, broken reboot rescue logic, and Cloudflare WAF blocks—before playbooks ever hit your servers.
+**Playbook Studio** is a self-hosted automation workbench that streamlines authoring, linting, testing, and maintaining Ansible playbooks. Built from real-world homelab and production deployments, it eliminates common automation failure modes—such as interactive APT prompts, dropped WAN sockets, broken reboot rescue logic, and Cloudflare WAF blocks—before playbooks ever hit your servers.
 
-Whether you run plain `ansible-playbook` on the CLI or orchestrate hundreds of tasks through **Semaphore UI**, Playbook Studio provides an intuitive 4-step workflow backed by external AI and real-time deterministic guardrails.
+Beyond playbook authoring, Playbook Studio includes a built-in **stack deployment engine** that can probe target machines over SSH, provide console bootstrap commands when OpenSSH is missing on fresh VMs/LXCs, deploy **Semaphore UI** and **Gitea** stacks directly to remote Docker hosts, and scan multi-VLAN networks for local AI servers and hypervisors.
 
 ---
 
-## Visual Tour
+## Visual Workflow & Interface Tour
 
 ### 1. Main Workbench
-The interface features an industrial 3-zone layout: an Apprise-style session manager on the left, a guided step builder and continuous refinement chat in the center, and a live YAML editor with a real-time linter on the right.
+The interface features an industrial 3-zone layout: an Apprise-style session manager on the left with safe Git deletion, a guided step builder and continuous refinement chat in the center, and a live YAML editor with a real-time linter on the right.
 
 <p align="center">
   <img src="images/main.png" alt="Playbook Studio Workbench" width="95%">
@@ -73,7 +73,7 @@ The right-hand pane provides tabbed access to the playbook YAML and generated in
 
 ---
 
-### 4. Getting Started Wizard & Multi-VLAN Scanner
+### 4. Getting Started Wizard & Host/AI Discovery
 Configure your environment with choice-driven setup paths for Semaphore UI, Gitea/GitHub repositories, and existing playbooks. Includes a concurrent TCP network scanner that probes subnets for hypervisors (Proxmox VE/PBS), Docker engines, and local AI servers (Ollama, LiteLLM, Open WebUI).
 
 <p align="center">
@@ -91,9 +91,51 @@ Connect your own AI backend (Open WebUI, Ollama, LiteLLM, Google Gemini, or Anth
 
 ---
 
+## Core Capabilities
+
+- **Automated Stack Deployment Engine**:
+  - Deploy **Semaphore UI** (Docker, Proxmox LXC, TrueNAS SCALE) with pre-tuned environment variables (`ANSIBLE_SSH_ARGS="-o ServerAliveInterval=30 -o ServerAliveCountMax=3"`, `ANSIBLE_FORKS=15`, and auto-generated Fernet encryption keys).
+  - Deploy **Gitea** (Docker, Proxmox LXC, TrueNAS SCALE) with assistance for creating private repositories and read-only bot access tokens.
+- **SSH Prober & Console Recovery Guide**:
+  - Fresh VMs and minimal Proxmox LXCs often do not have OpenSSH installed or enabled by default.
+  - The wizard probes port 22 and SSH authentication. If closed, it displays exact, copy-pasteable console commands for Proxmox LXC consoles (`pct enter`) and Debian/Ubuntu VM consoles.
+- **Multi-VLAN Host & Local AI Discovery**:
+  - Asynchronously probes TCP subnets for SSH (`22`), Docker API (`2375`/`2376`), Proxmox VE (`8006`), PBS (`8007`), and **Local AI services (`11434` Ollama, `4000` LiteLLM, `3000` Open WebUI, `8000` LocalAI)**.
+  - Includes a 1-click **Use as AI** button in scan results to instantly set your active AI Base URL.
+- **No AI Lock-In (BYO-AI)**:
+  - **OpenAI-Compatible**: Seamlessly connects to local **Open WebUI**, **Ollama**, **LiteLLM**, **LocalAI**, or commercial APIs like **OpenAI** and **OpenRouter**. Automatically normalizes URLs (e.g., auto-appending `/api` for Open WebUI or `/v1` for Ollama).
+  - **Google Gemini**: Direct integration with `gemini-2.5-pro` and `gemini-2.5-flash`.
+  - **Anthropic Claude**: Direct integration with `claude-sonnet-4-5` and `claude-opus-4-5`.
+- **3-Tier Automation Modes**:
+  - `Do it all for me`: Fully automates repository setup, commits, and stack deployments directly.
+  - `Hold my hands`: Interactive step-by-step guidance with live connectivity testing before execution.
+  - `Tell me what to do`: Generates pure YAML and actionable manual setup instructions.
+- **Deterministic Homelab Guardrails**: Built-in linter enforcing hard-learned reliability patterns (strict booleans, named blocks, fact deprecation protection, and Cloudflare WAF headers).
+
+---
+
+## Fresh Host Bootstrap / SSH Recovery
+
+If the wizard detects that port 22 is closed on a target machine, run the appropriate command on the server console:
+
+### Proxmox LXC Container (from Proxmox Host Shell)
+```bash
+pct enter <CONTAINER_ID>
+apt update && apt install -y openssh-server sudo curl && systemctl enable --now ssh
+```
+
+### Debian / Ubuntu VM or Bare Metal (from Server Console)
+```bash
+sudo apt update && sudo apt install -y openssh-server curl && sudo systemctl enable --now ssh
+```
+
+Once running, click **Probe SSH on Host** in the wizard to verify connectivity and proceed with automated deployment.
+
+---
+
 ## Production Guardrails
 
-Playbook Studio automatically checks and enforces battle-tested reliability patterns:
+The internal linter runs automatically on keystroke and before Git operations:
 
 | Rule Code | Severity | Description |
 | :--- | :--- | :--- |
@@ -117,7 +159,7 @@ Playbook Studio automatically checks and enforces battle-tested reliability patt
    cd playbook-studio
    ```
 
-2. Inspect or customize `compose.yaml`:
+2. Inspect `compose.yaml`:
    ```yaml
    services:
      playbook-studio:
@@ -154,7 +196,7 @@ cd /opt/playbook-studio
 sudo bash install-lxc.sh
 ```
 
-This sets up a dedicated system user, creates an isolated Python virtual environment, installs system dependencies (`git`, `curl`, `ansible-lint`), and registers a persistent `systemd` service (`playbook-studio.service`).
+This sets up a dedicated system user, creates an isolated Python virtual environment, installs system dependencies (`git`, `curl`, `sshpass`, `ansible-lint`), and registers a persistent `systemd` service (`playbook-studio.service`).
 
 ---
 
