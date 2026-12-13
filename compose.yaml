@@ -1,0 +1,15 @@
+services:
+  playbook-studio:
+    build: .
+    container_name: playbook-studio
+    restart: unless-stopped
+    ports:
+      - "8420:8420"
+    environment:
+      TZ: America/New_York
+      PORT: "8420"
+      PS_DATA_DIR: /data
+      # Optional: set your own Fernet key; otherwise auto-generated in /data/.secret.key
+      # PS_SECRET_KEY: ""
+    volumes:
+      - ./data:/data
