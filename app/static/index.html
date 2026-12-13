@@ -1,0 +1,1373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Playbook Studio — Ansible &amp; Semaphore Workbench</title>
+<style>
+  :root {
+    --bg: #15171b;
+    --panel: #1c1f25;
+    --card: #232730;
+    --input: #181b20;
+    --border: #2f3542;
+    --text: #e6e9ef;
+    --muted: #939aa8;
+    --accent: #e09132;
+    --accent-fg: #14120e;
+    --ok: #47a778;
+    --warn: #e09132;
+    --err: #d9534f;
+    --info: #5b8def;
+    --mono: ui-monospace, "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+    --sans: "IBM Plex Sans", Inter, system-ui, -apple-system, sans-serif;
+    --pad: 14px;
+  }
+  [data-theme="blueprint"] {
+    --bg: #111620; --panel: #161d2b; --card: #1d2638; --input: #131926; --border: #2b3750; --accent: #4d8ef0; --accent-fg: #ffffff;
+  }
+  [data-theme="sage"] {
+    --bg: #111715; --panel: #17201d; --card: #1e2925; --input: #131a18; --border: #2b3a34; --accent: #49b682; --accent-fg: #0d1612;
+  }
+  [data-theme="paper"] {
+    --bg: #f1efe9; --panel: #faf8f4; --card: #ffffff; --input: #f6f4ef; --border: #d8d2c5; --text: #1c1f24; --muted: #5b626e; --accent: #c86d16; --accent-fg: #ffffff;
+  }
+  [data-density="compact"] { --pad: 9px; }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 13.5px; }
+  button, input, select, textarea { font-family: inherit; color: var(--text); }
+  .app { display: grid; grid-template-rows: 48px 1fr; height: 100vh; }
+
+  /* Topbar */
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  .brand {
+    display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: 0.2px;
+    cursor: pointer; user-select: none; background: none; border: 0; padding: 4px 6px; border-radius: 4px;
+  }
+  .brand:hover { background: var(--card); }
+  .brand-mark {
+    width: 24px; height: 24px; border-radius: 4px; background: var(--accent); color: var(--accent-fg);
+    display: grid; place-items: center; font-family: var(--mono); font-weight: 800; font-size: 12px;
+  }
+  .pill {
+    padding: 4px 10px; border-radius: 4px; border: 1px solid var(--border);
+    background: var(--card); font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px;
+  }
+  .pill strong { color: var(--text); font-weight: 600; }
+
+  /* Main Body */
+  .body { display: grid; grid-template-columns: 270px 1fr; min-height: 0; }
+  .sidebar {
+    background: var(--panel); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; min-height: 0; padding: 12px; gap: 10px;
+  }
+  .btn {
+    padding: 7px 12px; border-radius: 4px; border: 1px solid var(--border);
+    background: var(--card); cursor: pointer; font-weight: 600; font-size: 12.5px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  }
+  .btn:hover { border-color: var(--accent); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+  .btn-primary:hover { filter: brightness(1.06); }
+  .btn-danger { border-color: var(--err); color: var(--err); }
+  .btn-danger:hover { background: var(--err); color: #fff; }
+  .btn-sm { padding: 4px 8px; font-size: 11.5px; }
+  .btn-icon {
+    background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 13px;
+    padding: 2px 5px; border-radius: 3px; line-height: 1;
+  }
+  .btn-icon:hover { color: var(--err); background: var(--input); }
+
+  .input, select, textarea {
+    width: 100%; background: var(--input); border: 1px solid var(--border);
+    border-radius: 4px; padding: 7px 9px; font-size: 12.5px; outline: none;
+  }
+  .input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+
+  .session-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+  .session-item {
+    padding: 8px 10px; border-radius: 4px; border: 1px solid transparent; cursor: pointer;
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .session-item:hover { background: var(--card); }
+  .session-item.active { background: var(--card); border-color: var(--accent); }
+  .session-title { font-weight: 600; font-size: 12.5px; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .session-title span.sname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .session-meta { font-size: 11px; color: var(--muted); font-family: var(--mono); display: flex; justify-content: space-between; }
+
+  .sidebar-footer {
+    border-top: 1px solid var(--border); padding-top: 10px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .sidebar-footer .field label { font-size: 11px; color: var(--muted); font-weight: 600; }
+
+  /* Content Workspace */
+  .main { display: flex; flex-direction: column; min-height: 0; overflow: hidden; position: relative; }
+  .studio-grid { display: grid; grid-template-columns: 1.05fr 0.95fr; flex: 1; min-height: 0; }
+  .left-pane { display: flex; flex-direction: column; border-right: 1px solid var(--border); min-height: 0; }
+  .right-pane { display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
+
+  .stepper {
+    display: flex; justify-content: space-between; align-items: center;
+    border-bottom: 1px solid var(--border); background: var(--panel); padding: 0 12px;
+  }
+  .step-tabs { display: flex; gap: 4px; }
+  .step-tab {
+    padding: 10px 12px; font-size: 12px; font-weight: 600; color: var(--muted);
+    border-bottom: 2px solid transparent; cursor: pointer; background: none; border-top: 0; border-left: 0; border-right: 0;
+  }
+  .step-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+  .scroll-area { flex: 1; overflow-y: auto; padding: var(--pad); display: flex; flex-direction: column; gap: 12px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 5px; padding: var(--pad);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .card-title { font-weight: 700; font-size: 13px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .field { display: flex; flex-direction: column; gap: 5px; }
+  .field label { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    padding: 4px 9px; border-radius: 3px; border: 1px solid var(--border); background: var(--input);
+    font-size: 11.5px; cursor: pointer; color: var(--muted);
+  }
+  .chip:hover { border-color: var(--accent); color: var(--text); }
+
+  /* Empty / Blank Playbook View */
+  .empty-state { flex: 1; display: grid; place-items: center; padding: 32px; }
+  .empty-card {
+    max-width: 540px; width: 100%; background: var(--card); border: 1px solid var(--border);
+    border-radius: 6px; padding: 24px; display: flex; flex-direction: column; gap: 12px;
+  }
+
+  /* Refinement Chat Dock */
+  .chat-dock {
+    border-top: 1px solid var(--border); background: var(--panel);
+    display: flex; flex-direction: column; max-height: 225px; min-height: 145px;
+  }
+  .chat-log { flex: 1; overflow-y: auto; padding: 10px var(--pad); display: flex; flex-direction: column; gap: 8px; }
+  .msg { padding: 7px 10px; border-radius: 4px; font-size: 12px; line-height: 1.45; border: 1px solid var(--border); white-space: pre-wrap; }
+  .msg.user { background: var(--card); align-self: flex-end; max-width: 88%; border-left: 3px solid var(--accent); }
+  .msg.ai { background: var(--input); align-self: flex-start; max-width: 92%; }
+  .chat-bar { display: flex; gap: 8px; padding: 8px var(--pad); border-top: 1px solid var(--border); }
+
+  /* Right Pane Code & Lint */
+  .pane-tabs {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 6px 12px; border-bottom: 1px solid var(--border);
+  }
+  .code-box {
+    flex: 1; width: 100%; border: 0; resize: none; padding: 12px;
+    background: var(--input); color: var(--text); font-family: var(--mono); font-size: 12px; line-height: 1.5; outline: none;
+  }
+  .lint-panel {
+    border-top: 1px solid var(--border); padding: 10px 12px; max-height: 145px; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 6px; background: var(--panel);
+  }
+  .lint-item { font-size: 11.5px; display: flex; gap: 8px; align-items: flex-start; font-family: var(--mono); }
+  .badge { padding: 1px 6px; border-radius: 3px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; flex-shrink: 0; }
+  .b-ok { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok); }
+  .b-warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
+  .b-err { background: color-mix(in srgb, var(--err) 20%, transparent); color: var(--err); }
+
+  .export-bar {
+    display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 12px; border-top: 1px solid var(--border); background: var(--card);
+  }
+
+  /* Checkboxes & Tooltips */
+  .check-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; }
+  .check-row input { width: auto; accent-color: var(--accent); }
+  .tip {
+    display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%;
+    border: 1px solid var(--border); background: var(--input); color: var(--muted);
+    font-size: 10.5px; font-weight: 700; cursor: help; flex-shrink: 0;
+  }
+  .tip:hover { border-color: var(--accent); color: var(--accent); }
+
+  /* Wizard & Settings 75% Width Wrapper */
+  .page-wrap { flex: 1; overflow-y: auto; padding: 20px 0; }
+  .view-page { width: 75%; max-width: 75%; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  @media (max-width: 1100px) { .view-page { width: 92%; max-width: 92%; } }
+
+  .hidden { display: none !important; }
+  pre.mini { margin: 0; padding: 10px; background: var(--input); border: 1px solid var(--border); border-radius: 4px; font-family: var(--mono); font-size: 11.5px; overflow-x: auto; white-space: pre-wrap; }
+  table.scan { width: 100%; border-collapse: collapse; font-size: 12px; font-family: var(--mono); }
+  table.scan th, table.scan td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  table.scan th { color: var(--muted); font-family: var(--sans); font-size: 11px; text-transform: uppercase; }
+
+  /* Modal & Toast */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.62); display: grid; place-items: center; z-index: 50;
+  }
+  .modal {
+    width: 440px; max-width: 92vw; background: var(--card); border: 1px solid var(--border);
+    border-radius: 6px; padding: 18px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .toast {
+    position: fixed; bottom: 16px; right: 16px; padding: 9px 14px; border-radius: 4px;
+    background: var(--card); border: 1px solid var(--accent); font-size: 12.5px; z-index: 60;
+    box-shadow: 0 4px 18px rgba(0,0,0,0.35);
+  }
+</style>
+</head>
+<body data-theme="amber" data-density="comfortable">
+<div class="app">
+  <!-- TOPBAR -->
+  <header class="topbar">
+    <button class="brand" onclick="openBrandHome()" title="Return to main workspace">
+      <div class="brand-mark">PS</div>
+      <span id="brandTitle">Playbook Studio</span>
+    </button>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <span class="pill">Mode: <strong id="topModeLabel">Hold my hands</strong></span>
+      <span class="pill">AI: <strong id="topAiLabel">OpenAI-Compatible</strong></span>
+      <span class="pill hidden" id="unsavedPill" style="border-color:var(--warn);color:var(--warn);">Unsaved Settings</span>
+    </div>
+  </header>
+
+  <div class="body">
+    <!-- SIDEBAR -->
+    <aside class="sidebar">
+      <button class="btn btn-primary" onclick="newPlaybook()">+ New Playbook</button>
+      <input class="input" id="searchBox" placeholder="Filter saved playbooks..." oninput="renderSessions()" />
+      <div class="session-list" id="sessionList"></div>
+
+      <div class="sidebar-footer">
+        <div class="field">
+          <label>Automation Mode</label>
+          <select id="sideMode" onchange="syncMode(this.value, true)">
+            <option value="do-it-all">Do it all for me</option>
+            <option value="hold-hands" selected>Hold my hands</option>
+            <option value="tell-me">Tell me what to do &amp; where</option>
+          </select>
+        </div>
+        <button class="btn btn-sm" onclick="switchView('wizard')">Getting Started</button>
+        <button class="btn btn-sm" onclick="switchView('settings')">Settings</button>
+      </div>
+    </aside>
+
+    <!-- MAIN -->
+    <main class="main">
+      <!-- 0. BLANK / WELCOME -->
+      <div id="view-blank" class="empty-state hidden">
+        <div class="empty-card">
+          <div class="card-title" style="font-size:16px;">No Playbook Open</div>
+          <div class="muted">Select a saved playbook on the left, start a new playbook draft, or open Getting Started to configure Semaphore, Gitea/GitHub, and your AI provider.</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
+            <button class="btn btn-primary" onclick="newPlaybook()">+ New Playbook</button>
+            <button class="btn" onclick="switchView('wizard')">Getting Started</button>
+            <button class="btn" onclick="switchView('settings')">Settings</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 1. STUDIO -->
+      <div id="view-studio" class="studio-grid hidden">
+        <div class="left-pane">
+          <div class="stepper">
+            <div class="step-tabs">
+              <button class="step-tab active" data-step="1" onclick="setStep(1)">1. Idea</button>
+              <button class="step-tab" data-step="2" onclick="setStep(2)">2. Specifics</button>
+              <button class="step-tab" data-step="3" onclick="setStep(3)">3. Ansible / Semaphore</button>
+              <button class="step-tab" data-step="4" onclick="setStep(4)">4. Review &amp; Export</button>
+            </div>
+            <button class="btn btn-sm" onclick="closeActivePlaybook()" title="Close open playbook">Close ×</button>
+          </div>
+
+          <div class="scroll-area" id="stepContent"></div>
+
+          <div class="chat-dock">
+            <div class="chat-log" id="chatLog"></div>
+            <div class="chat-bar">
+              <input class="input" id="chatInput" placeholder="Paste Ansible/Semaphore output or ask for a refinement..." onkeydown="if(event.key==='Enter')sendChat()" />
+              <button class="btn btn-primary" id="refineBtn" onclick="sendChat()">Refine</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="right-pane">
+          <div class="pane-tabs">
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-sm btn-primary" id="tabYaml" onclick="setRightTab('yaml')">Playbook YAML</button>
+              <button class="btn btn-sm" id="tabSetup" onclick="setRightTab('setup')">Inventory / Vars</button>
+            </div>
+            <span class="muted" id="activePathLabel"></span>
+          </div>
+          <textarea class="code-box" id="yamlEditor" spellcheck="false" oninput="onYamlEdit()"></textarea>
+          <div class="lint-panel" id="lintPanel"></div>
+          <div class="export-bar">
+            <button class="btn btn-sm btn-primary" onclick="copyYaml()">Copy</button>
+            <button class="btn btn-sm" onclick="downloadYaml()">Download .yml</button>
+            <button class="btn btn-sm" onclick="pushToGit()">Push to Git</button>
+            <button class="btn btn-sm" onclick="saveCurrentSession(true)">Save Session</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. WIZARD -->
+      <div id="view-wizard" class="page-wrap hidden">
+        <div class="view-page">
+          <div class="card">
+            <div class="card-title">Getting Started — Environment &amp; Automation Mode</div>
+            <div class="muted">Configure where Semaphore, Gitea/GitHub, and your playbooks live. Choices carry directly into Settings.</div>
+            <div class="row">
+              <div class="field">
+                <label>Automation Mode</label>
+                <select id="wizMode" onchange="syncMode(this.value, true)">
+                  <option value="do-it-all">Do it all for me — auto-create Git repo, push playbooks, and sync Semaphore</option>
+                  <option value="hold-hands" selected>Hold my hands — guided checklist with Test Connection buttons</option>
+                  <option value="tell-me">Tell me what to do and where — generate YAML &amp; manual steps only</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Default Ansible SSH Username &amp; Port</label>
+                <div class="row">
+                  <input class="input" id="wizSshUser" value="ansible" placeholder="ansible" oninput="syncSshDefaults()" />
+                  <input class="input" id="wizSshPort" value="22" placeholder="22" oninput="syncSshDefaults()" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="row">
+            <div class="card">
+              <div class="card-title">1. Semaphore UI</div>
+              <div class="field">
+                <label>Semaphore Deployment</label>
+                <select id="wizSemChoice" onchange="renderWizardOutputs()">
+                  <option value="deploy-docker">Deploy new Semaphore (Docker)</option>
+                  <option value="deploy-lxc">Deploy new Semaphore (Proxmox LXC)</option>
+                  <option value="deploy-truenas">Deploy new Semaphore (TrueNAS SCALE App)</option>
+                  <option value="existing">Connect to existing Semaphore</option>
+                  <option value="skip">Skip — I only use Ansible CLI</option>
+                </select>
+              </div>
+              <div id="wizSemDetails" class="field"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-title">2. Gitea / GitHub Repository</div>
+              <div class="field">
+                <label>Git Setup</label>
+                <select id="wizGitChoice" onchange="renderWizardOutputs()">
+                  <option value="deploy-gitea-docker">Deploy new Gitea (Docker) + create repo</option>
+                  <option value="deploy-gitea-lxc">Deploy new Gitea (Proxmox LXC) + create repo</option>
+                  <option value="deploy-gitea-truenas">Deploy new Gitea (TrueNAS SCALE) + create repo</option>
+                  <option value="existing-git">Use existing Gitea or GitHub</option>
+                  <option value="skip">Skip — local YAML export only</option>
+                </select>
+              </div>
+              <div id="wizGitDetails" class="field"></div>
+            </div>
+          </div>
+
+          <div class="row">
+            <div class="card">
+              <div class="card-title">3. Existing Playbook Storage</div>
+              <label class="check-row">
+                <input type="checkbox" id="wizHasPlaybooks" onchange="renderWizardOutputs()" />
+                <span>I already have playbooks stored in a repo or folder</span>
+                <span class="tip" title="Point to an existing Git repo or local folder so Playbook Studio tracks your existing conventions.">?</span>
+              </label>
+              <div id="wizExistingPlaybooks" class="field"></div>
+            </div>
+
+            <div class="card" id="wizAnsibleCard">
+              <div class="card-title">4. Ansible CLI Inventory Style</div>
+              <div class="field"><label>Inventory Path / Format</label><input class="input" id="wizCliInv" value="./inventory.ini (hostname ansible_host=IP)" oninput="renderPreviewOnly()" /></div>
+            </div>
+          </div>
+
+          <!-- Multi-VLAN Network Scanner -->
+          <div class="card">
+            <div class="card-title">
+              <span>Multi-VLAN Host Discovery Scanner</span>
+              <button class="btn btn-sm btn-primary" id="scanBtn" onclick="runNetworkScan()">Scan Networks</button>
+            </div>
+            <div class="muted">Probes TCP ports 22 (SSH), 2375/2376 (Docker API), 8006 (Proxmox VE), and 8007 (PBS) across routed VLANs (requires firewall permission to target subnets, capped at 1024 IPs per scan).</div>
+            <div class="field">
+              <label>Target VLAN Subnets (comma-separated CIDRs)</label>
+              <input class="input" id="scanCidrs" value="192.168.10.0/24" placeholder="192.168.10.0/24, 192.168.20.0/24" />
+            </div>
+            <div id="scanResults"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">Generated Stack &amp; Repo Plan <button class="btn btn-sm btn-primary" onclick="saveWizardAndContinue()">Save &amp; Continue to Settings →</button></div>
+            <pre class="mini" id="wizPreview"></pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. SETTINGS -->
+      <div id="view-settings" class="page-wrap hidden">
+        <div class="view-page">
+          <div class="card">
+            <div class="card-title">
+              <span>BYO-AI Provider (No Built-in Model)</span>
+              <div style="display:flex;gap:8px;">
+                <button class="btn btn-sm" onclick="testAiConnection()">Test AI</button>
+                <button class="btn btn-sm btn-primary" onclick="persistSettings(false)">Save Settings</button>
+              </div>
+            </div>
+            <div class="muted">Use any external AI provider or local model server. Keys are encrypted at rest in SQLite.</div>
+            <div class="row">
+              <div class="field">
+                <label>AI Flavor</label>
+                <select id="setAiFlavor" onchange="onAiFlavorChange(true)">
+                  <option value="OpenAI-Compatible">OpenAI-Compatible (OpenAI / LiteLLM / Ollama / OpenRouter)</option>
+                  <option value="Google Gemini">Google Gemini</option>
+                  <option value="Anthropic Claude">Anthropic Claude</option>
+                </select>
+              </div>
+              <div class="field"><label>Model Name</label><input class="input" id="setAiModel" oninput="markUnsaved()" /></div>
+            </div>
+            <div class="row">
+              <div class="field" id="aiBaseUrlField">
+                <label>API Base URL</label>
+                <input class="input" id="setAiUrl" placeholder="https://api.openai.com/v1" oninput="markUnsaved()" />
+              </div>
+              <div class="field">
+                <label>API Key / Token <span class="muted" id="aiKeyStatus"></span></label>
+                <input class="input" type="password" id="setAiKey" placeholder="sk-proj-..." oninput="markUnsaved()" />
+              </div>
+            </div>
+            <div class="muted" id="aiHint"></div>
+            <label class="check-row">
+              <input type="checkbox" id="setGuardrails" checked onchange="markUnsaved()" />
+              <span>Inject Ansible &amp; Homelab Best-Practices Guardrails</span>
+              <span class="tip" title="Automatically enforces ansible_facts['...'], wait_for_connection check_mode:false, ignore_unreachable on reboots, non-interactive APT flags, and Cloudflare-safe User-Agent headers.">?</span>
+            </label>
+          </div>
+
+          <div class="row">
+            <div class="card">
+              <div class="card-title">
+                <span>Git, Semaphore &amp; SSH Defaults</span>
+                <button class="btn btn-sm" onclick="testSemaphoreConnection()">Test Semaphore</button>
+              </div>
+              <div class="row">
+                <div class="field"><label>Default Ansible SSH User</label><input class="input" id="setAnsibleUser" value="ansible" oninput="markUnsaved()" /></div>
+                <div class="field"><label>Default SSH Port</label><input class="input" id="setAnsiblePort" value="22" oninput="markUnsaved()" /></div>
+              </div>
+              <div class="row">
+                <div class="field"><label>Git Repository URL (.git)</label><input class="input" id="setGitRepoUrl" placeholder="https://git.example.com/org/playbooks.git" oninput="markUnsaved()" /></div>
+                <div class="field"><label>Git Branch</label><input class="input" id="setGitBranch" value="main" oninput="markUnsaved()" /></div>
+              </div>
+              <div class="row">
+                <div class="field"><label>Git Write Token <span class="muted" id="gitTokStatus"></span></label><input class="input" type="password" id="setGitToken" placeholder="Gitea/GitHub PAT (write:repository)" oninput="markUnsaved()" /></div>
+                <div class="field"><label>Semaphore URL</label><input class="input" id="setSemUrl" placeholder="http://semaphore.example.com:3000" oninput="markUnsaved()" /></div>
+              </div>
+              <div class="row">
+                <div class="field"><label>Semaphore API Token <span class="muted" id="semTokStatus"></span></label><input class="input" type="password" id="setSemToken" placeholder="Bearer token" oninput="markUnsaved()" /></div>
+                <div class="field"><label>Recorded Host (Semaphore / Gitea)</label><input class="input" id="setSemHost" placeholder="192.168.10.10 / 192.168.10.11" oninput="markUnsaved()" /></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-title">Notifications &amp; Environment</div>
+              <div class="row">
+                <div class="field">
+                  <label>Notification Target</label>
+                  <select id="setNotifyType" onchange="markUnsaved()">
+                    <option value="gotify">Gotify (Combined Summary)</option>
+                    <option value="apprise">Apprise</option>
+                    <option value="ntfy">ntfy</option>
+                    <option value="none">None</option>
+                  </select>
+                </div>
+                <div class="field"><label>Notification URL</label><input class="input" id="setNotifyUrl" placeholder="http://gotify.example.com:8080" oninput="markUnsaved()" /></div>
+              </div>
+              <div class="field"><label>Notification Token <span class="muted" id="notifyTokStatus"></span></label><input class="input" type="password" id="setNotifyToken" placeholder="App token" oninput="markUnsaved()" /></div>
+              <label class="check-row">
+                <input type="checkbox" id="setCloudflare" onchange="markUnsaved()" />
+                <span>Services sit behind Cloudflare Tunnel</span>
+                <span class="tip" title="Adds a custom User-Agent header to ansible.builtin.uri requests so Cloudflare Browser Integrity Check does not block Python requests with HTTP 403.">?</span>
+              </label>
+              <div class="row">
+                <div class="field"><label>Primary NTP Server</label><input class="input" id="setNtp" placeholder="pool.ntp.org" oninput="markUnsaved()" /></div>
+                <div class="field"><label>APT Cache Host:Port</label><input class="input" id="setAptCache" placeholder="192.168.10.20:3142 (optional)" oninput="markUnsaved()" /></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">Theme &amp; Personalization (Auto-Saved)</div>
+            <div class="row">
+              <div class="field"><label>Studio Title</label><input class="input" id="setTitle" value="Playbook Studio" oninput="applyAppearance(true)" /></div>
+              <div class="field">
+                <label>Theme Preset</label>
+                <select id="setTheme" onchange="applyAppearance(true)">
+                  <option value="amber">Graphite &amp; Signal Amber (Default)</option>
+                  <option value="blueprint">Blueprint Slate</option>
+                  <option value="sage">Sage Terminal</option>
+                  <option value="paper">Daylight Paper (Light)</option>
+                </select>
+              </div>
+            </div>
+            <div class="row">
+              <div class="field"><label>Custom Accent Color</label><input class="input" type="color" id="setAccent" value="#e09132" onchange="applyCustomAccent(true)" style="height:34px;padding:2px;" /></div>
+              <div class="field">
+                <label>Layout Density</label>
+                <select id="setDensity" onchange="applyAppearance(true)">
+                  <option value="comfortable">Comfortable</option>
+                  <option value="compact">Compact</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<!-- DELETE CONFIRMATION MODAL -->
+<div id="deleteModal" class="modal-backdrop hidden">
+  <div class="modal">
+    <div class="card-title">Delete Playbook</div>
+    <div class="muted" id="deleteModalText"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+      <button class="btn" onclick="closeDeleteModal()">Cancel</button>
+      <button class="btn btn-danger" onclick="confirmDelete(false)">Delete Locally Only</button>
+      <button class="btn btn-primary hidden" id="deleteGitBtn" onclick="confirmDelete(true)">Delete Locally &amp; From Git</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script>
+const DEFAULT_SEED = [
+  {
+    id: "linux-updates",
+    name: "update-linux-hosts.yml",
+    category: "Updates · Debian/Ubuntu",
+    path: "playbooks/update-linux-hosts.yml",
+    target: "linux_hosts",
+    idea: "Update Debian and Ubuntu hosts non-interactively, skip offline hosts, check firmware and kernel updates, and send one summary notification.",
+    detected_hosts: [{ name: "web-01", ip: "192.168.10.21" }, { name: "db-01", ip: "192.168.10.22" }],
+    customFileEdited: true,
+    specifics: { reachability: true, nonInteractive: true, autoReboot: true, firmwareCheck: true, behindCloudflare: false, summaryNotify: true },
+    chat: [
+      { role: "user", text: "Skip offline servers cleanly and avoid APT config prompts." },
+      { role: "ai", text: "Added 10s wait_for_connection (check_mode: false), UCF_FORCE_CONFFOLD=1, and kernel/firmware checks." }
+    ],
+    yaml: `---
+- name: Check host reachability
+  hosts: all
+  gather_facts: false
+  tasks:
+    - block:
+        - name: Wait up to 10s for SSH connection
+          ansible.builtin.wait_for_connection:
+            connect_timeout: 5
+            sleep: 2
+            timeout: 10
+          check_mode: false
+        - name: Add host to reachable_hosts
+          ansible.builtin.group_by:
+            key: reachable_hosts
+      rescue:
+        - name: Add host to unreachable_hosts
+          ansible.builtin.group_by:
+            key: unreachable_hosts
+
+- name: Update reachable Linux hosts
+  hosts: reachable_hosts
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Update APT cache and upgrade packages
+      ansible.builtin.apt:
+        update_cache: yes
+        upgrade: dist
+        force_apt_get: yes
+        dpkg_options: 'force-confdef,force-confold'
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+        APT_LISTCHANGES_FRONTEND: none
+        UCF_FORCE_CONFFOLD: "1"
+        NEEDRESTART_MODE: "a"`,
+    git_pushed: false
+  }
+];
+
+let sessions = [];
+let activeId = null;
+let draftSession = null;
+let activeStep = 1;
+let rightTab = "yaml";
+let currentView = "blank";
+let pendingDeleteId = null;
+let lintTimer = null;
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+}
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => el.classList.add("hidden"), 3200);
+}
+function activeSession() {
+  if (draftSession && activeId === draftSession.id) return draftSession;
+  return sessions.find(s => s.id === activeId) || null;
+}
+
+async function apiJson(url, opts = {}) {
+  const r = await fetch(url, {
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    ...opts,
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+  return data;
+}
+
+async function initApp() {
+  try {
+    const s = await apiJson("/api/settings");
+    loadSettingsToUi(s);
+    sessions = await apiJson("/api/sessions");
+    if (sessions.length === 0) {
+      sessions = DEFAULT_SEED;
+      await apiJson("/api/sessions", { method: "POST", body: JSON.stringify(DEFAULT_SEED[0]) });
+    }
+    activeId = sessions[0].id;
+    switchView("studio");
+    renderSessions();
+    renderStep();
+    renderRightPane();
+    renderChat();
+  } catch (err) {
+    sessions = DEFAULT_SEED;
+    activeId = sessions[0].id;
+    switchView("studio");
+    renderSessions();
+    renderStep();
+    renderRightPane();
+    renderChat();
+    onAiFlavorChange(false);
+    toast("Offline preview mode (" + err.message + ")");
+  }
+}
+
+function loadSettingsToUi(s) {
+  document.getElementById("setTitle").value = s.title || "Playbook Studio";
+  document.getElementById("setTheme").value = s.theme || "amber";
+  document.getElementById("setDensity").value = s.density || "comfortable";
+  document.getElementById("setAccent").value = s.accent || "#e09132";
+  document.getElementById("sideMode").value = s.mode || "hold-hands";
+  document.getElementById("wizMode").value = s.mode || "hold-hands";
+  document.getElementById("setAnsibleUser").value = s.ansible_user || "ansible";
+  document.getElementById("setAnsiblePort").value = s.ansible_port || 22;
+  document.getElementById("wizSshUser").value = s.ansible_user || "ansible";
+  document.getElementById("wizSshPort").value = s.ansible_port || 22;
+  document.getElementById("setAiFlavor").value = s.ai_flavor || "OpenAI-Compatible";
+  onAiFlavorChange(false);
+  if (s.ai_model) document.getElementById("setAiModel").value = s.ai_model;
+  if (s.ai_url) document.getElementById("setAiUrl").value = s.ai_url;
+  document.getElementById("setGuardrails").checked = s.inject_guardrails !== false;
+  document.getElementById("setGitRepoUrl").value = s.git_repo_url || "";
+  document.getElementById("setGitBranch").value = s.git_branch || "main";
+  document.getElementById("setSemUrl").value = s.semaphore_url || "";
+  document.getElementById("setSemHost").value = s.semaphore_host || "";
+  document.getElementById("setNotifyType").value = s.notify_type || "gotify";
+  document.getElementById("setNotifyUrl").value = s.notify_url || "";
+  document.getElementById("setCloudflare").checked = !!s.behind_cloudflare;
+  document.getElementById("setNtp").value = s.ntp_server || "pool.ntp.org";
+  document.getElementById("setAptCache").value = s.apt_cache_host || "";
+  document.getElementById("aiKeyStatus").textContent = s.has_ai_api_key ? "(saved)" : "(not set)";
+  document.getElementById("gitTokStatus").textContent = s.has_git_token ? "(saved)" : "(not set)";
+  document.getElementById("semTokStatus").textContent = s.has_semaphore_token ? "(saved)" : "(not set)";
+  document.getElementById("notifyTokStatus").textContent = s.has_notify_token ? "(saved)" : "(not set)";
+  applyAppearance(false);
+  if (s.accent && s.accent !== "#e09132") applyCustomAccent(false);
+  syncMode(s.mode || "hold-hands", false);
+}
+
+function openBrandHome() { switchView(activeSession() ? "studio" : "blank"); }
+function closeActivePlaybook() {
+  draftSession = null;
+  activeId = null;
+  renderSessions();
+  switchView("blank");
+}
+
+function switchView(v) {
+  currentView = v;
+  ["blank", "studio", "wizard", "settings"].forEach(k => document.getElementById("view-" + k).classList.toggle("hidden", k !== v));
+  if (v === "wizard") renderWizardOutputs();
+  if (v === "studio" && !activeSession()) switchView("blank");
+}
+
+function setStep(n) {
+  activeStep = n;
+  document.querySelectorAll(".step-tab").forEach(b => b.classList.toggle("active", Number(b.dataset.step) === n));
+  renderStep();
+}
+
+function setRightTab(t) {
+  rightTab = t;
+  document.getElementById("tabYaml").classList.toggle("btn-primary", t === "yaml");
+  document.getElementById("tabSetup").classList.toggle("btn-primary", t === "setup");
+  renderRightPane();
+}
+
+function renderSessions() {
+  const q = document.getElementById("searchBox").value.toLowerCase();
+  const el = document.getElementById("sessionList");
+  el.innerHTML = sessions
+    .filter(s => s.name.toLowerCase().includes(q) || s.category.toLowerCase().includes(q))
+    .map(s => `
+      <div class="session-item ${s.id === activeId ? "active" : ""}" onclick="selectSession('${esc(s.id)}')">
+        <div class="session-title">
+          <span class="sname">${esc(s.name)}</span>
+          <button class="btn-icon" title="Delete playbook" onclick="event.stopPropagation();openDeleteModal('${esc(s.id)}')">🗑</button>
+        </div>
+        <div class="session-meta"><span>${esc(s.category)}</span><span>${s.git_pushed ? "git" : "local"}</span></div>
+      </div>
+    `).join("");
+}
+
+function selectSession(id) {
+  draftSession = null;
+  activeId = id;
+  switchView("studio");
+  renderSessions();
+  renderStep();
+  renderRightPane();
+  renderChat();
+}
+
+function newPlaybook() {
+  const id = "pb-" + Date.now();
+  draftSession = {
+    id,
+    name: "untitled-playbook.yml",
+    category: "Custom",
+    path: "playbooks/untitled-playbook.yml",
+    target: "custom_hosts",
+    idea: "",
+    detected_hosts: [],
+    customFileEdited: false,
+    specifics: { reachability: true, nonInteractive: true, autoReboot: false, firmwareCheck: false, behindCloudflare: false, summaryNotify: true },
+    chat: [{ role: "ai", text: "Describe your playbook in Step 1. Nothing is saved to the sidebar until you save or generate." }],
+    yaml: "---\n- name: Check host reachability\n  hosts: all\n  gather_facts: false\n  tasks:\n    - name: Wait up to 10s for SSH\n      ansible.builtin.wait_for_connection:\n        timeout: 10\n      check_mode: false\n",
+    git_pushed: false
+  };
+  activeId = id;
+  setStep(1);
+  switchView("studio");
+  renderSessions();
+  renderStep();
+  renderRightPane();
+  renderChat();
+}
+
+async function saveCurrentSession(showToast = false) {
+  const s = activeSession();
+  if (!s) return;
+  if (draftSession && s.id === draftSession.id) {
+    sessions.unshift(draftSession);
+    draftSession = null;
+  }
+  renderSessions();
+  try {
+    await apiJson("/api/sessions", { method: "POST", body: JSON.stringify(s) });
+    if (showToast) toast("Playbook session saved.");
+  } catch (e) {
+    if (showToast) toast("Save failed: " + e.message);
+  }
+}
+
+function openDeleteModal(id) {
+  const s = sessions.find(x => x.id === id);
+  if (!s) return;
+  pendingDeleteId = id;
+  document.getElementById("deleteModalText").textContent = s.git_pushed
+    ? `Delete "${s.name}" (${s.path}) locally, or also delete it from your connected Gitea/GitHub repository?`
+    : `Delete "${s.name}" from Playbook Studio? (This playbook has not been pushed to Git yet.)`;
+  document.getElementById("deleteGitBtn").classList.toggle("hidden", !s.git_pushed);
+  document.getElementById("deleteModal").classList.remove("hidden");
+}
+function closeDeleteModal() {
+  pendingDeleteId = null;
+  document.getElementById("deleteModal").classList.add("hidden");
+}
+async function confirmDelete(deleteGit) {
+  if (!pendingDeleteId) return;
+  const id = pendingDeleteId;
+  closeDeleteModal();
+  try {
+    await apiJson(`/api/sessions/${encodeURIComponent(id)}?delete_git=${deleteGit}`, { method: "DELETE" });
+    sessions = sessions.filter(x => x.id !== id);
+    if (activeId === id) { activeId = null; switchView("blank"); }
+    renderSessions();
+    toast(deleteGit ? "Deleted locally and from Git." : "Deleted locally.");
+  } catch (e) {
+    toast("Delete failed: " + e.message);
+  }
+}
+
+function slugifyIdea(text) {
+  const words = text.toLowerCase().replace(/[^a-z0-9\s-]/g, " ").trim().split(/\s+/).filter(w => w.length > 2 && !["the","and","for","with","that","this","from","into","all","hosts"].includes(w)).slice(0, 4);
+  return (words.length ? words.join("-") : "untitled-playbook") + ".yml";
+}
+function detectHostsFromIdea(text) {
+  const found = [];
+  const matches = text.match(/\b([a-zA-Z][a-zA-Z0-9_-]*-\d+|pve\d+|proxmox\d*|docker\d*|web\d+|db\d+)\b/gi) || [];
+  const seen = new Set();
+  matches.forEach(m => { const k = m.toLowerCase(); if (!seen.has(k)) { seen.add(k); found.push(m); } });
+  return found;
+}
+
+function onIdeaInput(val) {
+  const s = activeSession();
+  if (!s) return;
+  s.idea = val;
+  if (!s.customFileEdited) {
+    const fn = slugifyIdea(val);
+    s.name = fn;
+    s.path = "playbooks/" + fn;
+    const fnEl = document.getElementById("step1Filename");
+    const pathEl = document.getElementById("step1Path");
+    if (fnEl) fnEl.value = fn;
+    if (pathEl) pathEl.value = s.path;
+    document.getElementById("activePathLabel").textContent = s.path;
+  }
+  const detected = detectHostsFromIdea(val);
+  const existingMap = new Map((s.detected_hosts || []).map(h => [h.name, h.ip]));
+  s.detected_hosts = detected.map(name => ({ name, ip: existingMap.get(name) || "" }));
+  if (detected.length > 0 && s.target === "custom_hosts") {
+    s.target = "custom_" + detected[0].replace(/[^a-zA-Z0-9]/g, "_").toLowerCase();
+  }
+  renderDetectedHostInputs();
+  if (rightTab === "setup") renderRightPane();
+}
+
+function renderDetectedHostInputs() {
+  const box = document.getElementById("detectedHostsBox");
+  const s = activeSession();
+  if (!box || !s) return;
+  if (!s.detected_hosts || s.detected_hosts.length === 0) { box.innerHTML = ""; return; }
+  box.innerHTML = `
+    <div class="field" style="border-top:1px solid var(--border);padding-top:10px;">
+      <label>Hosts Mentioned in Description — Enter IP Addresses for Inventory</label>
+      ${s.detected_hosts.map((h, i) => `
+        <div class="row" style="align-items:center;">
+          <input class="input" value="${esc(h.name)}" onchange="updateHostEntry(${i}, 'name', this.value)" />
+          <input class="input" placeholder="e.g. 192.168.10.${20 + i}" value="${esc(h.ip)}" oninput="updateHostEntry(${i}, 'ip', this.value)" />
+        </div>`).join("")}
+    </div>`;
+}
+function updateHostEntry(idx, key, val) {
+  const s = activeSession();
+  if (!s?.detected_hosts[idx]) return;
+  s.detected_hosts[idx][key] = val;
+  if (rightTab === "setup") renderRightPane();
+}
+
+function renderStep() {
+  const s = activeSession();
+  if (!s) return;
+  const el = document.getElementById("stepContent");
+  const mode = document.getElementById("sideMode").value;
+
+  if (activeStep === 1) {
+    el.innerHTML = `
+      <div class="card">
+        <div class="card-title">Step 1 — Describe What the Playbook Should Do</div>
+        <div class="field">
+          <label>Playbook Description (auto-generates filename &amp; detects mentioned host names)</label>
+          <textarea class="input" rows="4" placeholder="Example: Update Docker stacks on docker-01 and docker-02..." oninput="onIdeaInput(this.value)">${esc(s.idea)}</textarea>
+        </div>
+        <div class="field">
+          <label>Quick Starter Ideas</label>
+          <div class="chips">
+            <span class="chip" onclick="applyChip('Update Debian and Ubuntu hosts with firmware and kernel checks and send one summary')">APT + Firmware Updater</span>
+            <span class="chip" onclick="applyChip('Pull and update :latest Docker Compose stacks on docker-01 and docker-02 and verify health')">Docker :latest Updater</span>
+            <span class="chip" onclick="applyChip('Harden SSH PermitRootLogin and scan ports before enabling UFW on app-01')">SSH &amp; UFW Hardening</span>
+            <span class="chip" onclick="applyChip('Bootstrap ansible user, sudoers, SSH key, APT cache, and Chrony on new-vm-01')">New Host Bootstrap</span>
+          </div>
+        </div>
+        <div class="row">
+          <div class="field"><label>Playbook Filename (auto-generated, editable)</label><input class="input" id="step1Filename" value="${esc(s.name)}" oninput="activeSession().customFileEdited=true;updateField('name', this.value)" /></div>
+          <div class="field"><label>Repo File Path</label><input class="input" id="step1Path" value="${esc(s.path)}" oninput="updateField('path', this.value)" /></div>
+        </div>
+        <div class="field"><label>Target Inventory Group Name</label><input class="input" value="${esc(s.target)}" oninput="updateField('target', this.value)" /></div>
+        <div id="detectedHostsBox"></div>
+        <div style="display:flex;justify-content:flex-end;">
+          <button class="btn btn-primary" onclick="saveAndNextStep1()">Save &amp; Next →</button>
+        </div>
+      </div>`;
+    renderDetectedHostInputs();
+  } else if (activeStep === 2) {
+    const sp = s.specifics;
+    el.innerHTML = `
+      <div class="card">
+        <div class="card-title">Step 2 — Specific Requirements</div>
+        <label class="check-row"><input type="checkbox" ${sp.reachability ? "checked" : ""} onchange="toggleSpec('reachability', this.checked)" /> Add 10s SSH reachability pre-check (skip offline hosts) <span class="tip" title="Runs wait_for_connection with check_mode: false so offline hosts never abort the play.">?</span></label>
+        <label class="check-row"><input type="checkbox" ${sp.nonInteractive ? "checked" : ""} onchange="toggleSpec('nonInteractive', this.checked)" /> Enforce non-interactive APT (UCF_FORCE_CONFFOLD=1, NEEDRESTART_MODE=a) <span class="tip" title="Prevents apt/dpkg/ucf/needrestart from hanging on interactive prompts.">?</span></label>
+        <label class="check-row"><input type="checkbox" ${sp.firmwareCheck ? "checked" : ""} onchange="toggleSpec('firmwareCheck', this.checked)" /> Detect kernel + firmware/microcode updates <span class="tip" title="Checks uname -r vs /boot/vmlinuz-* and firmware/microcode package logs.">?</span></label>
+        <label class="check-row"><input type="checkbox" ${sp.autoReboot ? "checked" : ""} onchange="toggleSpec('autoReboot', this.checked)" /> Auto-reboot hosts when required (keep Proxmox hypervisors manual) <span class="tip" title="Reboots VMs/containers automatically while leaving hypervisors manual.">?</span></label>
+        <label class="check-row"><input type="checkbox" ${sp.behindCloudflare ? "checked" : ""} onchange="toggleSpec('behindCloudflare', this.checked)" /> Endpoint behind Cloudflare Tunnel <span class="tip" title="Adds custom User-Agent header so Cloudflare does not block Python requests with 403.">?</span></label>
+        <label class="check-row"><input type="checkbox" ${sp.summaryNotify ? "checked" : ""} onchange="toggleSpec('summaryNotify', this.checked)" /> Send single combined notification summary <span class="tip" title="Posts one combined summary card from localhost instead of one alert per host.">?</span></label>
+        <div style="display:flex;justify-content:space-between;">
+          <button class="btn" onclick="setStep(1)">← Back</button>
+          <button class="btn btn-primary" id="genPlaybookBtn" onclick="generatePlaybookAi()">Generate Playbook &amp; Next →</button>
+        </div>
+      </div>`;
+  } else if (activeStep === 3) {
+    const modeLabel = mode === "do-it-all" ? "Do it all for me" : (mode === "hold-hands" ? "Hold my hands" : "Tell me what to do");
+    el.innerHTML = `
+      <div class="card">
+        <div class="card-title">Step 3 — Ansible / Semaphore Setup <span class="badge b-warn">${esc(modeLabel)}</span></div>
+        <div class="muted">${esc(s.prerequisites || "Ensure your Variable Group, Key Store, and Inventory include the required SSH user and tokens.")}</div>
+        <pre class="mini">Variable Group (Extra Variables):
+  NOTIFY_URL, APT_CACHE_HOST, NTP_SERVER
+Variable Group (Secrets):
+  NOTIFY_TOKEN, GIT_TOKEN
+Environment Variables:
+  ANSIBLE_REMOTE_USER=${esc(document.getElementById("setAnsibleUser").value || "ansible")}
+  ANSIBLE_SSH_ARGS="-o ServerAliveInterval=30 -o ServerAliveCountMax=3"
+  ANSIBLE_FORKS=15</pre>
+        ${mode === "hold-hands" ? `<div style="display:flex;gap:8px;"><button class="btn btn-sm" onclick="testSemaphoreConnection()">Test Semaphore Connection</button></div>` : ""}
+        <div style="display:flex;justify-content:space-between;">
+          <button class="btn" onclick="setStep(2)">← Back</button>
+          <button class="btn btn-primary" onclick="setStep(4)">Save &amp; Next →</button>
+        </div>
+      </div>`;
+  } else {
+    el.innerHTML = `
+      <div class="card">
+        <div class="card-title">Step 4 — Review, Lint &amp; Push</div>
+        <div class="muted">Inspect the YAML and Guardrail Lint panel on the right, then push to Git or download.</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-primary" onclick="pushToGit()">Push ${esc(s.path)} to Git</button>
+          <button class="btn" onclick="downloadYaml()">Download .yml</button>
+        </div>
+        <div style="display:flex;justify-content:flex-start;">
+          <button class="btn" onclick="setStep(3)">← Back</button>
+        </div>
+      </div>`;
+  }
+}
+
+async function saveAndNextStep1() {
+  await saveCurrentSession(false);
+  setStep(2);
+}
+
+async function generatePlaybookAi() {
+  const s = activeSession();
+  const btn = document.getElementById("genPlaybookBtn");
+  btn.disabled = true;
+  btn.textContent = "Generating...";
+  try {
+    const res = await apiJson("/api/ai/generate-playbook", {
+      method: "POST",
+      body: JSON.stringify({
+        idea: s.idea, target: s.target, path: s.path,
+        specifics: s.specifics, detected_hosts: s.detected_hosts || []
+      })
+    });
+    if (res.yaml) s.yaml = res.yaml;
+    if (res.prerequisites) s.prerequisites = res.prerequisites;
+    s.chat.push({ role: "ai", text: res.summary || "Generated playbook from Step 1 & Step 2." });
+    await saveCurrentSession(false);
+    renderRightPane();
+    renderChat();
+    setStep(3);
+  } catch (e) {
+    toast("AI generation skipped/failed: " + e.message);
+    setStep(3);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Generate Playbook & Next →"; }
+  }
+}
+
+function updateField(k, v) {
+  const s = activeSession();
+  if (!s) return;
+  s[k] = v;
+  document.getElementById("activePathLabel").textContent = s.path;
+  if (rightTab === "setup") renderRightPane();
+}
+function toggleSpec(k, v) { activeSession().specifics[k] = v; }
+function applyChip(txt) { onIdeaInput(txt); renderStep(); }
+
+function renderRightPane() {
+  const s = activeSession();
+  if (!s) return;
+  document.getElementById("activePathLabel").textContent = s.path;
+  const ed = document.getElementById("yamlEditor");
+  if (rightTab === "yaml") {
+    ed.value = s.yaml;
+    ed.readOnly = false;
+  } else {
+    const user = document.getElementById("setAnsibleUser").value || "ansible";
+    const port = document.getElementById("setAnsiblePort").value || "22";
+    const hosts = (s.detected_hosts && s.detected_hosts.length)
+      ? s.detected_hosts.map(h => `${h.name} ansible_host=${h.ip || "192.168.10.x"}`).join("\n")
+      : "# host-01 ansible_host=192.168.10.20";
+    ed.value = `# Generated Inventory Snippet\n[all:vars]\nansible_user=${user}\nansible_port=${port}\n\n[${s.target || "targets"}]\n${hosts}\n`;
+    ed.readOnly = true;
+  }
+  lintYamlServer(s.yaml);
+}
+
+function onYamlEdit() {
+  if (rightTab !== "yaml" || !activeSession()) return;
+  activeSession().yaml = document.getElementById("yamlEditor").value;
+  clearTimeout(lintTimer);
+  lintTimer = setTimeout(() => lintYamlServer(activeSession().yaml), 400);
+}
+
+async function lintYamlServer(yaml) {
+  try {
+    const res = await apiJson("/api/lint", { method: "POST", body: JSON.stringify({ yaml }) });
+    renderLintFindings(res.findings || []);
+  } catch {
+    renderLintFindings([{ level: "warn", message: "Backend linter offline — start FastAPI server for full ansible-lint." }]);
+  }
+}
+
+function renderLintFindings(findings) {
+  document.getElementById("lintPanel").innerHTML = findings.map(f =>
+    `<div class="lint-item"><span class="badge b-${f.level === "ok" ? "ok" : f.level === "err" ? "err" : "warn"}">${esc(f.level)}</span><span>${esc(f.message)}</span></div>`
+  ).join("");
+}
+
+function renderChat() {
+  const s = activeSession();
+  if (!s) return;
+  const log = document.getElementById("chatLog");
+  log.innerHTML = s.chat.map(m => `<div class="msg ${m.role === "user" ? "user" : "ai"}">${esc(m.text)}</div>`).join("");
+  log.scrollTop = log.scrollHeight;
+}
+
+async function sendChat() {
+  const s = activeSession();
+  if (!s) return;
+  const inp = document.getElementById("chatInput");
+  const txt = inp.value.trim();
+  if (!txt) return;
+  s.chat.push({ role: "user", text: txt });
+  inp.value = "";
+  renderChat();
+  const btn = document.getElementById("refineBtn");
+  btn.disabled = true;
+  try {
+    const res = await apiJson("/api/ai/chat", {
+      method: "POST",
+      body: JSON.stringify({ yaml: s.yaml, history: s.chat, message: txt })
+    });
+    if (res.yaml) { s.yaml = res.yaml; renderRightPane(); }
+    s.chat.push({ role: "ai", text: res.reply || "Updated playbook." });
+    await saveCurrentSession(false);
+  } catch (e) {
+    s.chat.push({ role: "ai", text: "Error: " + e.message });
+  } finally {
+    btn.disabled = false;
+    renderChat();
+  }
+}
+
+async function pushToGit() {
+  const s = activeSession();
+  if (!s) return;
+  try {
+    await apiJson("/api/git/push", { method: "POST", body: JSON.stringify({ path: s.path, yaml: s.yaml }) });
+    s.git_pushed = true;
+    await saveCurrentSession(false);
+    toast("Pushed " + s.path + " to Git.");
+  } catch (e) {
+    toast("Git push failed: " + e.message);
+  }
+}
+
+function renderWizardOutputs() {
+  const sem = document.getElementById("wizSemChoice").value;
+  const git = document.getElementById("wizGitChoice").value;
+  const hasPb = document.getElementById("wizHasPlaybooks").checked;
+  const skipBoth = (sem === "skip" && git === "skip");
+
+  const prevSem = document.getElementById("wizSemTarget")?.value || "192.168.10.10";
+  document.getElementById("wizSemDetails").innerHTML =
+    sem === "deploy-docker" ? `<label>Target Docker Host</label><input class="input" id="wizSemTarget" value="${esc(prevSem)}" oninput="syncHostsFromWizard()" />` :
+    sem === "deploy-lxc" ? `<label>Target Proxmox Host</label><input class="input" id="wizSemTarget" value="${esc(prevSem)}" oninput="syncHostsFromWizard()" />` :
+    sem === "deploy-truenas" ? `<label>TrueNAS SCALE Host &amp; ZFS Dataset</label><input class="input" id="wizSemTarget" value="${esc(prevSem)} (/mnt/tank/apps/semaphore)" oninput="syncHostsFromWizard()" />` :
+    sem === "existing" ? `<label>Existing Semaphore URL</label><input class="input" id="wizSemTarget" placeholder="http://semaphore.example.com:3000" oninput="renderPreviewOnly()" />` :
+    `<span class="muted">Playbooks will target standard ansible-playbook CLI.</span>`;
+
+  const prevGit = document.getElementById("wizGitTarget")?.value || "192.168.10.11";
+  const prevRepoExists = document.getElementById("wizRepoExists")?.value || "yes";
+  document.getElementById("wizGitDetails").innerHTML =
+    git === "deploy-gitea-docker" ? `<label>Target Docker Host</label><input class="input" id="wizGitTarget" value="${esc(prevGit)}" oninput="syncHostsFromWizard()" />` :
+    git === "deploy-gitea-lxc" ? `<label>Target Proxmox Host</label><input class="input" id="wizGitTarget" value="${esc(prevGit)}" oninput="syncHostsFromWizard()" />` :
+    git === "deploy-gitea-truenas" ? `<label>TrueNAS SCALE Host &amp; ZFS Dataset</label><input class="input" id="wizGitTarget" value="${esc(prevGit)} (/mnt/tank/apps/gitea)" oninput="syncHostsFromWizard()" />` :
+    git === "existing-git" ? `
+      <label>Do you already have a playbooks repository created?</label>
+      <select id="wizRepoExists" onchange="renderWizardOutputs()">
+        <option value="yes" ${prevRepoExists === "yes" ? "selected" : ""}>Yes — I have a repo URL</option>
+        <option value="no" ${prevRepoExists === "no" ? "selected" : ""}>No — help me create one &amp; pick a license</option>
+      </select>
+      <div id="wizRepoSub" style="margin-top:6px;"></div>` :
+    `<span class="muted">Playbooks export locally as .yml files.</span>`;
+
+  const sub = document.getElementById("wizRepoSub");
+  if (sub) {
+    sub.innerHTML = prevRepoExists === "yes"
+      ? `<input class="input" id="wizRepoUrl" placeholder="https://git.example.com/org/ansible-playbooks.git" oninput="renderPreviewOnly()" />`
+      : `<label>Recommended License</label>
+         <select id="wizLicense" onchange="renderPreviewOnly()">
+           <option value="Private">Private / No License (Recommended for internal/homelab)</option>
+           <option value="MIT">MIT License (Permissive open-source)</option>
+           <option value="Apache-2.0">Apache-2.0 (Permissive + patent grant)</option>
+           <option value="GPL-3.0">GPL-3.0 (Copyleft open-source)</option>
+         </select>`;
+  }
+
+  document.getElementById("wizExistingPlaybooks").innerHTML = hasPb
+    ? `<input class="input" id="wizPbPath" placeholder="/opt/playbooks or https://git.example.com/org/playbooks.git" oninput="renderPreviewOnly()" />` : "";
+  document.getElementById("wizAnsibleCard").style.opacity = skipBoth ? "1" : "0.65";
+  syncHostsFromWizard();
+}
+
+function syncHostsFromWizard() {
+  const sem = document.getElementById("wizSemChoice").value;
+  const semT = document.getElementById("wizSemTarget")?.value || "";
+  if (sem === "existing" && semT) document.getElementById("setSemUrl").value = semT;
+  else if (sem !== "skip" && semT) document.getElementById("setSemHost").value = semT;
+  const repoUrl = document.getElementById("wizRepoUrl")?.value;
+  if (repoUrl) document.getElementById("setGitRepoUrl").value = repoUrl;
+  renderPreviewOnly();
+}
+
+function syncSshDefaults() {
+  document.getElementById("setAnsibleUser").value = document.getElementById("wizSshUser").value;
+  document.getElementById("setAnsiblePort").value = document.getElementById("wizSshPort").value;
+  renderPreviewOnly();
+}
+
+function renderPreviewOnly() {
+  const sem = document.getElementById("wizSemChoice").value;
+  const git = document.getElementById("wizGitChoice").value;
+  const semT = document.getElementById("wizSemTarget")?.value || "target-host";
+  const gitT = document.getElementById("wizGitTarget")?.value || "target-host";
+  const lines = ["# Deployment Plan", `- Default SSH: user=${document.getElementById("wizSshUser").value}, port=${document.getElementById("wizSshPort").value}`];
+
+  if (sem === "deploy-docker") lines.push(`- Semaphore (Docker on ${semT}): compose.yaml with ANSIBLE_SSH_ARGS & ANSIBLE_FORKS=15`);
+  else if (sem === "deploy-lxc") lines.push(`- Semaphore (Proxmox LXC on ${semT}): Debian/Ubuntu LXC systemd install`);
+  else if (sem === "deploy-truenas") lines.push(`- Semaphore (TrueNAS SCALE on ${semT}): Custom App Compose + ZFS dataset`);
+  else if (sem === "existing") lines.push(`- Semaphore (Existing): ${semT || "configured URL"}`);
+  else lines.push(`- Semaphore: Skipped (Ansible CLI mode)`);
+
+  if (git === "deploy-gitea-docker") lines.push(`- Gitea (Docker on ${gitT}): compose.yaml + create private 'ansible-playbooks' repo`);
+  else if (git === "deploy-gitea-lxc") lines.push(`- Gitea (Proxmox LXC on ${gitT}): LXC install + create private 'ansible-playbooks' repo`);
+  else if (git === "deploy-gitea-truenas") lines.push(`- Gitea (TrueNAS SCALE on ${gitT}): Custom App Compose + ZFS dataset`);
+  else if (git === "existing-git") {
+    const exists = document.getElementById("wizRepoExists")?.value || "yes";
+    lines.push(exists === "yes"
+      ? `- Git (Existing Repo): ${document.getElementById("wizRepoUrl")?.value || "awaiting URL"}`
+      : `- Git (New Repo Setup): Assisted creation with license -> ${document.getElementById("wizLicense")?.value || "Private"}`);
+  } else lines.push(`- Git: Skipped (local .yml export)`);
+
+  if (document.getElementById("wizHasPlaybooks").checked) {
+    lines.push(`- Existing Playbooks: ${document.getElementById("wizPbPath")?.value || "path pending"}`);
+  }
+  lines.push(`- CLI Inventory: ${document.getElementById("wizCliInv").value}`);
+  document.getElementById("wizPreview").textContent = lines.join("\n");
+}
+
+async function saveWizardAndContinue() {
+  syncHostsFromWizard();
+  await persistSettings(false);
+  switchView("settings");
+}
+
+async function runNetworkScan() {
+  const btn = document.getElementById("scanBtn");
+  const cidrs = document.getElementById("scanCidrs").value.trim();
+  btn.disabled = true;
+  btn.textContent = "Scanning...";
+  try {
+    const res = await apiJson("/api/network/scan", { method: "POST", body: JSON.stringify({ cidrs }) });
+    const rows = (res.hosts || []).map(h =>
+      `<tr><td>${esc(h.ip)}</td><td>${esc(h.ports.join(", "))}</td><td>${esc(h.role)}</td></tr>`
+    ).join("");
+    document.getElementById("scanResults").innerHTML = res.hosts.length
+      ? `<div class="muted">Scanned ${res.scanned} IPs — found ${res.hosts.length} host(s):</div>
+         <table class="scan"><thead><tr><th>IP</th><th>Open Ports</th><th>Detected Role</th></tr></thead><tbody>${rows}</tbody></table>`
+      : `<div class="muted">Scanned ${res.scanned} IPs — no hosts responded on 22/2375/8006/8007.</div>`;
+  } catch (e) {
+    toast("Scan error: " + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Scan Networks";
+  }
+}
+
+async function syncMode(val, persist = false) {
+  document.getElementById("sideMode").value = val;
+  document.getElementById("wizMode").value = val;
+  const labels = { "do-it-all": "Do it all for me", "hold-hands": "Hold my hands", "tell-me": "Tell me what to do" };
+  document.getElementById("topModeLabel").textContent = labels[val] || val;
+  if (currentView === "studio" && activeStep === 3) renderStep();
+  if (persist) {
+    try { await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ mode: val }) }); } catch {}
+  }
+}
+
+function onAiFlavorChange(dirty = true) {
+  const f = document.getElementById("setAiFlavor").value;
+  const key = document.getElementById("setAiKey");
+  const model = document.getElementById("setAiModel");
+  const urlField = document.getElementById("aiBaseUrlField");
+  const url = document.getElementById("setAiUrl");
+  const hint = document.getElementById("aiHint");
+
+  if (f === "OpenAI-Compatible") {
+    urlField.classList.remove("hidden");
+    key.placeholder = "sk-proj-... (or 'ollama' for local Ollama)";
+    url.placeholder = "https://api.openai.com/v1 or http://localhost:11434/v1";
+    if (!model.value || model.value.startsWith("gemini") || model.value.startsWith("claude")) model.value = "gpt-4.1";
+    hint.textContent = "Local model recommendations for Ansible/YAML: qwen2.5-coder:14b (or 32b), devstral, codestral, or llama3.3:70b via Ollama or LiteLLM.";
+  } else if (f === "Google Gemini") {
+    urlField.classList.add("hidden");
+    key.placeholder = "AIzaSy... (from Google AI Studio)";
+    if (!model.value || !model.value.startsWith("gemini")) model.value = "gemini-2.5-pro";
+    hint.textContent = "Recommended Gemini models: gemini-2.5-pro (complex Jinja2/YAML) or gemini-2.5-flash (fast/low cost).";
+  } else {
+    urlField.classList.add("hidden");
+    key.placeholder = "sk-ant-api03-... (from Anthropic Console)";
+    if (!model.value || !model.value.startsWith("claude")) model.value = "claude-sonnet-4-5";
+    hint.textContent = "Recommended Anthropic models: claude-sonnet-4-5 or claude-opus-4-5.";
+  }
+  document.getElementById("topAiLabel").textContent = f;
+  if (dirty) markUnsaved();
+}
+
+function markUnsaved() {
+  document.getElementById("unsavedPill").classList.remove("hidden");
+}
+
+async function persistSettings(silent = false) {
+  const payload = {
+    title: document.getElementById("setTitle").value || "Playbook Studio",
+    theme: document.getElementById("setTheme").value,
+    density: document.getElementById("setDensity").value,
+    accent: document.getElementById("setAccent").value,
+    mode: document.getElementById("sideMode").value,
+    ansible_user: document.getElementById("setAnsibleUser").value || "ansible",
+    ansible_port: Number(document.getElementById("setAnsiblePort").value) || 22,
+    ai_flavor: document.getElementById("setAiFlavor").value,
+    ai_model: document.getElementById("setAiModel").value,
+    ai_url: document.getElementById("setAiUrl").value,
+    inject_guardrails: document.getElementById("setGuardrails").checked,
+    git_repo_url: document.getElementById("setGitRepoUrl").value,
+    git_branch: document.getElementById("setGitBranch").value || "main",
+    semaphore_url: document.getElementById("setSemUrl").value,
+    semaphore_host: document.getElementById("setSemHost").value,
+    notify_type: document.getElementById("setNotifyType").value,
+    notify_url: document.getElementById("setNotifyUrl").value,
+    behind_cloudflare: document.getElementById("setCloudflare").checked,
+    ntp_server: document.getElementById("setNtp").value,
+    apt_cache_host: document.getElementById("setAptCache").value,
+  };
+  const aiK = document.getElementById("setAiKey").value; if (aiK) payload.ai_api_key = aiK;
+  const gitT = document.getElementById("setGitToken").value; if (gitT) payload.git_token = gitT;
+  const semT = document.getElementById("setSemToken").value; if (semT) payload.semaphore_token = semT;
+  const notT = document.getElementById("setNotifyToken").value; if (notT) payload.notify_token = notT;
+
+  try {
+    await apiJson("/api/settings", { method: "POST", body: JSON.stringify(payload) });
+    document.getElementById("unsavedPill").classList.add("hidden");
+    const fresh = await apiJson("/api/settings");
+    document.getElementById("aiKeyStatus").textContent = fresh.has_ai_api_key ? "(saved)" : "(not set)";
+    document.getElementById("gitTokStatus").textContent = fresh.has_git_token ? "(saved)" : "(not set)";
+    document.getElementById("semTokStatus").textContent = fresh.has_semaphore_token ? "(saved)" : "(not set)";
+    document.getElementById("notifyTokStatus").textContent = fresh.has_notify_token ? "(saved)" : "(not set)";
+    if (!silent) toast("Settings saved.");
+  } catch (e) {
+    if (!silent) toast("Save failed: " + e.message);
+  }
+}
+
+async function testAiConnection() {
+  await persistSettings(true);
+  try {
+    const res = await apiJson("/api/ai/test", { method: "POST" });
+    toast("AI connected: " + res.reply);
+  } catch (e) {
+    toast("AI test failed: " + e.message);
+  }
+}
+
+async function testSemaphoreConnection() {
+  await persistSettings(true);
+  try {
+    const res = await apiJson("/api/semaphore/test", { method: "POST" });
+    toast("Semaphore connected as " + res.user);
+  } catch (e) {
+    toast("Semaphore test failed: " + e.message);
+  }
+}
+
+async function applyAppearance(autoSave = false) {
+  document.body.setAttribute("data-theme", document.getElementById("setTheme").value);
+  document.body.setAttribute("data-density", document.getElementById("setDensity").value);
+  document.getElementById("brandTitle").textContent = document.getElementById("setTitle").value || "Playbook Studio";
+  document.documentElement.style.removeProperty("--accent");
+  if (autoSave) {
+    try {
+      await apiJson("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({
+          title: document.getElementById("setTitle").value || "Playbook Studio",
+          theme: document.getElementById("setTheme").value,
+          density: document.getElementById("setDensity").value,
+          accent: "#e09132"
+        })
+      });
+    } catch {}
+  }
+}
+
+async function applyCustomAccent(autoSave = false) {
+  const c = document.getElementById("setAccent").value;
+  document.documentElement.style.setProperty("--accent", c);
+  if (autoSave) {
+    try { await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ accent: c }) }); } catch {}
+  }
+}
+
+function copyYaml() {
+  navigator.clipboard.writeText(document.getElementById("yamlEditor").value);
+  toast("Copied to clipboard.");
+}
+function downloadYaml() {
+  const s = activeSession();
+  if (!s) return;
+  const blob = new Blob([s.yaml], { type: "text/yaml" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = s.name;
+  a.click();
+}
+
+initApp();
+</script>
+</body>
+</html>
