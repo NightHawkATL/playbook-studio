@@ -28,13 +28,16 @@ SECRET_FIELDS = {"ai_api_key", "git_token", "semaphore_token", "notify_token"}
 BEST_PRACTICES_SYSTEM_PROMPT = """You are an expert Ansible & Semaphore automation engineer.
 Follow these strict production rules for all generated playbooks:
 1. Always use FQCN modules (ansible.builtin.*, community.general.*, community.docker.*, ansible.posix.*).
-2. Never use deprecated top-level ansible_* facts (e.g., ansible_hostname, ansible_default_ipv4, ansible_date_time); always use ansible_facts['...'].
-3. When targeting multiple remote hosts, start with a 10s wait_for_connection (check_mode: false) + group_by (reachable_hosts / unreachable_hosts) so offline hosts skip cleanly and Dry Run (--check) works.
-4. On ansible.builtin.reboot, set ignore_unreachable: true and check 'reboot_result is unreachable' because Ansible rescue blocks do not catch UNREACHABLE errors.
-5. For Debian/Ubuntu APT tasks, set upgrade: dist (for OS/PVE upgrades), force_apt_get: yes, dpkg_options: 'force-confdef,force-confold', DEBIAN_FRONTEND: noninteractive, APT_LISTCHANGES_FRONTEND: none, UCF_FORCE_CONFFOLD: '1', NEEDRESTART_MODE: 'a', and async: 900 / poll: 15. Never use 'exclude:' with apt (use apt-mark hold/unhold in block/always).
-6. For multi-line notification bodies, always use YAML literal block '|-' (never '>-') and include User-Agent: 'ansible-playbook-studio/1.0' on HTTPS uri calls.
-7. Never apply 'PermitRootLogin no' to Proxmox VE/PDM nodes (use 'prohibit-password' for cluster/PDM key SSH).
-8. For Docker Compose stacks, prefer community.docker.docker_compose_v2 with pull: always and wait: true.
+2. Never use deprecated top-level ansible_* facts (e.g. ansible_hostname, ansible_default_ipv4); always use ansible_facts['...'].
+3. When targeting multiple remote hosts, start with a 10s wait_for_connection (check_mode: false) + group_by so offline hosts skip cleanly and Dry Run (--check) works.
+4. On ansible.builtin.reboot, set ignore_unreachable: true and verify 'reboot_result is unreachable' because Ansible rescue blocks do not catch UNREACHABLE errors.
+5. For Debian/Ubuntu APT tasks, set upgrade: dist, force_apt_get: true, dpkg_options: 'force-confdef,force-confold', DEBIAN_FRONTEND: noninteractive, APT_LISTCHANGES_FRONTEND: none, UCF_FORCE_CONFFOLD: '1', NEEDRESTART_MODE: 'a', and async: 900 / poll: 15. Never use 'exclude:' with apt.
+6. Always use strict lowercase 'true' and 'false' for booleans; never use 'yes', 'no', 'True', or 'False'.
+7. Every block, rescue, always, and task must have a clear 'name:' attribute.
+8. For multi-line notifications, always use YAML literal block '|-' (never '>-') and include User-Agent: 'ansible-playbook-studio/1.0' on HTTPS uri calls.
+9. Never apply 'PermitRootLogin no' to Proxmox VE/PDM nodes (use 'prohibit-password').
+10. For Docker Compose stacks, prefer community.docker.docker_compose_v2 with pull: always and wait: true.
+11. Always end YAML files with a trailing newline.
 """
 
 
@@ -147,7 +150,6 @@ async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[
     if not api_key and "ollama" not in settings.get("ai_url", "").lower():
         raise HTTPException(400, "AI API key is not configured in Settings.")
 
-    # 120-second timeout accommodates cold-loading local models into RAM/VRAM
     async with httpx.AsyncClient(timeout=120.0) as client:
         if flavor == "Google Gemini":
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
@@ -182,9 +184,7 @@ async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[
                 raise HTTPException(r.status_code, f"Anthropic error: {r.text}")
             return r.json()["content"][0]["text"]
 
-        # OpenAI-Compatible / Open WebUI / Ollama / LiteLLM
         base = (settings.get("ai_url") or "https://api.openai.com/v1").rstrip("/")
-        # URL normalization: prevent 405 Method Not Allowed if user provided root port
         if base.endswith(":3000"):
             base += "/api"
         elif base.endswith(":11434") or base.endswith(":4000"):
@@ -194,14 +194,10 @@ async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[
         full_msgs = [{"role": "system", "content": system_prompt}] + messages
         r = await client.post(f"{base}/chat/completions", headers=headers, json={"model": model, "messages": full_msgs, "temperature": 0.2})
         if r.status_code >= 400:
-            hint = ""
-            if r.status_code == 405:
-                hint = " (Check your API Base URL: Open WebUI usually requires '/api' at the end, Ollama/LiteLLM requires '/v1')"
+            hint = " (Check API Base URL: Open WebUI usually requires '/api', Ollama/LiteLLM requires '/v1')" if r.status_code == 405 else ""
             raise HTTPException(r.status_code, f"AI API error: {r.text}{hint}")
         return r.json()["choices"][0]["message"]["content"]
 
-
-# -------------------- Models --------------------
 
 class SessionIn(BaseModel):
     id: str
@@ -258,8 +254,6 @@ class ScanIn(BaseModel):
     cidrs: str
 
 
-# -------------------- Routes --------------------
-
 @app.get("/")
 def serve_index():
     return FileResponse(STATIC_DIR / "index.html")
@@ -306,7 +300,7 @@ async def test_ai():
 @app.post("/api/ai/generate-questions")
 async def generate_questions(body: AiIdeaIn):
     s = _load_settings_raw()
-    sys_p = "Return ONLY valid JSON array of 4-6 concise follow-up configuration questions: [{\"id\":\"...\",\"label\":\"...\",\"type\":\"boolean|text\",\"default\":true,\"help\":\"...\"}]."
+    sys_p = "Return ONLY valid JSON array of 4-6 concise questions: [{\"id\":\"...\",\"label\":\"...\",\"type\":\"boolean|text\",\"default\":true,\"help\":\"...\"}]."
     user_p = f"Ansible user={s['ansible_user']}, port={s['ansible_port']}, target={body.target}, notify={s['notify_type']}.\nIdea: {body.idea}"
     txt = await _call_ai(s, sys_p, [{"role": "user", "content": user_p}])
     return {"questions": _extract_json(txt)}
@@ -318,8 +312,8 @@ async def generate_playbook(body: AiGenerateIn):
     guard = BEST_PRACTICES_SYSTEM_PROMPT if s.get("inject_guardrails", True) else ""
     sys_p = f"""{guard}
 Return ONLY valid JSON with keys:
-- "yaml": complete valid Ansible playbook YAML string
-- "prerequisites": short checklist string for Semaphore/Ansible (Variable Group, Key Store, Inventory)
+- "yaml": complete valid Ansible playbook YAML string ending with a newline
+- "prerequisites": short checklist string for Semaphore/Ansible
 - "summary": 1-2 sentence explanation"""
     user_p = (
         f"Context: ssh_user={s['ansible_user']}, ssh_port={s['ansible_port']}, notify={s['notify_type']} ({s['notify_url']}), "
@@ -339,7 +333,7 @@ async def refine_chat(body: AiChatIn):
     guard = BEST_PRACTICES_SYSTEM_PROMPT if s.get("inject_guardrails", True) else ""
     sys_p = f"""{guard}
 You are refining an existing Ansible playbook. Return ONLY valid JSON:
-{{"yaml": "<full updated playbook yaml>", "reply": "<concise explanation of changes>"}}"""
+{{"yaml": "<full updated playbook yaml ending with newline>", "reply": "<concise explanation of changes>"}}"""
     msgs = list(body.history[-8:]) + [{
         "role": "user",
         "content": f"Current YAML:\n```yaml\n{body.yaml}\n```\n\nRequest / Error log:\n{body.message}",
@@ -432,7 +426,7 @@ async def git_push(body: GitPushIn):
     repo_url = s.get("git_repo_url", "")
     branch = s.get("git_branch", "main")
     if not token or not repo_url:
-        raise HTTPException(400, "Configure Git repo URL and write-enabled token in Settings first.")
+        raise HTTPException(400, "Configure Git repo URL and write token in Settings first.")
 
     info = _parse_git_repo(repo_url)
     clean_path = body.path.lstrip("/")
@@ -492,7 +486,6 @@ async def test_semaphore():
 
 
 async def _probe_host(ip_str: str, sem: asyncio.Semaphore) -> Optional[Dict[str, Any]]:
-    # Port probes: SSH, Docker API, Proxmox VE/PBS, and Local AI servers (Ollama, LiteLLM, Open WebUI, LocalAI/vLLM)
     ports_to_check = [22, 2375, 2376, 8006, 8007, 11434, 4000, 3000, 8000]
     open_ports: List[int] = []
     async with sem:
@@ -518,7 +511,6 @@ async def _probe_host(ip_str: str, sem: asyncio.Semaphore) -> Optional[Dict[str,
     if 2375 in open_ports or 2376 in open_ports:
         roles.append("Docker Host")
 
-    # Local AI server detection
     if 11434 in open_ports:
         roles.append("Ollama (AI :11434)")
         ai_endpoint = f"http://{ip_str}:11434/v1"
