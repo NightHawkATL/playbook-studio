@@ -1112,6 +1112,7 @@ systemctl enable --now ssh
     if body.app == "semaphore":
         cookie_hash = base64.b64encode(secrets.token_bytes(32)).decode()
         cookie_enc = base64.b64encode(secrets.token_bytes(32)).decode()
+        access_key = base64.b64encode(secrets.token_bytes(32)).decode()
         sem_cfg = json.dumps({
             "sqlite": {"host": "/var/lib/semaphore/database.sqlite"},
             "dialect": "sqlite",
@@ -1119,7 +1120,7 @@ systemctl enable --now ssh
             "tmp_path": "/tmp/semaphore",
             "cookie_hash": cookie_hash,
             "cookie_encryption": cookie_enc,
-            "access_key_encryption": fernet_key,
+            "access_key_encryption": access_key,
             "ansible_host_key_checking": False,
             "max_parallel_tasks": 5,
         }, indent=2)
@@ -1181,7 +1182,9 @@ PATH = /var/lib/gitea/data/gitea.db
 ROOT = /var/lib/gitea/data/gitea-repositories
 
 [security]
-INSTALL_LOCK = false
+INSTALL_LOCK = true
+SECRET_KEY = {secrets.token_hex(32)}
+INTERNAL_TOKEN = {secrets.token_hex(32)}
 """
         b64_ini = base64.b64encode(app_ini.encode("utf-8")).decode("ascii")
         install_script = f"""set -e
@@ -1200,6 +1203,7 @@ echo '{b64_ini}' | base64 -d > /etc/gitea/app.ini
 chown -R git:git /var/lib/gitea /etc/gitea
 chmod 750 /etc/gitea
 chmod 640 /etc/gitea/app.ini
+su -s /bin/bash git -c "/usr/local/bin/gitea migrate --config /etc/gitea/app.ini"
 cat >/etc/systemd/system/gitea.service <<'EOF'
 [Unit]
 Description=Gitea (Git with a cup of tea)

@@ -1692,12 +1692,15 @@ async function executeBothDeploys(semMethod, gitMethod) {
   if (bothBtn) { bothBtn.disabled = true; bothBtn.textContent = "Deploying Both..."; }
   const ok1 = await executeStackDeploy("semaphore", semMethod, false);
   const ok2 = await executeStackDeploy("gitea", gitMethod, true);
+  const badge = document.getElementById("deployStreamBadge");
   if (bothBtn) {
     if (ok1 && ok2) {
       bothBtn.textContent = "Both Deployed ✓";
+      if (badge) { badge.className = "badge b-ok"; badge.textContent = "All Checks Passed ✓"; }
     } else {
       bothBtn.textContent = "Retry Deploy Both";
       bothBtn.disabled = false;
+      if (badge) { badge.className = "badge b-err"; badge.textContent = "Partial / Deploy Failed ✗"; }
     }
   }
 }
