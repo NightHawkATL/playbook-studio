@@ -1108,16 +1108,40 @@ function renderWizardOutputs() {
 
   const prevSem = document.getElementById("wizSemTarget")?.value || "192.168.10.10";
   const prevSshUser = document.getElementById("wizSshUser")?.value || "root";
+  const semHostLabel = sem === "deploy-lxc" ? "Proxmox Host IP" : "Target Host IP";
+  const semLxcFields = sem === "deploy-lxc" ? `
+      <div class="row">
+        <div class="field"><label>LXC Hostname</label><input class="input" id="wizSemLxcHost" value="semaphore" /></div>
+        <div class="field"><label>CTID (optional)</label><input class="input" id="wizSemLxcCtid" placeholder="Auto (next free)" /></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>Storage (optional)</label><input class="input" id="wizSemLxcStorage" placeholder="Auto-detect" /></div>
+        <div class="field"><label>Network Bridge</label><input class="input" id="wizSemLxcBridge" value="vmbr0" /></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>LXC IP (blank = DHCP)</label><input class="input" id="wizSemLxcIp" placeholder="DHCP or e.g. 10.0.2.50/24" /></div>
+        <div class="field"><label>Gateway (if static)</label><input class="input" id="wizSemLxcGw" placeholder="e.g. 10.0.2.1" /></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>Cores / RAM (MB) / Disk (GB)</label>
+          <div style="display:flex;gap:6px;">
+            <input class="input" id="wizSemLxcCores" value="2" title="CPU Cores" />
+            <input class="input" id="wizSemLxcMem" value="1024" title="Memory MB" />
+            <input class="input" id="wizSemLxcDisk" value="8" title="Disk GB" />
+          </div>
+        </div>
+      </div>` : "";
   document.getElementById("wizSemDetails").innerHTML =
     sem.startsWith("deploy-") ? `
       <div class="row">
-        <div class="field"><label>Target Host IP</label><input class="input" id="wizSemTarget" value="${esc(prevSem)}" oninput="syncHostsFromWizard()" /></div>
+        <div class="field"><label>${semHostLabel}</label><input class="input" id="wizSemTarget" value="${esc(prevSem)}" oninput="syncHostsFromWizard()" /></div>
         <div class="field"><label>Target SSH Port</label><input class="input" id="wizSemSshPort" value="22" /></div>
       </div>
       <div class="row">
         <div class="field"><label>SSH User (must have sudo/root)</label><input class="input" id="wizSemSshUser" value="${esc(prevSshUser)}" /></div>
         <div class="field"><label>SSH Password</label><input class="input" type="password" id="wizSemSshPass" placeholder="Leave blank if using SSH key" /></div>
       </div>
+      ${semLxcFields}
       <div class="field"><label>Semaphore Web Port</label><input class="input" id="wizSemWebPort" value="3000" /></div>
       <div style="display:flex;gap:6px;align-items:center;">
         <button class="btn btn-sm" id="btnTestSemSsh" onclick="testTargetSsh('sem')">Probe SSH on Host</button>
@@ -1129,16 +1153,40 @@ function renderWizardOutputs() {
 
   const prevGit = document.getElementById("wizGitTarget")?.value || "192.168.10.11";
   const prevRepoExists = document.getElementById("wizRepoExists")?.value || "yes";
+  const gitHostLabel = git === "deploy-gitea-lxc" ? "Proxmox Host IP" : "Target Host IP";
+  const gitLxcFields = git === "deploy-gitea-lxc" ? `
+      <div class="row">
+        <div class="field"><label>LXC Hostname</label><input class="input" id="wizGitLxcHost" value="gitea" /></div>
+        <div class="field"><label>CTID (optional)</label><input class="input" id="wizGitLxcCtid" placeholder="Auto (next free)" /></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>Storage (optional)</label><input class="input" id="wizGitLxcStorage" placeholder="Auto-detect" /></div>
+        <div class="field"><label>Network Bridge</label><input class="input" id="wizGitLxcBridge" value="vmbr0" /></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>LXC IP (blank = DHCP)</label><input class="input" id="wizGitLxcIp" placeholder="DHCP or e.g. 10.0.2.51/24" /></div>
+        <div class="field"><label>Gateway (if static)</label><input class="input" id="wizGitLxcGw" placeholder="e.g. 10.0.2.1" /></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>Cores / RAM (MB) / Disk (GB)</label>
+          <div style="display:flex;gap:6px;">
+            <input class="input" id="wizGitLxcCores" value="2" title="CPU Cores" />
+            <input class="input" id="wizGitLxcMem" value="1024" title="Memory MB" />
+            <input class="input" id="wizGitLxcDisk" value="8" title="Disk GB" />
+          </div>
+        </div>
+      </div>` : "";
   document.getElementById("wizGitDetails").innerHTML =
     git.startsWith("deploy-gitea-") ? `
       <div class="row">
-        <div class="field"><label>Target Host IP</label><input class="input" id="wizGitTarget" value="${esc(prevGit)}" oninput="syncHostsFromWizard()" /></div>
+        <div class="field"><label>${gitHostLabel}</label><input class="input" id="wizGitTarget" value="${esc(prevGit)}" oninput="syncHostsFromWizard()" /></div>
         <div class="field"><label>Target SSH Port</label><input class="input" id="wizGitSshPort" value="22" /></div>
       </div>
       <div class="row">
         <div class="field"><label>SSH User</label><input class="input" id="wizGitSshUser" value="${esc(prevSshUser)}" /></div>
         <div class="field"><label>SSH Password</label><input class="input" type="password" id="wizGitSshPass" placeholder="Leave blank if using SSH key" /></div>
       </div>
+      ${gitLxcFields}
       <div class="field"><label>Gitea Web Port</label><input class="input" id="wizGitWebPort" value="3001" /></div>
       <div style="display:flex;gap:6px;align-items:center;">
         <button class="btn btn-sm" id="btnTestGitSsh" onclick="testTargetSsh('git')">Probe SSH on Host</button>
@@ -1201,7 +1249,8 @@ function renderPreviewOnly() {
     lines.push(`- Semaphore (Docker on ${semT}): Compose with ANSIBLE_SSH_ARGS & ANSIBLE_FORKS=15`);
     actions.push(`<button class="btn btn-sm btn-primary" id="btnDeploySem" onclick="executeStackDeploy('semaphore','docker')">Deploy Semaphore to ${esc(semT)}</button>`);
   } else if (sem === "deploy-lxc") {
-    lines.push(`- Semaphore (Proxmox LXC on ${semT}): Debian/Ubuntu LXC systemd install`);
+    lines.push(`- Semaphore (Proxmox LXC via ${semT}): Provision Debian 12 LXC + native systemd install`);
+    actions.push(`<button class="btn btn-sm btn-primary" id="btnDeploySem" onclick="executeStackDeploy('semaphore','lxc')">Provision &amp; Deploy Semaphore LXC on ${esc(semT)}</button>`);
   } else if (sem === "deploy-truenas") {
     lines.push(`- Semaphore (TrueNAS SCALE on ${semT}): Custom App Compose + ZFS dataset`);
     actions.push(`<button class="btn btn-sm btn-primary" id="btnDeploySem" onclick="executeStackDeploy('semaphore','truenas')">Deploy Semaphore to TrueNAS</button>`);
@@ -1213,7 +1262,8 @@ function renderPreviewOnly() {
     lines.push(`- Gitea (Docker on ${gitT}): Compose + create private 'ansible-playbooks' repo`);
     actions.push(`<button class="btn btn-sm" id="btnDeployGit" onclick="executeStackDeploy('gitea','docker')">Deploy Gitea to ${esc(gitT)}</button>`);
   } else if (git === "deploy-gitea-lxc") {
-    lines.push(`- Gitea (Proxmox LXC on ${gitT}): LXC install + create private 'ansible-playbooks' repo`);
+    lines.push(`- Gitea (Proxmox LXC via ${gitT}): Provision Debian 12 LXC + native systemd install`);
+    actions.push(`<button class="btn btn-sm" id="btnDeployGit" onclick="executeStackDeploy('gitea','lxc')">Provision &amp; Deploy Gitea LXC on ${esc(gitT)}</button>`);
   } else if (git === "deploy-gitea-truenas") {
     lines.push(`- Gitea (TrueNAS SCALE on ${gitT}): Custom App Compose + ZFS dataset`);
     actions.push(`<button class="btn btn-sm" id="btnDeployGit" onclick="executeStackDeploy('gitea','truenas')">Deploy Gitea to TrueNAS</button>`);
@@ -1283,6 +1333,7 @@ Once running, click 'Probe SSH on Host' again.</pre>`;
 
 async function executeStackDeploy(app, method) {
   const isSem = (app === "semaphore");
+  const pfx = isSem ? "wizSem" : "wizGit";
   const host = document.getElementById(isSem ? "wizSemTarget" : "wizGitTarget")?.value.trim();
   const ssh_port = Number(document.getElementById(isSem ? "wizSemSshPort" : "wizGitSshPort")?.value) || 22;
   const ssh_user = document.getElementById(isSem ? "wizSemSshUser" : "wizGitSshUser")?.value.trim() || "root";
@@ -1291,20 +1342,41 @@ async function executeStackDeploy(app, method) {
   const btn = document.getElementById(isSem ? "btnDeploySem" : "btnDeployGit");
 
   if (!host) { alert("Enter a target host IP first."); return; }
+  const payload = { app, method, host, ssh_port, ssh_user, ssh_password, web_port };
+  if (method === "lxc") {
+    const ctidRaw = document.getElementById(pfx + "LxcCtid")?.value.trim();
+    if (ctidRaw) payload.lxc_ctid = Number(ctidRaw);
+    payload.lxc_hostname = document.getElementById(pfx + "LxcHost")?.value.trim() || app;
+    const stor = document.getElementById(pfx + "LxcStorage")?.value.trim();
+    if (stor) payload.lxc_storage = stor;
+    payload.lxc_bridge = document.getElementById(pfx + "LxcBridge")?.value.trim() || "vmbr0";
+    const lip = document.getElementById(pfx + "LxcIp")?.value.trim();
+    if (lip) payload.lxc_ip = lip;
+    const lgw = document.getElementById(pfx + "LxcGw")?.value.trim();
+    if (lgw) payload.lxc_gateway = lgw;
+    payload.lxc_cores = Number(document.getElementById(pfx + "LxcCores")?.value) || 2;
+    payload.lxc_memory = Number(document.getElementById(pfx + "LxcMem")?.value) || 1024;
+    payload.lxc_disk_gb = Number(document.getElementById(pfx + "LxcDisk")?.value) || 8;
+  }
+
   btn.disabled = true;
-  btn.textContent = "Deploying " + app + "...";
-  toast("Deploying " + app + " to " + host + "...");
+  btn.textContent = (method === "lxc" ? "Provisioning LXC & deploying " : "Deploying ") + app + "...";
+  toast((method === "lxc" ? "Provisioning LXC on " : "Deploying " + app + " to ") + host + "...");
 
   try {
     const res = await apiJson("/api/stack/deploy", {
       method: "POST",
-      body: JSON.stringify({ app, method, host, ssh_port, ssh_user, ssh_password, web_port })
+      body: JSON.stringify(payload)
     });
     document.getElementById("wizPreview").textContent = res.logs.join("\n");
     if (res.success) {
       toast("Deployed " + app + " at " + res.url);
       btn.textContent = "Deployed ✓ (" + res.url + ")";
       btn.className = "btn btn-sm btn-primary";
+      if (isSem && res.url) {
+        document.getElementById("setSemUrl").value = res.url;
+        if (res.ip) document.getElementById("setSemHost").value = res.ip;
+      }
     } else {
       toast("Deployment failed. See logs.");
       btn.textContent = "Retry Deploy " + app;

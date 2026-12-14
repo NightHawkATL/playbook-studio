@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import sqlite3
 import time
 from pathlib import Path
@@ -273,6 +274,16 @@ class DeployStackIn(BaseModel):
     ssh_password: Optional[str] = None
     web_port: int = 3000
     storage_path: Optional[str] = None
+    # Proxmox LXC provisioning options (method == "lxc")
+    lxc_ctid: Optional[int] = None
+    lxc_hostname: Optional[str] = None
+    lxc_storage: Optional[str] = None
+    lxc_bridge: str = "vmbr0"
+    lxc_ip: Optional[str] = None
+    lxc_gateway: Optional[str] = None
+    lxc_cores: int = 2
+    lxc_memory: int = 1024
+    lxc_disk_gb: int = 8
 
 
 # -------------------- Routes --------------------
@@ -640,6 +651,251 @@ async def check_ssh(body: SshCheckIn):
     }
 
 
+async def _deploy_proxmox_lxc(body: DeployStackIn, run_remote, fernet_key: str) -> Dict[str, Any]:
+    """Provision a Debian 12 LXC on a Proxmox VE host via SSH and install Semaphore or Gitea as a native systemd service."""
+    logs: List[str] = [f"[1/6] Connecting to Proxmox VE host {body.host}:{body.ssh_port} as {body.ssh_user}..."]
+    sudo = "" if body.ssh_user == "root" else "sudo "
+
+    # 1. Verify Proxmox VE tools
+    rc, out = await run_remote(f"{sudo}which pct pveam pvesh pvesm")
+    if rc != 0:
+        return {
+            "success": False,
+            "logs": logs + [f"[FAIL] Proxmox VE CLI tools (pct/pveam/pvesh/pvesm) not found on {body.host}.", out],
+        }
+
+    # 2. Resolve CTID
+    if body.lxc_ctid:
+        ctid = int(body.lxc_ctid)
+        rc, _ = await run_remote(f"{sudo}pct status {ctid}")
+        if rc == 0:
+            return {"success": False, "logs": logs + [f"[FAIL] CTID {ctid} already exists on {body.host}."]}
+    else:
+        rc, out = await run_remote(f"{sudo}pvesh get /cluster/nextid")
+        if rc != 0 or not out.strip().splitlines()[-1].strip().isdigit():
+            return {"success": False, "logs": logs + ["[FAIL] Could not determine next free CTID via pvesh.", out]}
+        ctid = int(out.strip().splitlines()[-1].strip())
+
+    # 3. Resolve Storage
+    if body.lxc_storage:
+        storage = body.lxc_storage.strip()
+    else:
+        rc, out = await run_remote(
+            f"{sudo}pvesm status --content rootdir | awk 'NR>1 && $3==\"active\" {{print $1}}'"
+        )
+        storages = [s.strip() for s in out.splitlines() if s.strip()]
+        if not storages:
+            return {"success": False, "logs": logs + ["[FAIL] No active rootdir-capable storage found on Proxmox host.", out]}
+        storage = next((s for s in ("local-lvm", "local-zfs") if s in storages), storages[0])
+
+    # 4. Ensure Debian 12 template is available
+    rc, out = await run_remote(f"{sudo}pveam list local | awk '/debian-12-standard/ {{print $1}}' | tail -n1")
+    template_vol = out.strip().splitlines()[-1].strip() if rc == 0 and out.strip() else ""
+    if not template_vol:
+        logs.append("[2/6] Debian 12 template not cached locally; updating pveam catalog and downloading...")
+        rc, out = await run_remote(
+            f"{sudo}pveam update && TPL=$({sudo}pveam available --section system | awk '/debian-12-standard/ {{print $2}}' | sort -V | tail -n1) && "
+            f"[ -n \"$TPL\" ] && {sudo}pveam download local \"$TPL\" && echo \"local:vztmpl/$TPL\""
+        )
+        if rc != 0 or "local:vztmpl/" not in out:
+            return {"success": False, "logs": logs + ["[FAIL] Failed to download Debian 12 LXC template.", out]}
+        template_vol = [line.strip() for line in out.splitlines() if "local:vztmpl/" in line][-1]
+    else:
+        logs.append(f"[2/6] Using cached template {template_vol} on storage '{storage}' (CTID {ctid}).")
+
+    # 5. Build network configuration
+    hostname = re.sub(r"[^a-zA-Z0-9-]", "-", (body.lxc_hostname or body.app).strip()) or body.app
+    bridge = re.sub(r"[^a-zA-Z0-9_-]", "", (body.lxc_bridge or "vmbr0").strip()) or "vmbr0"
+    static_ip_clean = None
+    if body.lxc_ip and body.lxc_ip.strip().lower() not in ("", "dhcp"):
+        raw_ip = body.lxc_ip.strip()
+        if "/" not in raw_ip:
+            raw_ip = f"{raw_ip}/24"
+        static_ip_clean = raw_ip.split("/")[0]
+        net0 = f"name=eth0,bridge={bridge},ip={raw_ip}"
+        if body.lxc_gateway and body.lxc_gateway.strip():
+            net0 += f",gw={body.lxc_gateway.strip()}"
+    else:
+        net0 = f"name=eth0,bridge={bridge},ip=dhcp"
+
+    # 6. Create and start the LXC
+    create_cmd = (
+        f"{sudo}pct create {ctid} {shlex.quote(template_vol)} "
+        f"--hostname {shlex.quote(hostname)} "
+        f"--cores {int(body.lxc_cores)} --memory {int(body.lxc_memory)} --swap 512 "
+        f"--rootfs {shlex.quote(storage)}:{int(body.lxc_disk_gb)} "
+        f"--net0 {shlex.quote(net0)} "
+        f"--unprivileged 1 --features nesting=1 --onboot 1 --start 1"
+    )
+    rc, out = await run_remote(create_cmd)
+    if rc != 0:
+        return {"success": False, "logs": logs + [f"[FAIL] pct create {ctid} failed.", out]}
+    logs.append(f"[3/6] Provisioned & started LXC {ctid} ({hostname}) on {storage} ({net0}).")
+
+    # 7. Discover LXC IP address
+    lxc_ip = static_ip_clean
+    if not lxc_ip:
+        for _ in range(15):
+            rc, out = await run_remote(f"{sudo}pct exec {ctid} -- hostname -I")
+            ips = [tok for tok in out.strip().split() if "." in tok and not tok.startswith("127.")]
+            if rc == 0 and ips:
+                lxc_ip = ips[0]
+                break
+            await asyncio.sleep(2)
+    if not lxc_ip:
+        return {
+            "success": False,
+            "logs": logs + [f"[FAIL] LXC {ctid} started, but did not obtain an IPv4 address via DHCP within 30s."],
+        }
+    logs.append(f"[4/6] LXC {ctid} online at {lxc_ip}. Installing {body.app} (native systemd)...")
+
+    # 8. Install Semaphore or Gitea natively inside the LXC
+    if body.app == "semaphore":
+        cookie_hash = base64.b64encode(secrets.token_bytes(32)).decode()
+        cookie_enc = base64.b64encode(secrets.token_bytes(32)).decode()
+        sem_cfg = json.dumps({
+            "bolt": {"host": "/var/lib/semaphore/database.boltdb"},
+            "dialect": "bolt",
+            "port": f":{body.web_port}",
+            "tmp_path": "/tmp/semaphore",
+            "cookie_hash": cookie_hash,
+            "cookie_encryption": cookie_enc,
+            "access_key_encryption": fernet_key,
+            "ansible_host_key_checking": False,
+            "max_parallel_tasks": 5,
+        }, indent=2)
+        b64_cfg = base64.b64encode(sem_cfg.encode("utf-8")).decode("ascii")
+        install_script = f"""set -e
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y --no-install-recommends curl ca-certificates git openssh-client sshpass ansible
+ARCH=$(dpkg --print-architecture)
+DEB_URL=$(curl -fsSL https://api.github.com/repos/semaphoreui/semaphore/releases/latest | grep -oE "https://[^\\\"]+_linux_${{ARCH}}\\.deb" | head -n1)
+[ -n "$DEB_URL" ] || {{ echo "Could not resolve Semaphore .deb URL for $ARCH"; exit 1; }}
+curl -fsSL "$DEB_URL" -o /tmp/semaphore.deb
+dpkg -i /tmp/semaphore.deb || apt-get install -f -y
+rm -f /tmp/semaphore.deb
+id -u semaphore >/dev/null 2>&1 || useradd --system --home /var/lib/semaphore --create-home --shell /usr/sbin/nologin semaphore
+mkdir -p /etc/semaphore /var/lib/semaphore /tmp/semaphore
+echo '{b64_cfg}' | base64 -d > /etc/semaphore/config.json
+chown -R semaphore:semaphore /etc/semaphore /var/lib/semaphore /tmp/semaphore
+semaphore user add --config /etc/semaphore/config.json --admin --login admin --name Admin --email admin@localhost --password admin || true
+cat >/etc/systemd/system/semaphore.service <<'EOF'
+[Unit]
+Description=Ansible Semaphore UI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=semaphore
+Group=semaphore
+Environment="ANSIBLE_SSH_ARGS=-o ServerAliveInterval=30 -o ServerAliveCountMax=3"
+Environment="ANSIBLE_FORKS=15"
+ExecStart=/usr/bin/semaphore server --config /etc/semaphore/config.json
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable --now semaphore
+"""
+    else:  # gitea
+        app_ini = f"""APP_NAME = Gitea
+RUN_USER = git
+RUN_MODE = prod
+
+[server]
+PROTOCOL = http
+HTTP_ADDR = 0.0.0.0
+HTTP_PORT = {body.web_port}
+ROOT_URL = http://{lxc_ip}:{body.web_port}/
+APP_DATA_PATH = /var/lib/gitea/data
+
+[database]
+DB_TYPE = sqlite3
+PATH = /var/lib/gitea/data/gitea.db
+
+[repository]
+ROOT = /var/lib/gitea/data/gitea-repositories
+
+[security]
+INSTALL_LOCK = false
+"""
+        b64_ini = base64.b64encode(app_ini.encode("utf-8")).decode("ascii")
+        install_script = f"""set -e
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y --no-install-recommends curl ca-certificates git
+ARCH=$(dpkg --print-architecture)
+case "$ARCH" in amd64|arm64) ;; *) echo "Unsupported arch: $ARCH"; exit 1 ;; esac
+VER=$(curl -fsSL https://api.github.com/repos/go-gitea/gitea/releases/latest | grep -oE '"tag_name":[[:space:]]*"v[^"]+"' | head -n1 | sed -E 's/.*"v([^"]+)".*/\\1/')
+[ -n "$VER" ] || {{ echo "Could not resolve latest Gitea version"; exit 1; }}
+curl -fsSL "https://dl.gitea.com/gitea/${{VER}}/gitea-${{VER}}-linux-${{ARCH}}" -o /usr/local/bin/gitea
+chmod +x /usr/local/bin/gitea
+id -u git >/dev/null 2>&1 || useradd --system --home /var/lib/gitea --create-home --shell /bin/bash git
+mkdir -p /var/lib/gitea/custom /var/lib/gitea/data /var/lib/gitea/log /etc/gitea
+echo '{b64_ini}' | base64 -d > /etc/gitea/app.ini
+chown -R git:git /var/lib/gitea /etc/gitea
+chmod 750 /etc/gitea
+chmod 640 /etc/gitea/app.ini
+cat >/etc/systemd/system/gitea.service <<'EOF'
+[Unit]
+Description=Gitea (Git with a cup of tea)
+After=network.target
+
+[Service]
+RestartSec=2s
+Type=simple
+User=git
+Group=git
+WorkingDirectory=/var/lib/gitea/
+ExecStart=/usr/local/bin/gitea web --config /etc/gitea/app.ini
+Restart=always
+Environment=USER=git HOME=/var/lib/gitea GITEA_WORK_DIR=/var/lib/gitea
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable --now gitea
+"""
+
+    b64_script = base64.b64encode(install_script.encode("utf-8")).decode("ascii")
+    rc, out = await run_remote(
+        f"{sudo}pct exec {ctid} -- bash -c \"echo '{b64_script}' | base64 -d | bash\""
+    )
+    if rc != 0:
+        return {"success": False, "logs": logs + [f"[FAIL] Native {body.app} install inside LXC {ctid} failed.", out]}
+    logs.append(f"[5/6] Installed {body.app} and enabled {body.app}.service inside LXC {ctid}.")
+
+    # 9. Verify service and local HTTP listener inside LXC
+    await asyncio.sleep(2)
+    rc, out = await run_remote(
+        f"{sudo}pct exec {ctid} -- bash -c 'systemctl is-active {body.app} && curl -s -o /dev/null -w \"%{{http_code}}\" http://127.0.0.1:{body.web_port}/'"
+    )
+    if rc != 0:
+        return {"success": False, "logs": logs + [f"[FAIL] {body.app}.service health check failed inside LXC {ctid}.", out]}
+
+    url = f"http://{lxc_ip}:{body.web_port}"
+    logs.append(f"[6/6] {body.app}.service active! Web UI listening on {url} (CTID {ctid}).")
+
+    if body.app == "semaphore":
+        save_settings({"semaphore_url": url, "semaphore_host": lxc_ip})
+    elif body.app == "gitea":
+        save_settings({"gitea_host": lxc_ip})
+
+    return {
+        "success": True,
+        "logs": logs,
+        "url": url,
+        "ctid": ctid,
+        "ip": lxc_ip,
+    }
+
+
 @app.post("/api/stack/deploy")
 async def deploy_stack(body: DeployStackIn):
     if not body.host:
@@ -706,6 +962,9 @@ async def deploy_stack(body: DeployStackIn):
         stdout, stderr = await proc.communicate()
         out = (stdout + b"\n" + stderr).decode("utf-8", "replace").strip()
         return proc.returncode, out
+
+    if body.method == "lxc":
+        return await _deploy_proxmox_lxc(body, run_remote, fernet_key)
 
     logs: List[str] = [f"[1/4] Connecting to {body.host}:{body.ssh_port} as {body.ssh_user}..."]
 
