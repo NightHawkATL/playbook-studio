@@ -367,12 +367,12 @@ def save_settings(payload: Dict[str, Any]):
     return {"saved": True}
 
 
-def _ensure_default_ssh_key() -> tuple[str, str]:
-    """Return (private_key, public_key), generating and Fernet-encrypting an Ed25519 keypair if none exists."""
+def _ensure_default_ssh_key(force: bool = False) -> tuple[str, str]:
+    """Return (private_key, public_key), generating and Fernet-encrypting an Ed25519 keypair if none exists (or force=True)."""
     raw = _load_settings_raw()
     priv = (raw.get("ansible_ssh_private_key") or "").strip()
     pub = (raw.get("ansible_ssh_public_key") or "").strip()
-    if priv and pub:
+    if priv and pub and not force:
         return priv, pub
     tmp = tempfile.mkdtemp(prefix="ps-sshkey-")
     try:
@@ -425,23 +425,79 @@ async def auto_configure_stack(force: bool = Query(False)):
     async def log(msg: str) -> None:
         logs.append(msg)
 
-    _ensure_default_ssh_key()
-    logs.append("[CHECK] Default Ansible SSH key ensured & encrypted: OK")
+    _, pub_key = _ensure_default_ssh_key(force=force)
+    logs.append(f"[CHECK] Default Ansible SSH key {'re-created' if force else 'ensured'} & encrypted: OK")
     raw = _load_settings_raw()
+
     sem_url = (raw.get("semaphore_url") or "").strip()
     if sem_url:
         if force or not (raw.get("semaphore_token") or "").strip():
-            await _bootstrap_semaphore(sem_url, log)
+            await _bootstrap_semaphore(sem_url, log, force=force)
         else:
             logs.append("[CHECK] Semaphore API token already stored (skipped; pass force=true to re-create).")
     else:
         logs.append("[WARN] No Semaphore URL configured yet.")
+
+    git_url = (raw.get("gitea_url") or "").strip().rstrip("/")
+    if not git_url and raw.get("git_repo_url"):
+        parsed = urlparse(raw["git_repo_url"].strip())
+        if parsed.scheme and parsed.netloc:
+            git_url = f"{parsed.scheme}://{parsed.netloc}"
+    git_tok = (raw.get("git_token") or "").strip()
+    if git_url and git_tok:
+        await _sync_gitea_key_and_token(git_url, git_tok, pub_key, log, force=force)
+
     warnings = [l for l in logs if l.startswith("[WARN]") or l.startswith("[FAIL]")]
     return {"ok": len(warnings) == 0, "logs": logs, "warnings": warnings}
 
 
-async def _bootstrap_semaphore(url: str, log) -> None:
-    """Log into fresh Semaphore, mint API token, create default project, and populate default SSH key."""
+async def _sync_gitea_key_and_token(git_url: str, git_tok: str, pub_key: str, log, force: bool = False) -> None:
+    """Ensure Playbook Studio's SSH public key (and rotated PAT when force=True) is updated in Gitea."""
+    headers = {"Authorization": f"token {git_tok}", "User-Agent": "ansible-playbook-studio/1.0"}
+    try:
+        async with httpx.AsyncClient(timeout=15.0, verify=False) as client:
+            u_r = await client.get(f"{git_url}/api/v1/user", headers=headers)
+            if u_r.status_code != 200:
+                await log(f"[WARN] Gitea auth check returned HTTP {u_r.status_code}; skipped Gitea key/token sync.")
+                return
+            username = u_r.json().get("login") or u_r.json().get("username")
+
+            keys_r = await client.get(f"{git_url}/api/v1/user/keys", headers=headers)
+            if keys_r.status_code == 200:
+                for k in keys_r.json():
+                    if k.get("title") == "Playbook Studio Default SSH":
+                        if not force:
+                            break
+                        await client.delete(f"{git_url}/api/v1/user/keys/{k['id']}", headers=headers)
+                else:
+                    await client.post(
+                        f"{git_url}/api/v1/user/keys",
+                        headers=headers,
+                        json={"title": "Playbook Studio Default SSH", "key": pub_key},
+                    )
+                if force:
+                    await client.post(
+                        f"{git_url}/api/v1/user/keys",
+                        headers=headers,
+                        json={"title": "Playbook Studio Default SSH", "key": pub_key},
+                    )
+                await log("[CHECK] Default SSH public key synced to Gitea: OK")
+
+            if force and username:
+                tok_r = await client.post(
+                    f"{git_url}/api/v1/users/{username}/tokens",
+                    headers=headers,
+                    json={"name": f"playbook-studio-{secrets.token_hex(3)}", "scopes": ["write:repository", "read:user"]},
+                )
+                if tok_r.status_code < 400 and tok_r.json().get("sha1"):
+                    save_settings({"git_token": tok_r.json()["sha1"]})
+                    await log("[CHECK] Gitea PAT re-created & encrypted in Playbook Studio: OK")
+    except Exception as exc:
+        await log(f"[WARN] Gitea key/token sync skipped: {exc}")
+
+
+async def _bootstrap_semaphore(url: str, log, force: bool = False) -> None:
+    """Log into Semaphore, mint API token, create default project, and create/update default SSH key."""
     base = url.rstrip("/")
     try:
         priv_key, _ = _ensure_default_ssh_key()
@@ -468,20 +524,25 @@ async def _bootstrap_semaphore(url: str, log) -> None:
                 pid = projects[0]["id"]
                 keys_r = await client.get(f"{base}/api/projects/{pid}/keys")
                 existing_keys = keys_r.json() if keys_r.status_code < 400 else []
-                if not any(k.get("name") == "Playbook Studio Default SSH" for k in existing_keys):
-                    kr = await client.post(
-                        f"{base}/api/projects/{pid}/keys",
-                        json={
-                            "name": "Playbook Studio Default SSH",
-                            "type": "ssh",
-                            "project_id": pid,
-                            "ssh": {"login": "", "passphrase": "", "private_key": priv_key},
-                        },
-                    )
+                existing = next((k for k in existing_keys if k.get("name") == "Playbook Studio Default SSH"), None)
+                key_payload = {
+                    "name": "Playbook Studio Default SSH",
+                    "type": "ssh",
+                    "project_id": pid,
+                    "ssh": {"login": "", "passphrase": "", "private_key": priv_key},
+                }
+                if existing and force:
+                    key_payload["id"] = existing["id"]
+                    kr = await client.put(f"{base}/api/projects/{pid}/keys/{existing['id']}", json=key_payload)
+                elif not existing:
+                    kr = await client.post(f"{base}/api/projects/{pid}/keys", json=key_payload)
+                else:
+                    kr = None
+                if kr is not None:
                     if kr.status_code < 400:
-                        await log("[CHECK] Default SSH key populated in Semaphore Key Store: OK")
+                        await log("[CHECK] Default SSH key populated/updated in Semaphore Key Store: OK")
                     else:
-                        await log(f"[WARN] Could not add SSH key to Semaphore Key Store (HTTP {kr.status_code}).")
+                        await log(f"[WARN] Could not update SSH key in Semaphore Key Store (HTTP {kr.status_code}).")
     except Exception as exc:
         await log(f"[WARN] Semaphore auto-configure skipped: {exc}")
 

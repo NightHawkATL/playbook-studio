@@ -638,7 +638,19 @@
     <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:8px;">
       <button class="btn" onclick="document.getElementById('autoConfigureConfirmModal').classList.add('hidden')">Cancel</button>
       <button class="btn" onclick="document.getElementById('autoConfigureConfirmModal').classList.add('hidden'); openTokenRecoveryModal();">View Stored Tokens</button>
-      <button class="btn btn-primary" onclick="document.getElementById('autoConfigureConfirmModal').classList.add('hidden'); autoConfigureExisting(false, true);">Confirm Re-create Tokens</button>
+      <button class="btn btn-primary" onclick="document.getElementById('autoConfigureConfirmModal').classList.add('hidden'); document.getElementById('autoConfigureDoubleConfirmModal').classList.remove('hidden');">Confirm Re-create Tokens</button>
+    </div>
+  </div>
+</div>
+
+<div id="autoConfigureDoubleConfirmModal" class="modal-backdrop hidden">
+  <div class="modal" style="max-width:520px;width:92%;">
+    <div class="card-title">Final Confirmation — Rotate &amp; Update All Keys/Tokens?</div>
+    <div class="muted">This will generate a <strong>new Ed25519 SSH keypair</strong>, mint new <strong>Semaphore</strong> and <strong>Gitea</strong> API tokens, and overwrite/update them in Playbook Studio, Semaphore Key Store, and Gitea.</div>
+    <div class="muted">Any external hosts using the old public key will need the updated public key (available via <strong>Copy Public Key</strong>).</div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:8px;">
+      <button class="btn" onclick="document.getElementById('autoConfigureDoubleConfirmModal').classList.add('hidden')">Cancel</button>
+      <button class="btn btn-danger" onclick="document.getElementById('autoConfigureDoubleConfirmModal').classList.add('hidden'); autoConfigureExisting(false, true);">Yes, Re-create &amp; Update Everywhere</button>
     </div>
   </div>
 </div>
