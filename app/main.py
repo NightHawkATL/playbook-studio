@@ -522,7 +522,7 @@ async def _bootstrap_semaphore(url: str, log, force: bool = False) -> None:
                     projects = [cp_r.json()]
             if projects:
                 pid = projects[0]["id"]
-                keys_r = await client.get(f"{base}/api/projects/{pid}/keys")
+                keys_r = await client.get(f"{base}/api/project/{pid}/keys")
                 existing_keys = keys_r.json() if keys_r.status_code < 400 else []
                 existing = next((k for k in existing_keys if k.get("name") == "Playbook Studio Default SSH"), None)
                 key_payload = {
@@ -533,9 +533,9 @@ async def _bootstrap_semaphore(url: str, log, force: bool = False) -> None:
                 }
                 if existing and force:
                     key_payload["id"] = existing["id"]
-                    kr = await client.put(f"{base}/api/projects/{pid}/keys/{existing['id']}", json=key_payload)
+                    kr = await client.put(f"{base}/api/project/{pid}/keys/{existing['id']}", json=key_payload)
                 elif not existing:
-                    kr = await client.post(f"{base}/api/projects/{pid}/keys", json=key_payload)
+                    kr = await client.post(f"{base}/api/project/{pid}/keys", json=key_payload)
                 else:
                     kr = None
                 if kr is not None:
@@ -556,12 +556,12 @@ async def _bootstrap_gitea(url: str, run_remote, sudo: str, ctid: Optional[int],
         if ctid is not None:
             cmd_create = (
                 f"{sudo}pct exec {ctid} -- su -s /bin/bash git -c "
-                f"\"gitea admin user create --config /etc/gitea/app.ini --username {admin_user} "
+                f"\"GITEA_WORK_DIR=/var/lib/gitea /usr/local/bin/gitea admin user create --config /etc/gitea/app.ini --username {admin_user} "
                 f"--password {shlex.quote(admin_pass)} --email admin@localhost --admin --must-change-password=false || true\""
             )
             cmd_tok = (
                 f"{sudo}pct exec {ctid} -- su -s /bin/bash git -c "
-                f"\"gitea admin user generate-access-token --config /etc/gitea/app.ini --username {admin_user} "
+                f"\"GITEA_WORK_DIR=/var/lib/gitea /usr/local/bin/gitea admin user generate-access-token --config /etc/gitea/app.ini --username {admin_user} "
                 f"--token-name playbook-studio-{secrets.token_hex(3)} --scopes write:repository,read:user --raw\""
             )
         else:
@@ -578,7 +578,7 @@ async def _bootstrap_gitea(url: str, run_remote, sudo: str, ctid: Optional[int],
         rc, tok_out = await run_remote(cmd_tok)
         pat = tok_out.strip().splitlines()[-1].strip() if rc == 0 and tok_out.strip() else ""
         if not pat:
-            await log("[WARN] Could not auto-generate Gitea PAT; complete Gitea setup via Web UI.")
+            await log(f"[WARN] Could not auto-generate Gitea PAT (rc={rc}: {tok_out[:200]}); complete Gitea setup via Web UI.")
             return
 
         async with httpx.AsyncClient(timeout=15.0, verify=False) as client:
