@@ -1376,13 +1376,18 @@ function renderPreviewOnly() {
   };
 
   const actions = [];
+  let semMethod = null;
+  let gitMethod = null;
   if (sem === "deploy-docker") {
+    semMethod = "docker";
     lines.push(`- Semaphore (Docker on ${semT}): Compose with ANSIBLE_SSH_ARGS & ANSIBLE_FORKS=15`);
     actions.push(renderDeployBtn("semaphore", "docker", semT, `Deploy Semaphore to ${esc(semT)}`, true));
   } else if (sem === "deploy-lxc") {
+    semMethod = "lxc";
     lines.push(`- Semaphore (Proxmox LXC via ${semT}): Provision Debian 12 LXC + native systemd install`);
     actions.push(renderDeployBtn("semaphore", "lxc", semT, `Provision &amp; Deploy Semaphore LXC on ${esc(semT)}`, true));
   } else if (sem === "deploy-truenas") {
+    semMethod = "truenas";
     lines.push(`- Semaphore (TrueNAS SCALE on ${semT}): Custom App Compose + ZFS dataset`);
     actions.push(renderDeployBtn("semaphore", "truenas", semT, `Deploy Semaphore to TrueNAS`, true));
   } else if (sem === "existing") {
@@ -1390,12 +1395,15 @@ function renderPreviewOnly() {
   }
 
   if (git === "deploy-gitea-docker") {
+    gitMethod = "docker";
     lines.push(`- Gitea (Docker on ${gitT}): Compose + create private 'ansible-playbooks' repo`);
     actions.push(renderDeployBtn("gitea", "docker", gitT, `Deploy Gitea to ${esc(gitT)}`, false));
   } else if (git === "deploy-gitea-lxc") {
+    gitMethod = "lxc";
     lines.push(`- Gitea (Proxmox LXC via ${gitT}): Provision Debian 12 LXC + native systemd install`);
     actions.push(renderDeployBtn("gitea", "lxc", gitT, `Provision &amp; Deploy Gitea LXC on ${esc(gitT)}`, false));
   } else if (git === "deploy-gitea-truenas") {
+    gitMethod = "truenas";
     lines.push(`- Gitea (TrueNAS SCALE on ${gitT}): Custom App Compose + ZFS dataset`);
     actions.push(renderDeployBtn("gitea", "truenas", gitT, `Deploy Gitea to TrueNAS`, false));
   } else if (git === "existing-git") {
@@ -1403,6 +1411,16 @@ function renderPreviewOnly() {
     lines.push(exists === "yes"
       ? `- Git (Existing Repo): ${document.getElementById("wizRepoUrl")?.value || "awaiting URL"}`
       : `- Git (New Repo Setup): Assisted creation with license -> ${document.getElementById("wizLicense")?.value || "Private"}`);
+  }
+
+  if (semMethod && gitMethod) {
+    const semDone = deployedStacks.semaphore && deployedStacks.semaphore.method === semMethod && deployedStacks.semaphore.host === semT;
+    const gitDone = deployedStacks.gitea && deployedStacks.gitea.method === gitMethod && deployedStacks.gitea.host === gitT;
+    if (semDone && gitDone) {
+      actions.unshift(`<button class="btn btn-sm btn-primary" id="btnDeployBoth" disabled>Both Deployed ✓</button>`);
+    } else {
+      actions.unshift(`<button class="btn btn-sm btn-primary" id="btnDeployBoth" onclick="executeBothDeploys('${semMethod}','${gitMethod}')">Deploy Both (Semaphore + Gitea)</button>`);
+    }
   }
 
   document.getElementById("deployActionArea").innerHTML = actions.join("");
@@ -1462,7 +1480,26 @@ Once running, click 'Probe SSH on Host' again.</pre>`;
   }
 }
 
-async function executeStackDeploy(app, method) {
+let deployInProgress = false;
+
+async function executeBothDeploys(semMethod, gitMethod) {
+  if (deployInProgress) { toast("A deployment is already running."); return; }
+  const bothBtn = document.getElementById("btnDeployBoth");
+  if (bothBtn) { bothBtn.disabled = true; bothBtn.textContent = "Deploying Both..."; }
+  const ok1 = await executeStackDeploy("semaphore", semMethod, false);
+  const ok2 = await executeStackDeploy("gitea", gitMethod, true);
+  if (bothBtn) {
+    if (ok1 && ok2) {
+      bothBtn.textContent = "Both Deployed ✓";
+    } else {
+      bothBtn.textContent = "Retry Deploy Both";
+      bothBtn.disabled = false;
+    }
+  }
+}
+
+async function executeStackDeploy(app, method, appendLog = false) {
+  if (deployInProgress) { toast("Wait for the active deployment to finish."); return false; }
   const isSem = (app === "semaphore");
   const pfx = isSem ? "wizSem" : "wizGit";
   const host = document.getElementById(isSem ? "wizSemTarget" : "wizGitTarget")?.value.trim();
@@ -1472,7 +1509,8 @@ async function executeStackDeploy(app, method) {
   const web_port = Number(document.getElementById(isSem ? "wizSemWebPort" : "wizGitWebPort")?.value) || (isSem ? 3000 : 3001);
   const btn = document.getElementById(isSem ? "btnDeploySem" : "btnDeployGit");
 
-  if (!host) { alert("Enter a target host IP first."); return; }
+  if (!host) { alert("Enter a target host IP first."); return false; }
+  deployInProgress = true;
   const payload = { app, method, host, ssh_port, ssh_user, ssh_password, web_port };
   if (method === "lxc") {
     const ctidRaw = document.getElementById(pfx + "LxcCtid")?.value.trim();
@@ -1498,10 +1536,14 @@ async function executeStackDeploy(app, method) {
 
   const preview = document.getElementById("wizPreview");
   const badge = document.getElementById("deployStreamBadge");
-  preview.textContent = `[INIT] Starting ${app} (${method}) checks & deployment on ${host}...\n`;
+  const basePrefix = appendLog && preview.textContent.trim()
+    ? preview.textContent.trim() + "\n\n"
+    : "";
+  preview.textContent = basePrefix + `[INIT] Starting ${app} (${method}) checks & deployment on ${host}...\n`;
+  preview.scrollTop = preview.scrollHeight;
   if (badge) {
     badge.className = "badge b-warn";
-    badge.textContent = "Running checks & deploy...";
+    badge.textContent = `Running ${app} checks & deploy...`;
     badge.classList.remove("hidden");
   }
 
@@ -1534,7 +1576,7 @@ async function executeStackDeploy(app, method) {
           const evt = JSON.parse(rawLine);
           if (evt.type === "log" && evt.line) {
             liveLines.push(evt.line);
-            preview.textContent = liveLines.join("\n");
+            preview.textContent = basePrefix + liveLines.join("\n");
             preview.scrollTop = preview.scrollHeight;
           } else if (evt.type === "done") {
             res = evt.result;
@@ -1544,7 +1586,7 @@ async function executeStackDeploy(app, method) {
     }
 
     if (res && res.logs && res.logs.length) {
-      preview.textContent = res.logs.join("\n");
+      preview.textContent = basePrefix + res.logs.join("\n");
       preview.scrollTop = preview.scrollHeight;
     }
 
@@ -1562,6 +1604,7 @@ async function executeStackDeploy(app, method) {
         if (res.ip) document.getElementById("setSemHost").value = res.ip;
       }
       checkServicesHealth(false);
+      return true;
     } else {
       if (badge) {
         badge.className = "badge b-err";
@@ -1570,6 +1613,7 @@ async function executeStackDeploy(app, method) {
       toast("Deployment failed. See logs.");
       btn.textContent = "Retry Deploy " + app;
       btn.disabled = false;
+      return false;
     }
   } catch (e) {
     if (badge) {
@@ -1579,6 +1623,9 @@ async function executeStackDeploy(app, method) {
     toast("Deploy error: " + e.message);
     btn.disabled = false;
     btn.textContent = "Retry Deploy " + app;
+    return false;
+  } finally {
+    deployInProgress = false;
   }
 }
 
