@@ -456,6 +456,7 @@
                 <span>Git, Semaphore &amp; SSH Defaults</span>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;">
                   <button class="btn btn-sm" onclick="autoConfigureExisting()">Auto-Configure</button>
+                  <button class="btn btn-sm" onclick="ensureGiteaRepoFromUi()">Setup / Verify Repo</button>
                   <button class="btn btn-sm" onclick="openTokenRecoveryModal()">Recover Tokens</button>
                   <button class="btn btn-sm" onclick="testGiteaConnection()">Test Gitea</button>
                   <button class="btn btn-sm" onclick="testSemaphoreConnection()">Test Semaphore</button>
@@ -2245,6 +2246,26 @@ async function testGiteaConnection() {
   } catch (e) {
     checkServicesHealth(false);
     toast("Gitea test failed: " + e.message);
+  }
+}
+
+async function ensureGiteaRepoFromUi() {
+  await persistSettings(true, false);
+  const existingUrl = document.getElementById("setGitRepoUrl")?.value.trim() || "";
+  const defaultName = existingUrl.split("/").pop()?.replace(/\.git$/i, "") || document.getElementById("wizGitRepoName")?.value.trim() || "ansible-playbooks";
+  const repoName = prompt("Gitea repository name to verify or create:", defaultName);
+  if (!repoName || !repoName.trim()) return;
+  try {
+    const res = await apiJson("/api/git/ensure-repo", {
+      method: "POST",
+      body: JSON.stringify({ repo_name: repoName.trim(), private: true })
+    });
+    const fresh = await apiJson("/api/settings");
+    loadSettingsToUi(fresh);
+    checkServicesHealth(false);
+    toast(res.message || ("Repo ready: " + res.repo_url));
+  } catch (e) {
+    toast("Repo setup failed: " + e.message);
   }
 }
 

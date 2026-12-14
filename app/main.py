@@ -786,6 +786,56 @@ async def git_create_repo(body: GitCreateRepoIn):
         return {"clone_url": data.get("clone_url"), "html_url": data.get("html_url")}
 
 
+class EnsureRepoIn(BaseModel):
+    repo_name: str = "ansible-playbooks"
+    private: bool = True
+
+
+@app.post("/api/git/ensure-repo")
+async def ensure_git_repo(body: EnsureRepoIn):
+    s = _load_settings_raw()
+    git_url = (s.get("gitea_url") or "").strip().rstrip("/")
+    if not git_url and s.get("git_repo_url"):
+        parsed = urlparse(s["git_repo_url"].strip())
+        if parsed.scheme and parsed.netloc:
+            git_url = f"{parsed.scheme}://{parsed.netloc}"
+    if not git_url and s.get("gitea_host"):
+        git_url = f"http://{s['gitea_host'].strip()}:3001"
+    git_tok = (s.get("git_token") or "").strip()
+    if not git_url or not git_tok:
+        raise HTTPException(400, "Gitea URL and Git Write Token are required to configure a repository.")
+
+    clean_repo = re.sub(r"[^a-zA-Z0-9._-]", "-", (body.repo_name or "ansible-playbooks").strip()) or "ansible-playbooks"
+    headers = {"Authorization": f"token {git_tok}", "User-Agent": "ansible-playbook-studio/1.0", "Accept": "application/json"}
+
+    async with httpx.AsyncClient(timeout=15.0, verify=False) as client:
+        u_r = await client.get(f"{git_url}/api/v1/user", headers=headers)
+        if u_r.status_code != 200:
+            raise HTTPException(u_r.status_code, f"Gitea auth failed: {u_r.text}")
+        username = u_r.json().get("login") or u_r.json().get("username")
+
+        # Check if repository already exists
+        chk_r = await client.get(f"{git_url}/api/v1/repos/{username}/{clean_repo}", headers=headers)
+        if chk_r.status_code == 200:
+            data = chk_r.json()
+            repo_url = data.get("clone_url") or f"{git_url}/{username}/{clean_repo}.git"
+            branch = data.get("default_branch") or "main"
+            save_settings({"git_repo_url": repo_url, "git_branch": branch, "gitea_url": git_url})
+            return {"ok": True, "already_exists": True, "repo_url": repo_url, "message": f"Repository '{clean_repo}' already exists; linked to Settings."}
+
+        cr_r = await client.post(
+            f"{git_url}/api/v1/user/repos",
+            headers=headers,
+            json={"name": clean_repo, "private": body.private, "auto_init": True, "default_branch": "main"},
+        )
+        if cr_r.status_code not in (200, 201):
+            raise HTTPException(cr_r.status_code, f"Create repo failed: {cr_r.text}")
+        data = cr_r.json()
+        repo_url = data.get("clone_url") or f"{git_url}/{username}/{clean_repo}.git"
+        save_settings({"git_repo_url": repo_url, "git_branch": "main", "gitea_url": git_url})
+        return {"ok": True, "already_exists": False, "repo_url": repo_url, "message": f"Created private repository '{clean_repo}' and linked to Settings."}
+
+
 @app.post("/api/git/test")
 async def test_git():
     s = _load_settings_raw()
