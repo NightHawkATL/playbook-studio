@@ -458,6 +458,7 @@
                 <div style="display:flex;gap:6px;flex-wrap:wrap;">
                   <button class="btn btn-sm" onclick="autoConfigureExisting()">Auto-Configure</button>
                   <button class="btn btn-sm" onclick="openTokenRecoveryModal()">Recover Tokens</button>
+                  <button class="btn btn-sm" onclick="testGiteaConnection()">Test Gitea</button>
                   <button class="btn btn-sm" onclick="testSemaphoreConnection()">Test Semaphore</button>
                 </div>
               </div>
@@ -1405,10 +1406,17 @@ async function openTokenRecoveryModal() {
 
 async function autoConfigureExisting(silent = false) {
   try {
-    await apiJson("/api/stack/auto-configure", { method: "POST" });
+    const res = await apiJson("/api/stack/auto-configure", { method: "POST" });
     const fresh = await apiJson("/api/settings");
     loadSettingsToUi(fresh);
-    if (!silent) toast("Auto-configured keys & tokens.");
+    checkServicesHealth(false);
+    if (!silent) {
+      if (res.warnings && res.warnings.length) {
+        toast("Auto-Configure warning: " + res.warnings[0]);
+      } else {
+        toast("Auto-configured keys & tokens.");
+      }
+    }
   } catch (e) {
     if (!silent) toast("Auto-configure error: " + e.message);
   }
@@ -1979,9 +1987,23 @@ async function testSemaphoreConnection() {
   await persistSettings(true);
   try {
     const res = await apiJson("/api/semaphore/test", { method: "POST" });
+    checkServicesHealth(false);
     toast("Semaphore connected as " + res.user);
   } catch (e) {
+    checkServicesHealth(false);
     toast("Semaphore test failed: " + e.message);
+  }
+}
+
+async function testGiteaConnection() {
+  await persistSettings(true);
+  try {
+    const res = await apiJson("/api/git/test", { method: "POST" });
+    checkServicesHealth(false);
+    toast(res.user ? `Gitea connected as ${res.user}` : `Gitea ${res.note || "OK"} (${res.url})`);
+  } catch (e) {
+    checkServicesHealth(false);
+    toast("Gitea test failed: " + e.message);
   }
 }
 

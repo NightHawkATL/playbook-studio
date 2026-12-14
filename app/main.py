@@ -431,7 +431,10 @@ async def auto_configure_stack():
     sem_url = (raw.get("semaphore_url") or "").strip()
     if sem_url:
         await _bootstrap_semaphore(sem_url, log)
-    return {"ok": True, "logs": logs}
+    else:
+        logs.append("[WARN] No Semaphore URL configured yet.")
+    warnings = [l for l in logs if l.startswith("[WARN]") or l.startswith("[FAIL]")]
+    return {"ok": len(warnings) == 0, "logs": logs, "warnings": warnings}
 
 
 async def _bootstrap_semaphore(url: str, log) -> None:
@@ -711,6 +714,34 @@ async def git_create_repo(body: GitCreateRepoIn):
             raise HTTPException(r.status_code, f"Create repo failed: {r.text}")
         data = r.json()
         return {"clone_url": data.get("clone_url"), "html_url": data.get("html_url")}
+
+
+@app.post("/api/git/test")
+async def test_git():
+    s = _load_settings_raw()
+    git_url = (s.get("gitea_url") or "").strip().rstrip("/")
+    if not git_url and s.get("git_repo_url"):
+        parsed = urlparse(s["git_repo_url"].strip())
+        if parsed.scheme and parsed.netloc:
+            git_url = f"{parsed.scheme}://{parsed.netloc}"
+    if not git_url and s.get("gitea_host"):
+        git_url = f"http://{s['gitea_host'].strip()}:3001"
+    git_tok = (s.get("git_token") or "").strip()
+    if not git_url:
+        raise HTTPException(400, "Gitea / Git repository URL is required.")
+    headers = {"User-Agent": "ansible-playbook-studio/1.0", "Accept": "application/json"}
+    if git_tok:
+        headers["Authorization"] = f"token {git_tok}"
+    async with httpx.AsyncClient(timeout=15.0, verify=False) as client:
+        if git_tok:
+            r = await client.get(f"{git_url}/api/v1/user", headers=headers)
+            if r.status_code != 200:
+                raise HTTPException(r.status_code, f"Gitea auth failed: {r.text}")
+            return {"ok": True, "user": r.json().get("login") or r.json().get("username"), "url": git_url}
+        r = await client.get(f"{git_url}/api/v1/version", headers=headers)
+        if r.status_code != 200:
+            raise HTTPException(r.status_code, f"Gitea reachable check failed: HTTP {r.status_code}")
+        return {"ok": True, "version": r.json().get("version"), "url": git_url, "note": "Reachable (no token set)"}
 
 
 @app.post("/api/semaphore/test")
