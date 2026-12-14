@@ -77,8 +77,8 @@ The right-hand pane provides tabbed access to the playbook YAML and generated in
 
 ---
 
-### 4. Getting Started Wizard & Host/AI Discovery
-Configure your environment with choice-driven setup paths for Semaphore UI, Gitea/GitHub repositories, and existing playbooks. Includes a concurrent TCP network scanner that probes subnets for hypervisors (Proxmox VE/PBS), Docker engines, and local AI servers (Ollama, LiteLLM, Open WebUI).
+### 4. Getting Started Wizard, Guided Tour & Host/AI Discovery
+Fresh installs open automatically to the 6-section Getting Started Wizard (`1. Automation Mode & Initial Admin Credentials` → `2. Semaphore UI` → `3. Gitea/GitHub` → `4. Playbook Storage & CLI Inventory` → `5. Multi-VLAN Scanner` → `6. Deploy & Provisioning Window`), accompanied by a non-blocking step-by-step guided tour. Includes an HTTP-fingerprinted network scanner that identifies Proxmox VE, TrueNAS SCALE, Docker hosts, and verified local AI servers (Ollama, LiteLLM, Open WebUI, LocalAI).
 
 <p align="center">
   <img src="images/getting-started.png" alt="Getting Started Wizard" width="90%">
@@ -86,8 +86,8 @@ Configure your environment with choice-driven setup paths for Semaphore UI, Gite
 
 ---
 
-### 5. BYO-AI Settings & Appearance
-Connect your own AI backend (Open WebUI, Ollama, LiteLLM, Google Gemini, or Anthropic Claude) with encrypted local secret storage. Customize the UI theme, density, accent color, and default SSH parameters.
+### 5. BYO-AI Settings, Token/Key Recovery & Service Health
+Connect your own AI backend (Open WebUI, Ollama, LiteLLM, Google Gemini, or Anthropic Claude) with encrypted local secret storage and an inline **Open WebUI Key Steps** guide. Manage your app-encrypted **Default Ansible SSH Key** (`Generate / Verify`, `Copy Public Key`, `Recover Private Key`), recover stored Git/Semaphore tokens, run **Auto-Configure** or **Setup / Verify Repo**, and monitor live **Semaphore** & **Gitea** health pills from the topbar with one-click recovery diagnostics.
 
 <p align="center">
   <img src="images/settings.png" alt="Settings Page" width="90%">
@@ -97,15 +97,21 @@ Connect your own AI backend (Open WebUI, Ollama, LiteLLM, Google Gemini, or Anth
 
 ## Core Capabilities
 
-- **Automated Stack Deployment Engine**:
-  - Deploy **Semaphore UI** (Docker, Proxmox LXC, TrueNAS SCALE) with pre-tuned environment variables (`ANSIBLE_SSH_ARGS="-o ServerAliveInterval=30 -o ServerAliveCountMax=3"`, `ANSIBLE_FORKS=15`, and auto-generated Fernet encryption keys).
-  - Deploy **Gitea** (Docker, Proxmox LXC, TrueNAS SCALE) with assistance for creating private repositories and read-only bot access tokens.
+- **Proxmox LXC Provisioning & Automated Stack Deployment Engine**:
+  - **Proxmox VE LXC Provisioning**: Connects to your Proxmox VE host over SSH (`pct create`, `pveam`, `pvesh`, `pvesm`), provisions Debian 12 LXCs with optional VLAN tags (`tag=<vlan>`), DHCP or static IP/gateway, and installs **Semaphore UI** (SQLite + `systemd`) or **Gitea** (SQLite + `systemd`) natively.
+  - **Pre-configured `ansible` Automation User**: Automatically installs `openssh-server` and `sudo` in newly provisioned LXCs, creates the `ansible` user with passwordless `sudo`, and installs Playbook Studio's managed Ed25519 public key.
+  - **Proxmox Notes & Live Streaming Console**: Streams real-time `[CHECK]` and `[STEP]` progress (`POST /api/stack/deploy/stream`), supports sequential **Deploy Both (Semaphore + Gitea)** without CTID/template collisions, and populates Proxmox LXC **Notes** with app logos, new-tab Web UI links, and service commands.
+  - **Docker & TrueNAS SCALE Support**: Also deploys Semaphore and Gitea via hardened `compose.yaml` (`SEMAPHORE_DB_DIALECT: sqlite`, `ANSIBLE_SSH_ARGS`, `ANSIBLE_FORKS=15`) with HTTP health polling.
+- **Full `Do it all for me` Auto-Configuration**:
+  - Uses your unified initial app admin credentials to initialize Semaphore and Gitea, generates & Fernet-encrypts a default Ed25519 SSH keypair, mints Semaphore API & Gitea PAT tokens, creates your private Gitea repository (customizable name, default `ansible-playbooks`), and automatically registers both the SSH key and Gitea repository inside Semaphore's project.
+  - Includes **Auto-Configure** (with double confirmation before rotating existing keys/tokens), **Setup / Verify Repo** (with existence check), **Recover Tokens**, and **Recover Private Key** modals in Settings.
+- **Dashboard Service Health & Recovery**:
+  - Live **Sem** and **Gitea** status pills in the topbar (`OK` / `Down` / `Not set`) with a clickable recovery modal showing error details and copyable `pct` / `docker compose` commands.
 - **SSH Prober & Console Recovery Guide**:
-  - Fresh VMs and minimal Proxmox LXCs often do not have OpenSSH installed or enabled by default.
-  - The wizard probes port 22 and SSH authentication. If closed, it displays exact, copy-pasteable console commands for Proxmox LXC consoles (`pct enter`) and Debian/Ubuntu VM consoles.
-- **Multi-VLAN Host & Local AI Discovery**:
-  - Asynchronously probes TCP subnets for SSH (`22`), Docker API (`2375`/`2376`), Proxmox VE (`8006`), PBS (`8007`), and **Local AI services (`11434` Ollama, `4000` LiteLLM, `3000` Open WebUI, `8000` LocalAI)**.
-  - Includes a 1-click **Use as AI** button in scan results to instantly set your active AI Base URL.
+  - Probes port 22 and SSH authentication; if closed, displays exact console commands for Proxmox LXC (`pct enter`) and Debian/Ubuntu VMs.
+- **Multi-VLAN Host & Verified Local AI Discovery**:
+  - Probes TCP subnets and performs HTTP fingerprinting to distinguish **Proxmox VE (`8006`)**, **TrueNAS SCALE (`80`/`443`)**, **Docker (`2375`/`2376`)**, **Ollama (`11434`)**, **Open WebUI (`3000`)**, **LiteLLM (`4000`)**, and **LocalAI/vLLM (`8000`)**—preventing non-AI services on `:3000`/`:4000`/`:8000` from being misidentified as AI backends.
+  - Includes 1-click **Use as AI** (auto-filling `'ollama'` for Ollama vs. prompting for `sk-...` for Open WebUI) and **Sem / Gitea Host Picker** buttons.
 - **No AI Lock-In (BYO-AI)**:
   - **OpenAI-Compatible**: Seamlessly connects to local **Open WebUI**, **Ollama**, **LiteLLM**, **LocalAI**, or commercial APIs like **OpenAI** and **OpenRouter**. Automatically normalizes URLs (e.g., auto-appending `/api` for Open WebUI or `/v1` for Ollama).
   - **Google Gemini**: Direct integration with `gemini-2.5-pro` and `gemini-2.5-flash`.

@@ -423,6 +423,88 @@ def recover_stored_tokens():
     }
 
 
+async def _sync_repo_to_semaphore(log) -> None:
+    """Register the configured Git repository (with Gitea PAT key if available) in Semaphore's first project."""
+    raw = _load_settings_raw()
+    sem_url = (raw.get("semaphore_url") or "").strip().rstrip("/")
+    sem_tok = (raw.get("semaphore_token") or "").strip()
+    repo_url = (raw.get("git_repo_url") or "").strip()
+    git_branch = (raw.get("git_branch") or "main").strip() or "main"
+    git_tok = (raw.get("git_token") or "").strip()
+    if not sem_url or not sem_tok or not repo_url:
+        return
+    headers = {"Authorization": f"Bearer {sem_tok}", "Accept": "application/json"}
+    try:
+        async with httpx.AsyncClient(timeout=15.0, verify=False) as client:
+            proj_r = await client.get(f"{sem_url}/api/projects", headers=headers)
+            projects = proj_r.json() if proj_r.status_code < 400 else []
+            if not projects:
+                return
+            pid = projects[0]["id"]
+
+            # Ensure an access key for the repository (Gitea PAT login_password or existing none/ssh key)
+            keys_r = await client.get(f"{sem_url}/api/project/{pid}/keys", headers=headers)
+            keys = keys_r.json() if keys_r.status_code < 400 else []
+            key_id = None
+            pat_key = next((k for k in keys if k.get("name") == "Gitea PAT"), None)
+            if git_tok:
+                git_user = (raw.get("wizard_state") or {}).get("wizAppAdminUser") or "admin"
+                if pat_key:
+                    key_id = pat_key["id"]
+                else:
+                    kr = await client.post(
+                        f"{sem_url}/api/project/{pid}/keys",
+                        headers=headers,
+                        json={
+                            "name": "Gitea PAT",
+                            "type": "login_password",
+                            "project_id": pid,
+                            "login_password": {"login": git_user, "password": git_tok},
+                        },
+                    )
+                    if kr.status_code < 400:
+                        key_id = kr.json().get("id")
+            if key_id is None:
+                none_key = next((k for k in keys if k.get("type") == "none"), None)
+                if none_key:
+                    key_id = none_key["id"]
+                else:
+                    kr = await client.post(
+                        f"{sem_url}/api/project/{pid}/keys",
+                        headers=headers,
+                        json={"name": "None", "type": "none", "project_id": pid},
+                    )
+                    if kr.status_code < 400:
+                        key_id = kr.json().get("id")
+            if key_id is None:
+                return
+
+            repos_r = await client.get(f"{sem_url}/api/project/{pid}/repositories", headers=headers)
+            repos = repos_r.json() if repos_r.status_code < 400 else []
+            if any(r.get("git_url") == repo_url for r in repos):
+                await log("[CHECK] Gitea repository already registered in Semaphore: OK")
+                return
+
+            repo_name = repo_url.rstrip("/").split("/")[-1].removesuffix(".git") or "ansible-playbooks"
+            rr = await client.post(
+                f"{sem_url}/api/project/{pid}/repositories",
+                headers=headers,
+                json={
+                    "name": repo_name,
+                    "project_id": pid,
+                    "git_url": repo_url,
+                    "git_branch": git_branch,
+                    "ssh_key_id": key_id,
+                },
+            )
+            if rr.status_code < 400:
+                await log(f"[CHECK] Gitea repository '{repo_name}' registered in Semaphore: OK")
+            else:
+                await log(f"[WARN] Could not register Gitea repo in Semaphore (HTTP {rr.status_code}).")
+    except Exception as exc:
+        await log(f"[WARN] Semaphore repository sync skipped: {exc}")
+
+
 @app.post("/api/stack/auto-configure")
 async def auto_configure_stack(force: bool = Query(False)):
     logs: List[str] = []
@@ -451,6 +533,7 @@ async def auto_configure_stack(force: bool = Query(False)):
     git_tok = (raw.get("git_token") or "").strip()
     if git_url and git_tok:
         await _sync_gitea_key_and_token(git_url, git_tok, pub_key, log, force=force)
+    await _sync_repo_to_semaphore(log)
 
     warnings = [l for l in logs if l.startswith("[WARN]") or l.startswith("[FAIL]")]
     return {"ok": len(warnings) == 0, "logs": logs, "warnings": warnings}
@@ -548,6 +631,7 @@ async def _bootstrap_semaphore(url: str, log, force: bool = False, admin_user: s
                         await log("[CHECK] Default SSH key populated/updated in Semaphore Key Store: OK")
                     else:
                         await log(f"[WARN] Could not update SSH key in Semaphore Key Store (HTTP {kr.status_code}).")
+        await _sync_repo_to_semaphore(log)
     except Exception as exc:
         await log(f"[WARN] Semaphore auto-configure skipped: {exc}")
 
@@ -609,6 +693,7 @@ async def _bootstrap_gitea(
                 repo_url = f"{base}/{admin_user}/{clean_repo}.git"
                 save_settings({"git_token": pat, "git_repo_url": repo_url, "git_branch": "main", "gitea_url": base})
                 await log(f"[CHECK] Gitea PAT & private repo ({repo_url}) configured: OK")
+                await _sync_repo_to_semaphore(log)
                 return repo_url
             else:
                 save_settings({"git_token": pat, "gitea_url": base})
@@ -847,6 +932,9 @@ async def ensure_git_repo(body: EnsureRepoIn):
         data = cr_r.json()
         repo_url = data.get("clone_url") or f"{git_url}/{username}/{clean_repo}.git"
         save_settings({"git_repo_url": repo_url, "git_branch": "main", "gitea_url": git_url})
+        async def _noop_log(_m: str) -> None:
+            pass
+        await _sync_repo_to_semaphore(_noop_log)
         return {"ok": True, "already_exists": False, "repo_url": repo_url, "message": f"Created private repository '{clean_repo}' and linked to Settings."}
 
 
@@ -1404,13 +1492,13 @@ systemctl enable --now gitea
 
     # 10. Populate Proxmox LXC Notes with logo & connection info
     if body.app == "semaphore":
-        logo_url = "https://cdn.jsdelivr.net/gh/selfhst/icons/png/semaphore-ui.png"
+        logo_url = "https://raw.githubusercontent.com/semaphoreui/semaphore/develop/web/public/favicon.png"
         app_title = "Ansible Semaphore UI"
         sem_u = (body.app_admin_user or "admin").strip() or "admin"
         creds_line = f"- **Admin User:** `{sem_u}` *(use the password you configured during setup)*"
         cfg_line = "- **Config / DB:** `/etc/semaphore/config.json` · `/var/lib/semaphore/database.sqlite`"
     else:
-        logo_url = "https://cdn.jsdelivr.net/gh/selfhst/icons/png/gitea.png"
+        logo_url = "https://raw.githubusercontent.com/go-gitea/gitea/main/public/assets/img/logo.png"
         app_title = "Gitea"
         git_u = (body.app_admin_user or "gitea_admin").strip() or "gitea_admin"
         if body.auto_configure:
@@ -1422,10 +1510,9 @@ systemctl enable --now gitea
             creds_line = f"- **Initial Setup:** Open <a href=\"{url}\" target=\"_blank\" rel=\"noopener noreferrer\">{url}</a> and sign in"
         cfg_line = "- **Config / Data:** `/etc/gitea/app.ini` · `/var/lib/gitea/data`"
 
-    notes_md = f"""<div align="center">
-  <img src="{logo_url}" alt="{app_title}" width="56" />
-  <h3>{app_title}</h3>
-</div>
+    notes_md = f"""![{app_title}]({logo_url})
+
+## {app_title}
 
 ### Connection Info
 - **Web UI:** <a href="{url}" target="_blank" rel="noopener noreferrer">{url}</a>
