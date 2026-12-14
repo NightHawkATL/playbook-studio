@@ -822,8 +822,8 @@ rm -f /tmp/semaphore.deb
 id -u semaphore >/dev/null 2>&1 || useradd --system --home /var/lib/semaphore --create-home --shell /usr/sbin/nologin semaphore
 mkdir -p /etc/semaphore /var/lib/semaphore /tmp/semaphore
 echo '{b64_cfg}' | base64 -d > /etc/semaphore/config.json
-chown -R semaphore:semaphore /etc/semaphore /var/lib/semaphore /tmp/semaphore
 semaphore user add --config /etc/semaphore/config.json --admin --login admin --name Admin --email admin@localhost --password admin || true
+chown -R semaphore:semaphore /etc/semaphore /var/lib/semaphore /tmp/semaphore
 cat >/etc/systemd/system/semaphore.service <<'EOF'
 [Unit]
 Description=Ansible Semaphore UI
