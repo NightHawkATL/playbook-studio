@@ -419,7 +419,7 @@ def recover_stored_tokens():
 
 
 @app.post("/api/stack/auto-configure")
-async def auto_configure_stack():
+async def auto_configure_stack(force: bool = Query(False)):
     logs: List[str] = []
 
     async def log(msg: str) -> None:
@@ -430,7 +430,10 @@ async def auto_configure_stack():
     raw = _load_settings_raw()
     sem_url = (raw.get("semaphore_url") or "").strip()
     if sem_url:
-        await _bootstrap_semaphore(sem_url, log)
+        if force or not (raw.get("semaphore_token") or "").strip():
+            await _bootstrap_semaphore(sem_url, log)
+        else:
+            logs.append("[CHECK] Semaphore API token already stored (skipped; pass force=true to re-create).")
     else:
         logs.append("[WARN] No Semaphore URL configured yet.")
     warnings = [l for l in logs if l.startswith("[WARN]") or l.startswith("[FAIL]")]
@@ -1015,7 +1018,34 @@ async def _deploy_proxmox_lxc(body: DeployStackIn, run_remote, fernet_key: str, 
     if not lxc_ip:
         await log(f"[FAIL] LXC {ctid} started, but did not obtain an IPv4 address via DHCP within 30s.")
         return {"success": False, "logs": logs}
-    await log(f"[4/6] LXC {ctid} online at {lxc_ip}. Installing {body.app} (native systemd)...")
+    await log(f"[4/6] LXC {ctid} online at {lxc_ip}. Configuring ansible SSH user & installing {body.app} (native systemd)...")
+
+    # Ensure ansible user, passwordless sudo, openssh-server, and default public key inside LXC
+    _, pub_key = _ensure_default_ssh_key()
+    b64_pub = base64.b64encode((pub_key + "\n").encode("utf-8")).decode("ascii")
+    ansible_bootstrap = f"""set -e
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y --no-install-recommends openssh-server sudo
+id -u ansible >/dev/null 2>&1 || useradd -m -s /bin/bash ansible
+echo "ansible ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/ansible
+chmod 0440 /etc/sudoers.d/ansible
+visudo -cf /etc/sudoers.d/ansible >/dev/null
+mkdir -p /home/ansible/.ssh
+echo '{b64_pub}' | base64 -d > /home/ansible/.ssh/authorized_keys
+chmod 700 /home/ansible/.ssh
+chmod 600 /home/ansible/.ssh/authorized_keys
+chown -R ansible:ansible /home/ansible/.ssh
+systemctl enable --now ssh
+"""
+    b64_ans = base64.b64encode(ansible_bootstrap.encode("utf-8")).decode("ascii")
+    rc_ans, out_ans = await run_remote(
+        f"{sudo}pct exec {ctid} -- bash -c \"echo '{b64_ans}' | base64 -d | bash\""
+    )
+    if rc_ans != 0:
+        await log(f"[WARN] Could not configure ansible SSH user inside LXC {ctid}: {out_ans}")
+    else:
+        await log(f"[CHECK] User 'ansible', sudo, SSH & default key configured in LXC {ctid}: OK")
 
     # 8. Install Semaphore or Gitea natively inside the LXC
     if body.app == "semaphore":

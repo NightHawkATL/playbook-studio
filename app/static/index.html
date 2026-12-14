@@ -630,6 +630,19 @@
   </div>
 </div>
 
+<div id="autoConfigureConfirmModal" class="modal-backdrop hidden">
+  <div class="modal" style="max-width:520px;width:92%;">
+    <div class="card-title">Tokens Already Created &amp; Stored</div>
+    <div class="muted">Playbook Studio already has stored API token(s) saved. Re-running Auto-Configure will create new tokens and replace the stored values.</div>
+    <div class="muted">If you just need to view or copy your existing tokens or SSH key, click <strong>View Stored Tokens</strong> instead.</div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:8px;">
+      <button class="btn" onclick="document.getElementById('autoConfigureConfirmModal').classList.add('hidden')">Cancel</button>
+      <button class="btn" onclick="document.getElementById('autoConfigureConfirmModal').classList.add('hidden'); openTokenRecoveryModal();">View Stored Tokens</button>
+      <button class="btn btn-primary" onclick="document.getElementById('autoConfigureConfirmModal').classList.add('hidden'); autoConfigureExisting(false, true);">Confirm Re-create Tokens</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden"></div>
 
 <script>
@@ -1404,9 +1417,13 @@ async function openTokenRecoveryModal() {
   }
 }
 
-async function autoConfigureExisting(silent = false) {
+async function autoConfigureExisting(silent = false, force = false) {
+  if (!silent && !force && (cachedSettingsMeta.has_semaphore_token || cachedSettingsMeta.has_git_token)) {
+    document.getElementById("autoConfigureConfirmModal").classList.remove("hidden");
+    return;
+  }
   try {
-    const res = await apiJson("/api/stack/auto-configure", { method: "POST" });
+    const res = await apiJson("/api/stack/auto-configure" + (force ? "?force=true" : ""), { method: "POST" });
     const fresh = await apiJson("/api/settings");
     loadSettingsToUi(fresh);
     checkServicesHealth(false);
