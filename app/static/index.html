@@ -1123,7 +1123,9 @@ function renderWizardOutputs() {
   const skipBoth = (sem === "skip" && git === "skip");
 
   const prevSem = document.getElementById("wizSemTarget")?.value || "192.168.10.10";
-  const prevSshUser = document.getElementById("wizSshUser")?.value || "root";
+  const defaultDeployUser = (choice) => choice.includes("truenas") ? "truenas_admin" : "root";
+  const semEl = document.getElementById("wizSemSshUser");
+  const prevSemUser = (semEl && semEl.dataset.choice === sem) ? semEl.value : defaultDeployUser(sem);
   const semHostLabel = sem === "deploy-lxc" ? "Proxmox Host IP" : "Target Host IP";
   const semLxcFields = sem === "deploy-lxc" ? `
       <div class="row">
@@ -1159,7 +1161,7 @@ function renderWizardOutputs() {
         <div class="field"><label>Target SSH Port</label><input class="input" id="wizSemSshPort" value="22" /></div>
       </div>
       <div class="row">
-        <div class="field"><label>SSH User (must have sudo/root)</label><input class="input" id="wizSemSshUser" value="${esc(prevSshUser)}" /></div>
+        <div class="field"><label>SSH User (must have sudo/root)</label><input class="input" id="wizSemSshUser" data-choice="${esc(sem)}" value="${esc(prevSemUser)}" /></div>
         <div class="field"><label>SSH Password</label><input class="input" type="password" id="wizSemSshPass" placeholder="Leave blank if using SSH key" /></div>
       </div>
       ${semLxcFields}
@@ -1174,6 +1176,8 @@ function renderWizardOutputs() {
 
   const prevGit = document.getElementById("wizGitTarget")?.value || "192.168.10.11";
   const prevRepoExists = document.getElementById("wizRepoExists")?.value || "yes";
+  const gitEl = document.getElementById("wizGitSshUser");
+  const prevGitUser = (gitEl && gitEl.dataset.choice === git) ? gitEl.value : defaultDeployUser(git);
   const gitHostLabel = git === "deploy-gitea-lxc" ? "Proxmox Host IP" : "Target Host IP";
   const gitLxcFields = git === "deploy-gitea-lxc" ? `
       <div class="row">
@@ -1209,7 +1213,7 @@ function renderWizardOutputs() {
         <div class="field"><label>Target SSH Port</label><input class="input" id="wizGitSshPort" value="22" /></div>
       </div>
       <div class="row">
-        <div class="field"><label>SSH User</label><input class="input" id="wizGitSshUser" value="${esc(prevSshUser)}" /></div>
+        <div class="field"><label>SSH User</label><input class="input" id="wizGitSshUser" data-choice="${esc(git)}" value="${esc(prevGitUser)}" /></div>
         <div class="field"><label>SSH Password</label><input class="input" type="password" id="wizGitSshPass" placeholder="Leave blank if using SSH key" /></div>
       </div>
       ${gitLxcFields}
