@@ -462,16 +462,25 @@
                 <div class="field"><label>Default SSH Port</label><input class="input" id="setAnsiblePort" value="22" oninput="markUnsaved()" /></div>
               </div>
               <div class="row">
-                <div class="field"><label>Git Repository URL (.git)</label><input class="input" id="setGitRepoUrl" placeholder="https://git.example.com/org/playbooks.git" oninput="markUnsaved()" /></div>
+                <div class="field"><label>Git Repository URL (.git) <span class="badge b-ok hidden" id="gitRepoCheck">✓</span></label><input class="input" id="setGitRepoUrl" placeholder="https://git.example.com/org/playbooks.git" oninput="markUnsaved(); refreshSettingsChecks();" /></div>
                 <div class="field"><label>Git Branch</label><input class="input" id="setGitBranch" value="main" oninput="markUnsaved()" /></div>
               </div>
               <div class="row">
-                <div class="field"><label>Git Write Token <span class="muted" id="gitTokStatus"></span></label><input class="input" type="password" id="setGitToken" placeholder="Gitea/GitHub PAT (write:repository)" oninput="markUnsaved()" /></div>
-                <div class="field"><label>Semaphore URL</label><input class="input" id="setSemUrl" placeholder="http://semaphore.example.com:3000" oninput="markUnsaved()" /></div>
+                <div class="field"><label>Git Write Token <span class="muted" id="gitTokStatus"></span> <span class="badge b-ok hidden" id="gitTokCheck">✓</span></label><input class="input" type="password" id="setGitToken" placeholder="Gitea/GitHub PAT (write:repository)" oninput="markUnsaved()" /></div>
+                <div class="field"><label>Semaphore URL <span class="badge b-ok hidden" id="semUrlCheck">✓</span></label><input class="input" id="setSemUrl" placeholder="http://semaphore.example.com:3000" oninput="markUnsaved(); refreshSettingsChecks();" /></div>
               </div>
               <div class="row">
-                <div class="field"><label>Semaphore API Token <span class="muted" id="semTokStatus"></span></label><input class="input" type="password" id="setSemToken" placeholder="Bearer token" oninput="markUnsaved()" /></div>
-                <div class="field"><label>Recorded Host (Semaphore / Gitea)</label><input class="input" id="setSemHost" placeholder="10.0.2.17 / 10.0.2.19" oninput="markUnsaved()" /></div>
+                <div class="field"><label>Semaphore API Token <span class="muted" id="semTokStatus"></span> <span class="badge b-ok hidden" id="semTokCheck">✓</span></label><input class="input" type="password" id="setSemToken" placeholder="Bearer token" oninput="markUnsaved()" /></div>
+                <div class="field"><label>Recorded Host (Semaphore / Gitea) <span class="badge b-ok hidden" id="semHostCheck">✓</span></label><input class="input" id="setSemHost" placeholder="10.0.2.17 / 10.0.2.19" oninput="markUnsaved(); refreshSettingsChecks();" /></div>
+              </div>
+              <div class="field" style="margin-top:6px;padding-top:8px;border-top:1px solid var(--border);">
+                <label>Default Ansible SSH Key (App-Managed) <span class="badge" id="sshKeyStatusBadge">Not generated</span></label>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                  <button class="btn btn-sm" onclick="ensureDefaultSshKey()">Generate / Verify Key</button>
+                  <button class="btn btn-sm" onclick="copyDefaultPublicKey()">Copy Public Key</button>
+                  <button class="btn btn-sm" onclick="openSshKeyRecoveryModal()">Recover Private Key</button>
+                </div>
+                <div class="muted" style="font-size:11px;margin-top:4px;">Stored encrypted inside Playbook Studio (accessible only via the app). Automatically added to Semaphore's Key Store in <em>Do it all for me</em> mode.</div>
               </div>
             </div>
 
@@ -554,6 +563,26 @@
       <button class="btn" onclick="checkServicesHealth(true).then(() => openServiceHealthModal(activeHealthService))">Re-check Now</button>
       <button class="btn" onclick="closeServiceHealthModal(); switchView('settings');">Open Settings</button>
       <button class="btn btn-primary" onclick="closeServiceHealthModal(); switchView('wizard');">Open Getting Started / Deploy</button>
+    </div>
+  </div>
+</div>
+
+<div id="sshKeyRecoveryModal" class="modal-backdrop hidden">
+  <div class="modal" style="max-width:640px;width:92%;">
+    <div class="card-title">Default Ansible SSH Key Recovery</div>
+    <div class="muted">This key is stored Fernet-encrypted in Playbook Studio and is only accessible through the app. Use it when provisioning new targets or re-importing into Semaphore.</div>
+    <div class="field">
+      <label>Public Key (add to target <code>~/.ssh/authorized_keys</code>)</label>
+      <textarea class="input" id="recPubKey" rows="2" readonly style="font-family:monospace;font-size:11px;"></textarea>
+    </div>
+    <div class="field">
+      <label>Private Key (Ed25519)</label>
+      <textarea class="input" id="recPrivKey" rows="7" readonly style="font-family:monospace;font-size:11px;"></textarea>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+      <button class="btn" onclick="copyRecoveredKey('recPubKey', 'Public key')">Copy Public Key</button>
+      <button class="btn btn-primary" onclick="copyRecoveredKey('recPrivKey', 'Private key')">Copy Private Key</button>
+      <button class="btn" onclick="document.getElementById('sshKeyRecoveryModal').classList.add('hidden')">Close</button>
     </div>
   </div>
 </div>
@@ -706,10 +735,11 @@ function loadSettingsToUi(s) {
   document.getElementById("setCloudflare").checked = !!s.behind_cloudflare;
   document.getElementById("setNtp").value = s.ntp_server || "pool.ntp.org";
   document.getElementById("setAptCache").value = s.apt_cache_host || "";
-  document.getElementById("aiKeyStatus").textContent = s.has_ai_api_key ? "(saved)" : "(not set)";
-  document.getElementById("gitTokStatus").textContent = s.has_git_token ? "(saved)" : "(not set)";
-  document.getElementById("semTokStatus").textContent = s.has_semaphore_token ? "(saved)" : "(not set)";
-  document.getElementById("notifyTokStatus").textContent = s.has_notify_token ? "(saved)" : "(not set)";
+  document.getElementById("aiKeyStatus").textContent = s.has_ai_api_key ? "(saved ✓)" : "(not set)";
+  document.getElementById("gitTokStatus").textContent = s.has_git_token ? "(saved ✓)" : "(not set)";
+  document.getElementById("semTokStatus").textContent = s.has_semaphore_token ? "(saved ✓)" : "(not set)";
+  document.getElementById("notifyTokStatus").textContent = s.has_notify_token ? "(saved ✓)" : "(not set)";
+  refreshSettingsChecks(s);
   applyAppearance(false);
   if (s.accent && s.accent !== "#e09132") applyCustomAccent(false);
   syncMode(s.mode || "hold-hands", false);
@@ -1251,11 +1281,78 @@ function renderWizardOutputs() {
   syncHostsFromWizard();
 }
 
+let cachedSettingsMeta = {};
+
+function refreshSettingsChecks(s = null) {
+  if (s) cachedSettingsMeta = s;
+  const gitUrl = document.getElementById("setGitRepoUrl")?.value.trim();
+  const semUrl = document.getElementById("setSemUrl")?.value.trim();
+  const semHost = document.getElementById("setSemHost")?.value.trim();
+  document.getElementById("gitRepoCheck")?.classList.toggle("hidden", !gitUrl);
+  document.getElementById("semUrlCheck")?.classList.toggle("hidden", !semUrl);
+  document.getElementById("semHostCheck")?.classList.toggle("hidden", !semHost);
+  document.getElementById("gitTokCheck")?.classList.toggle("hidden", !cachedSettingsMeta.has_git_token);
+  document.getElementById("semTokCheck")?.classList.toggle("hidden", !cachedSettingsMeta.has_semaphore_token);
+  const sshBadge = document.getElementById("sshKeyStatusBadge");
+  if (sshBadge) {
+    if (cachedSettingsMeta.has_ansible_ssh_private_key) {
+      sshBadge.className = "badge b-ok";
+      sshBadge.textContent = "Stored & Encrypted ✓";
+    } else {
+      sshBadge.className = "badge";
+      sshBadge.textContent = "Not generated";
+    }
+  }
+}
+
+async function ensureDefaultSshKey() {
+  try {
+    const res = await apiJson("/api/keys/ssh/ensure", { method: "POST" });
+    cachedSettingsMeta.has_ansible_ssh_private_key = !!res.has_key;
+    cachedSettingsMeta.ansible_ssh_public_key = res.public_key;
+    refreshSettingsChecks();
+    toast("Default SSH key generated & encrypted.");
+  } catch (e) {
+    toast("SSH key error: " + e.message);
+  }
+}
+
+async function copyDefaultPublicKey() {
+  try {
+    const res = await apiJson("/api/keys/ssh/ensure", { method: "POST" });
+    cachedSettingsMeta.has_ansible_ssh_private_key = true;
+    refreshSettingsChecks();
+    await navigator.clipboard.writeText(res.public_key || "");
+    toast("Public key copied to clipboard.");
+  } catch (e) {
+    toast("Copy failed: " + e.message);
+  }
+}
+
+async function openSshKeyRecoveryModal() {
+  try {
+    const res = await apiJson("/api/keys/ssh/recover");
+    document.getElementById("recPubKey").value = res.public_key || "";
+    document.getElementById("recPrivKey").value = res.private_key || "";
+    cachedSettingsMeta.has_ansible_ssh_private_key = true;
+    refreshSettingsChecks();
+    document.getElementById("sshKeyRecoveryModal").classList.remove("hidden");
+  } catch (e) {
+    toast("Recovery failed: " + e.message);
+  }
+}
+
+async function copyRecoveredKey(elId, label) {
+  const val = document.getElementById(elId)?.value || "";
+  await navigator.clipboard.writeText(val);
+  toast(label + " copied to clipboard.");
+}
+
 function syncHostsFromWizard() {
   const sem = document.getElementById("wizSemChoice").value;
   const semT = document.getElementById("wizSemTarget")?.value || "";
   if (sem === "existing" && semT) document.getElementById("setSemUrl").value = semT;
-  else if (sem !== "skip" && semT) document.getElementById("setSemHost").value = semT;
+  else if (sem !== "skip" && sem !== "deploy-lxc" && semT) document.getElementById("setSemHost").value = semT;
   const repoUrl = document.getElementById("wizRepoUrl")?.value;
   if (repoUrl) document.getElementById("setGitRepoUrl").value = repoUrl;
   renderPreviewOnly();
@@ -1515,7 +1612,16 @@ async function executeStackDeploy(app, method, appendLog = false) {
 
   if (!host) { alert("Enter a target host IP first."); return false; }
   deployInProgress = true;
-  const payload = { app, method, host, ssh_port, ssh_user, ssh_password, web_port };
+  const payload = {
+    app,
+    method,
+    host,
+    ssh_port,
+    ssh_user,
+    ssh_password,
+    web_port,
+    auto_configure: (document.getElementById("wizMode")?.value === "do-it-all"),
+  };
   if (method === "lxc") {
     const ctidRaw = document.getElementById(pfx + "LxcCtid")?.value.trim();
     if (ctidRaw) payload.lxc_ctid = Number(ctidRaw);
@@ -1607,6 +1713,10 @@ async function executeStackDeploy(app, method, appendLog = false) {
         document.getElementById("setSemUrl").value = res.url;
         if (res.ip) document.getElementById("setSemHost").value = res.ip;
       }
+      try {
+        const freshSettings = await apiJson("/api/settings");
+        loadSettingsToUi(freshSettings);
+      } catch {}
       checkServicesHealth(false);
       return true;
     } else {
@@ -1759,10 +1869,11 @@ async function persistSettings(silent = false, completeOnboarding = true) {
     await apiJson("/api/settings", { method: "POST", body: JSON.stringify(payload) });
     document.getElementById("unsavedPill").classList.add("hidden");
     const fresh = await apiJson("/api/settings");
-    document.getElementById("aiKeyStatus").textContent = fresh.has_ai_api_key ? "(saved)" : "(not set)";
-    document.getElementById("gitTokStatus").textContent = fresh.has_git_token ? "(saved)" : "(not set)";
-    document.getElementById("semTokStatus").textContent = fresh.has_semaphore_token ? "(saved)" : "(not set)";
-    document.getElementById("notifyTokStatus").textContent = fresh.has_notify_token ? "(saved)" : "(not set)";
+    document.getElementById("aiKeyStatus").textContent = fresh.has_ai_api_key ? "(saved ✓)" : "(not set)";
+    document.getElementById("gitTokStatus").textContent = fresh.has_git_token ? "(saved ✓)" : "(not set)";
+    document.getElementById("semTokStatus").textContent = fresh.has_semaphore_token ? "(saved ✓)" : "(not set)";
+    document.getElementById("notifyTokStatus").textContent = fresh.has_notify_token ? "(saved ✓)" : "(not set)";
+    refreshSettingsChecks(fresh);
     checkServicesHealth(false);
     if (!silent) toast("Settings saved.");
   } catch (e) {

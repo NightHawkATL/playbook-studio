@@ -6,7 +6,10 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import sqlite3
+import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -25,7 +28,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "studio.db"
 STATIC_DIR = Path(__file__).parent / "static"
 
-SECRET_FIELDS = {"ai_api_key", "git_token", "semaphore_token", "notify_token"}
+SECRET_FIELDS = {"ai_api_key", "git_token", "semaphore_token", "notify_token", "ansible_ssh_private_key"}
 
 BEST_PRACTICES_SYSTEM_PROMPT = """You are an expert Ansible & Semaphore automation engineer.
 Follow these strict production rules for all generated playbooks:
@@ -99,6 +102,7 @@ def _load_settings_raw() -> Dict[str, Any]:
         "onboarding_completed": False,
         "ansible_user": "root",
         "ansible_port": 22,
+        "ansible_ssh_public_key": "",
         "ai_flavor": "OpenAI-Compatible",
         "ai_model": "qwen2.5-coder:7b",
         "ai_url": "http://10.0.2.17:3000/api",
@@ -286,6 +290,7 @@ class DeployStackIn(BaseModel):
     lxc_cores: int = 2
     lxc_memory: int = 1024
     lxc_disk_gb: int = 8
+    auto_configure: bool = False
 
 
 # -------------------- Routes --------------------
@@ -360,6 +365,144 @@ def save_settings(payload: Dict[str, Any]):
                 merged[k] = v
         conn.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", ("settings", json.dumps(merged)))
     return {"saved": True}
+
+
+def _ensure_default_ssh_key() -> tuple[str, str]:
+    """Return (private_key, public_key), generating and Fernet-encrypting an Ed25519 keypair if none exists."""
+    raw = _load_settings_raw()
+    priv = (raw.get("ansible_ssh_private_key") or "").strip()
+    pub = (raw.get("ansible_ssh_public_key") or "").strip()
+    if priv and pub:
+        return priv, pub
+    tmp = tempfile.mkdtemp(prefix="ps-sshkey-")
+    try:
+        key_path = os.path.join(tmp, "id_ed25519")
+        subprocess.run(
+            ["ssh-keygen", "-t", "ed25519", "-N", "", "-C", "playbook-studio-default", "-f", key_path],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        priv = Path(key_path).read_text().strip()
+        pub = Path(key_path + ".pub").read_text().strip()
+        save_settings({"ansible_ssh_private_key": priv, "ansible_ssh_public_key": pub})
+        return priv, pub
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@app.post("/api/keys/ssh/ensure")
+def ensure_default_ssh_key():
+    _, pub = _ensure_default_ssh_key()
+    return {"has_key": True, "public_key": pub}
+
+
+@app.get("/api/keys/ssh/recover")
+def recover_default_ssh_key():
+    raw = _load_settings_raw()
+    priv = (raw.get("ansible_ssh_private_key") or "").strip()
+    pub = (raw.get("ansible_ssh_public_key") or "").strip()
+    if not priv:
+        priv, pub = _ensure_default_ssh_key()
+    return {"public_key": pub, "private_key": priv}
+
+
+async def _bootstrap_semaphore(url: str, log) -> None:
+    """Log into fresh Semaphore, mint API token, create default project, and populate default SSH key."""
+    base = url.rstrip("/")
+    try:
+        priv_key, _ = _ensure_default_ssh_key()
+        async with httpx.AsyncClient(timeout=15.0, verify=False) as client:
+            r = await client.post(f"{base}/api/auth/login", json={"auth": "admin", "password": "admin"})
+            if r.status_code >= 400:
+                await log(f"[WARN] Semaphore auto-login returned HTTP {r.status_code}; skipping auto-configure.")
+                return
+            tok_r = await client.post(f"{base}/api/user/tokens")
+            if tok_r.status_code < 400:
+                tok_data = tok_r.json()
+                api_tok = tok_data.get("id") or tok_data.get("token") or ""
+                if api_tok:
+                    save_settings({"semaphore_token": api_tok})
+                    await log("[CHECK] Semaphore API token generated & encrypted in Playbook Studio: OK")
+
+            proj_r = await client.get(f"{base}/api/projects")
+            projects = proj_r.json() if proj_r.status_code < 400 else []
+            if not projects:
+                cp_r = await client.post(f"{base}/api/projects", json={"name": "Homelab Automation", "alert": False})
+                if cp_r.status_code < 400:
+                    projects = [cp_r.json()]
+            if projects:
+                pid = projects[0]["id"]
+                keys_r = await client.get(f"{base}/api/projects/{pid}/keys")
+                existing_keys = keys_r.json() if keys_r.status_code < 400 else []
+                if not any(k.get("name") == "Playbook Studio Default SSH" for k in existing_keys):
+                    kr = await client.post(
+                        f"{base}/api/projects/{pid}/keys",
+                        json={
+                            "name": "Playbook Studio Default SSH",
+                            "type": "ssh",
+                            "project_id": pid,
+                            "ssh": {"login": "", "passphrase": "", "private_key": priv_key},
+                        },
+                    )
+                    if kr.status_code < 400:
+                        await log("[CHECK] Default SSH key populated in Semaphore Key Store: OK")
+                    else:
+                        await log(f"[WARN] Could not add SSH key to Semaphore Key Store (HTTP {kr.status_code}).")
+    except Exception as exc:
+        await log(f"[WARN] Semaphore auto-configure skipped: {exc}")
+
+
+async def _bootstrap_gitea(url: str, run_remote, sudo: str, ctid: Optional[int], log) -> None:
+    """Create Gitea admin user, generate PAT, create private ansible-playbooks repo, and save settings."""
+    base = url.rstrip("/")
+    admin_user = "gitea_admin"
+    admin_pass = secrets.token_urlsafe(16)
+    try:
+        if ctid is not None:
+            cmd_create = (
+                f"{sudo}pct exec {ctid} -- su -s /bin/bash git -c "
+                f"\"gitea admin user create --config /etc/gitea/app.ini --username {admin_user} "
+                f"--password {shlex.quote(admin_pass)} --email admin@localhost --admin --must-change-password=false || true\""
+            )
+            cmd_tok = (
+                f"{sudo}pct exec {ctid} -- su -s /bin/bash git -c "
+                f"\"gitea admin user generate-access-token --config /etc/gitea/app.ini --username {admin_user} "
+                f"--token-name playbook-studio-{secrets.token_hex(3)} --scopes write:repository,read:user --raw\""
+            )
+        else:
+            cmd_create = (
+                f"{sudo}docker exec -u git gitea gitea admin user create --username {admin_user} "
+                f"--password {shlex.quote(admin_pass)} --email admin@localhost --admin --must-change-password=false || true"
+            )
+            cmd_tok = (
+                f"{sudo}docker exec -u git gitea gitea admin user generate-access-token --username {admin_user} "
+                f"--token-name playbook-studio-{secrets.token_hex(3)} --scopes write:repository,read:user --raw"
+            )
+
+        await run_remote(cmd_create)
+        rc, tok_out = await run_remote(cmd_tok)
+        pat = tok_out.strip().splitlines()[-1].strip() if rc == 0 and tok_out.strip() else ""
+        if not pat:
+            await log("[WARN] Could not auto-generate Gitea PAT; complete Gitea setup via Web UI.")
+            return
+
+        async with httpx.AsyncClient(timeout=15.0, verify=False) as client:
+            headers = {"Authorization": f"token {pat}", "User-Agent": "ansible-playbook-studio/1.0"}
+            r = await client.post(
+                f"{base}/api/v1/user/repos",
+                headers=headers,
+                json={"name": "ansible-playbooks", "private": True, "auto_init": True, "default_branch": "main"},
+            )
+            if r.status_code in (201, 409, 422):
+                repo_url = f"{base}/{admin_user}/ansible-playbooks.git"
+                save_settings({"git_token": pat, "git_repo_url": repo_url, "git_branch": "main", "gitea_url": base})
+                await log(f"[CHECK] Gitea PAT & private repo ({repo_url}) configured: OK")
+            else:
+                save_settings({"git_token": pat, "gitea_url": base})
+                await log(f"[WARN] Gitea PAT saved, but repo creation returned HTTP {r.status_code}.")
+    except Exception as exc:
+        await log(f"[WARN] Gitea auto-configure skipped: {exc}")
 
 
 @app.post("/api/ai/test")
@@ -1006,8 +1149,12 @@ journalctl -u {body.app} -n 50 --no-pager
 
     if body.app == "semaphore":
         save_settings({"semaphore_url": url, "semaphore_host": lxc_ip})
+        if body.auto_configure:
+            await _bootstrap_semaphore(url, log)
     elif body.app == "gitea":
         save_settings({"gitea_url": url, "gitea_host": lxc_ip})
+        if body.auto_configure:
+            await _bootstrap_gitea(url, run_remote, sudo, ctid, log)
 
     return {
         "success": True,
@@ -1015,6 +1162,7 @@ journalctl -u {body.app} -n 50 --no-pager
         "url": url,
         "ctid": ctid,
         "ip": lxc_ip,
+        "auto_configured": body.auto_configure,
     }
 
 
@@ -1147,16 +1295,22 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
     await log(f"[5/5] Health check passed! Web UI listening on {url}")
 
     # Auto-record into Settings
+    sudo = "" if body.ssh_user == "root" else "sudo "
     if body.app == "semaphore":
         save_settings({"semaphore_url": url, "semaphore_host": body.host})
+        if body.auto_configure:
+            await _bootstrap_semaphore(url, log)
     elif body.app == "gitea":
         save_settings({"gitea_url": url, "gitea_host": body.host})
+        if body.auto_configure:
+            await _bootstrap_gitea(url, run_remote, sudo, None, log)
 
     return {
         "success": True,
         "logs": logs,
         "url": url,
-        "dir": remote_dir
+        "dir": remote_dir,
+        "auto_configured": body.auto_configure,
     }
 
 
