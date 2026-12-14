@@ -321,6 +321,20 @@
                 <option value="tell-me">Tell me what to do and where — generate YAML &amp; manual steps only</option>
               </select>
             </div>
+            <div class="row" style="margin-top:6px;">
+              <div class="field">
+                <label>Initial App Admin Username (Semaphore &amp; Gitea)</label>
+                <input class="input" id="wizAppAdminUser" value="admin" placeholder="admin" />
+              </div>
+              <div class="field">
+                <label>Initial App Admin Email</label>
+                <input class="input" id="wizAppAdminEmail" value="admin@localhost" placeholder="admin@localhost" />
+              </div>
+              <div class="field">
+                <label>Initial App Admin Password</label>
+                <input class="input" type="password" id="wizAppAdminPass" placeholder="Used for both Semaphore & Gitea Web UI" />
+              </div>
+            </div>
           </div>
 
           <div class="row">
@@ -865,6 +879,9 @@ function loadSettingsToUi(s) {
   applyAppearance(false);
   if (s.accent && s.accent !== "#e09132") applyCustomAccent(false);
   syncMode(s.mode || "hold-hands", false);
+  if (s.wizard_state && typeof s.wizard_state === "object") {
+    applyWizardStateToUi(s.wizard_state);
+  }
 }
 
 function openBrandHome() { switchView(activeSession() ? "studio" : "blank"); }
@@ -1702,10 +1719,57 @@ async function dismissWizardTutorial() {
   } catch {}
 }
 
+const WIZARD_STATE_FIELDS = [
+  "wizMode", "wizAppAdminUser", "wizAppAdminEmail", "wizSemChoice", "wizGitChoice", "wizHasPlaybooks", "wizCliInv", "scanCidrs",
+  "wizSemTarget", "wizSemSshPort", "wizSemSshUser", "wizSemWebPort",
+  "wizSemLxcHost", "wizSemLxcCtid", "wizSemLxcStorage", "wizSemLxcBridge", "wizSemLxcVlan",
+  "wizSemLxcIp", "wizSemLxcGw", "wizSemLxcCores", "wizSemLxcMem", "wizSemLxcDisk",
+  "wizGitTarget", "wizGitSshPort", "wizGitSshUser", "wizGitWebPort", "wizGitRepoName",
+  "wizGitLxcHost", "wizGitLxcCtid", "wizGitLxcStorage", "wizGitLxcBridge", "wizGitLxcVlan",
+  "wizGitLxcIp", "wizGitLxcGw", "wizGitLxcCores", "wizGitLxcMem", "wizGitLxcDisk",
+  "wizRepoExists", "wizRepoUrl", "wizLicense", "wizPbPath"
+];
+
+function collectWizardState() {
+  const st = {};
+  for (const id of WIZARD_STATE_FIELDS) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    st[id] = (el.type === "checkbox") ? !!el.checked : el.value;
+  }
+  return st;
+}
+
+function applyWizardStateToUi(st) {
+  if (!st || typeof st !== "object") return;
+  if (st.wizSemChoice) document.getElementById("wizSemChoice").value = st.wizSemChoice;
+  if (st.wizGitChoice) document.getElementById("wizGitChoice").value = st.wizGitChoice;
+  if (typeof st.wizHasPlaybooks === "boolean") document.getElementById("wizHasPlaybooks").checked = st.wizHasPlaybooks;
+  renderWizardOutputs();
+  for (const id of WIZARD_STATE_FIELDS) {
+    if (!(id in st)) continue;
+    const el = document.getElementById(id);
+    if (!el) continue;
+    if (el.type === "checkbox") el.checked = !!st[id];
+    else el.value = st[id];
+  }
+  if (st.wizRepoExists) {
+    renderWizardOutputs();
+    for (const id of ["wizRepoUrl", "wizLicense", "wizPbPath"]) {
+      const el = document.getElementById(id);
+      if (el && id in st) el.value = st[id];
+    }
+  }
+  renderPreviewOnly();
+}
+
 async function saveWizardConfig() {
   syncHostsFromWizard();
   await persistSettings(true, false);
-  toast("Wizard configuration (Sections 1–5) saved.");
+  try {
+    await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ wizard_state: collectWizardState() }) });
+  } catch {}
+  toast("Wizard configuration (Sections 1–5) saved (passwords not stored).");
 }
 
 async function deployAndContinue(semMethod, gitMethod) {
@@ -1900,6 +1964,9 @@ async function executeStackDeploy(app, method, appendLog = false) {
     web_port,
     auto_configure: (document.getElementById("wizMode")?.value === "do-it-all"),
     git_repo_name: document.getElementById("wizGitRepoName")?.value.trim() || "ansible-playbooks",
+    app_admin_user: document.getElementById("wizAppAdminUser")?.value.trim() || "admin",
+    app_admin_email: document.getElementById("wizAppAdminEmail")?.value.trim() || "admin@localhost",
+    app_admin_password: document.getElementById("wizAppAdminPass")?.value || "",
   };
   if (method === "lxc") {
     const ctidRaw = document.getElementById(pfx + "LxcCtid")?.value.trim();
@@ -2050,7 +2117,7 @@ async function runNetworkScan() {
         <td><strong>${esc(h.ip)}</strong></td>
         <td>${esc(h.ports.join(", "))}</td>
         <td>${esc(h.role)}</td>
-        <td style="display:flex;gap:4px;flex-wrap:wrap;">${btns.join("")}</td>
+        <td><div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">${btns.length ? btns.join("") : '<span class="muted">—</span>'}</div></td>
       </tr>`;
     }).join("");
     document.getElementById("scanResults").innerHTML = res.hosts.length
@@ -2122,6 +2189,9 @@ function setDiscoveredAi(url, btnEl = null) {
 async function saveWizardAndContinue() {
   syncHostsFromWizard();
   await persistSettings(false, true);
+  try {
+    await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ wizard_state: collectWizardState() }) });
+  } catch {}
   if (document.getElementById("wizMode")?.value === "do-it-all") {
     await autoConfigureExisting(true);
   }

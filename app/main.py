@@ -293,6 +293,9 @@ class DeployStackIn(BaseModel):
     lxc_disk_gb: int = 8
     auto_configure: bool = False
     git_repo_name: str = "ansible-playbooks"
+    app_admin_user: Optional[str] = None
+    app_admin_password: Optional[str] = None
+    app_admin_email: Optional[str] = None
 
 
 # -------------------- Routes --------------------
@@ -498,13 +501,13 @@ async def _sync_gitea_key_and_token(git_url: str, git_tok: str, pub_key: str, lo
         await log(f"[WARN] Gitea key/token sync skipped: {exc}")
 
 
-async def _bootstrap_semaphore(url: str, log, force: bool = False) -> None:
+async def _bootstrap_semaphore(url: str, log, force: bool = False, admin_user: str = "admin", admin_pass: str = "admin") -> None:
     """Log into Semaphore, mint API token, create default project, and create/update default SSH key."""
     base = url.rstrip("/")
     try:
         priv_key, _ = _ensure_default_ssh_key()
         async with httpx.AsyncClient(timeout=15.0, verify=False) as client:
-            r = await client.post(f"{base}/api/auth/login", json={"auth": "admin", "password": "admin"})
+            r = await client.post(f"{base}/api/auth/login", json={"auth": admin_user or "admin", "password": admin_pass or "admin"})
             if r.status_code >= 400:
                 await log(f"[WARN] Semaphore auto-login returned HTTP {r.status_code}; skipping auto-configure.")
                 return
@@ -549,32 +552,43 @@ async def _bootstrap_semaphore(url: str, log, force: bool = False) -> None:
         await log(f"[WARN] Semaphore auto-configure skipped: {exc}")
 
 
-async def _bootstrap_gitea(url: str, run_remote, sudo: str, ctid: Optional[int], log, repo_name: str = "ansible-playbooks") -> Optional[str]:
+async def _bootstrap_gitea(
+    url: str,
+    run_remote,
+    sudo: str,
+    ctid: Optional[int],
+    log,
+    repo_name: str = "ansible-playbooks",
+    admin_user: Optional[str] = None,
+    admin_pass: Optional[str] = None,
+    admin_email: Optional[str] = None,
+) -> Optional[str]:
     """Create Gitea admin user, generate PAT, create private repo, and save settings."""
     base = url.rstrip("/")
-    admin_user = "gitea_admin"
-    admin_pass = secrets.token_urlsafe(16)
+    admin_user = (admin_user or "gitea_admin").strip() or "gitea_admin"
+    admin_pass = (admin_pass or "").strip() or secrets.token_urlsafe(16)
+    admin_email = (admin_email or "admin@localhost").strip() or "admin@localhost"
     clean_repo = re.sub(r"[^a-zA-Z0-9._-]", "-", (repo_name or "ansible-playbooks").strip()) or "ansible-playbooks"
     try:
         if ctid is not None:
             cmd_create = (
                 f"{sudo}pct exec {ctid} -- su -s /bin/bash git -c "
-                f"\"GITEA_WORK_DIR=/var/lib/gitea /usr/local/bin/gitea admin user create --config /etc/gitea/app.ini --username {admin_user} "
-                f"--password {shlex.quote(admin_pass)} --email admin@localhost --admin --must-change-password=false || true\""
+                f"\"GITEA_WORK_DIR=/var/lib/gitea /usr/local/bin/gitea admin user create --config /etc/gitea/app.ini --username {shlex.quote(admin_user)} "
+                f"--password {shlex.quote(admin_pass)} --email {shlex.quote(admin_email)} --admin --must-change-password=false || true\""
             )
             cmd_tok = (
                 f"{sudo}pct exec {ctid} -- su -s /bin/bash git -c "
-                f"\"GITEA_WORK_DIR=/var/lib/gitea /usr/local/bin/gitea admin user generate-access-token --config /etc/gitea/app.ini --username {admin_user} "
-                f"--token-name playbook-studio-{secrets.token_hex(3)} --scopes write:repository,read:user --raw\""
+                f"\"GITEA_WORK_DIR=/var/lib/gitea /usr/local/bin/gitea admin user generate-access-token --config /etc/gitea/app.ini --username {shlex.quote(admin_user)} "
+                f"--token-name playbook-studio-{secrets.token_hex(3)} --scopes all --raw\""
             )
         else:
             cmd_create = (
-                f"{sudo}docker exec -u git gitea gitea admin user create --username {admin_user} "
-                f"--password {shlex.quote(admin_pass)} --email admin@localhost --admin --must-change-password=false || true"
+                f"{sudo}docker exec -u git gitea gitea admin user create --username {shlex.quote(admin_user)} "
+                f"--password {shlex.quote(admin_pass)} --email {shlex.quote(admin_email)} --admin --must-change-password=false || true"
             )
             cmd_tok = (
-                f"{sudo}docker exec -u git gitea gitea admin user generate-access-token --username {admin_user} "
-                f"--token-name playbook-studio-{secrets.token_hex(3)} --scopes write:repository,read:user --raw"
+                f"{sudo}docker exec -u git gitea gitea admin user generate-access-token --username {shlex.quote(admin_user)} "
+                f"--token-name playbook-studio-{secrets.token_hex(3)} --scopes all --raw"
             )
 
         await run_remote(cmd_create)
@@ -1247,6 +1261,9 @@ systemctl enable --now ssh
             "max_parallel_tasks": 5,
         }, indent=2)
         b64_cfg = base64.b64encode(sem_cfg.encode("utf-8")).decode("ascii")
+        sem_admin_user = (body.app_admin_user or "admin").strip() or "admin"
+        sem_admin_pass = (body.app_admin_password or "").strip() or "admin"
+        sem_admin_email = (body.app_admin_email or "admin@localhost").strip() or "admin@localhost"
         install_script = f"""set -e
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
@@ -1261,7 +1278,7 @@ id -u semaphore >/dev/null 2>&1 || useradd --system --home /var/lib/semaphore --
 mkdir -p /etc/semaphore /var/lib/semaphore /tmp/semaphore
 echo '{b64_cfg}' | base64 -d > /etc/semaphore/config.json
 chown -R semaphore:semaphore /etc/semaphore /var/lib/semaphore /tmp/semaphore
-su -s /bin/sh semaphore -c "semaphore user add --config /etc/semaphore/config.json --admin --login admin --name Admin --email admin@localhost --password admin"
+su -s /bin/sh semaphore -c "semaphore user add --config /etc/semaphore/config.json --admin --login {shlex.quote(sem_admin_user)} --name Admin --email {shlex.quote(sem_admin_email)} --password {shlex.quote(sem_admin_pass)}"
 cat >/etc/systemd/system/semaphore.service <<'EOF'
 [Unit]
 Description=Ansible Semaphore UI
@@ -1389,12 +1406,20 @@ systemctl enable --now gitea
     if body.app == "semaphore":
         logo_url = "https://cdn.jsdelivr.net/gh/selfhst/icons/png/semaphore-ui.png"
         app_title = "Ansible Semaphore UI"
-        creds_line = "- **Initial Login:** `admin` / `admin` *(change after first login)*"
+        sem_u = (body.app_admin_user or "admin").strip() or "admin"
+        creds_line = f"- **Admin User:** `{sem_u}` *(use the password you configured during setup)*"
         cfg_line = "- **Config / DB:** `/etc/semaphore/config.json` · `/var/lib/semaphore/database.sqlite`"
     else:
         logo_url = "https://cdn.jsdelivr.net/gh/selfhst/icons/png/gitea.png"
         app_title = "Gitea"
-        creds_line = f"- **Initial Setup:** Open `{url}` to create the admin account"
+        git_u = (body.app_admin_user or "gitea_admin").strip() or "gitea_admin"
+        if body.auto_configure:
+            creds_line = (
+                f"- **Admin User:** `{git_u}` *(auto-created; PAT saved in Playbook Studio)*\n"
+                f"- **Reset Web UI Password:** `su -s /bin/bash git -c \"GITEA_WORK_DIR=/var/lib/gitea /usr/local/bin/gitea admin user change-password -c /etc/gitea/app.ini -u {git_u} -p <NEW_PASS>\"`"
+            )
+        else:
+            creds_line = f"- **Initial Setup:** Open <a href=\"{url}\" target=\"_blank\" rel=\"noopener noreferrer\">{url}</a> and sign in"
         cfg_line = "- **Config / Data:** `/etc/gitea/app.ini` · `/var/lib/gitea/data`"
 
     notes_md = f"""<div align="center">
@@ -1403,7 +1428,7 @@ systemctl enable --now gitea
 </div>
 
 ### Connection Info
-- **Web UI:** [{url}]({url})
+- **Web UI:** <a href="{url}" target="_blank" rel="noopener noreferrer">{url}</a>
 - **IP / Port:** `{lxc_ip}` / `{body.web_port}`
 - **CTID / Hostname:** `{ctid}` / `{hostname}`
 {creds_line}
@@ -1426,11 +1451,26 @@ journalctl -u {body.app} -n 50 --no-pager
     if body.app == "semaphore":
         save_settings({"semaphore_url": url, "semaphore_host": lxc_ip})
         if body.auto_configure:
-            await _bootstrap_semaphore(url, log)
+            await _bootstrap_semaphore(
+                url,
+                log,
+                admin_user=(body.app_admin_user or "admin").strip() or "admin",
+                admin_pass=(body.app_admin_password or "").strip() or "admin",
+            )
     elif body.app == "gitea":
         save_settings({"gitea_url": url, "gitea_host": lxc_ip})
         if body.auto_configure:
-            repo_url = await _bootstrap_gitea(url, run_remote, sudo, ctid, log, repo_name=body.git_repo_name)
+            repo_url = await _bootstrap_gitea(
+                url,
+                run_remote,
+                sudo,
+                ctid,
+                log,
+                repo_name=body.git_repo_name,
+                admin_user=body.app_admin_user,
+                admin_pass=body.app_admin_password,
+                admin_email=body.app_admin_email,
+            )
 
     return {
         "success": True,
@@ -1452,6 +1492,9 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
     db_pass = secrets.token_hex(16)
 
     # Build remote compose based on target app
+    adm_user = (body.app_admin_user or "admin").strip() or "admin"
+    adm_pass = (body.app_admin_password or "").strip() or "admin"
+    adm_email = (body.app_admin_email or "admin@localhost").strip() or "admin@localhost"
     if body.app == "semaphore":
         compose_text = f"""services:
   semaphore:
@@ -1464,9 +1507,9 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
       SEMAPHORE_DB_DIALECT: sqlite
       SEMAPHORE_DB_HOST: /etc/semaphore/database.sqlite
       SEMAPHORE_ADMIN_NAME: Admin
-      SEMAPHORE_ADMIN_EMAIL: admin@localhost
-      SEMAPHORE_ADMIN_PASSWORD: admin
-      SEMAPHORE_ADMIN: admin
+      SEMAPHORE_ADMIN_EMAIL: {adm_email}
+      SEMAPHORE_ADMIN_PASSWORD: {adm_pass}
+      SEMAPHORE_ADMIN: {adm_user}
       SEMAPHORE_ACCESS_KEY_ENCRYPTION: "{fernet_key}"
       ANSIBLE_SSH_ARGS: "-o ServerAliveInterval=30 -o ServerAliveCountMax=3"
       ANSIBLE_FORKS: "15"
@@ -1577,11 +1620,26 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
     if body.app == "semaphore":
         save_settings({"semaphore_url": url, "semaphore_host": body.host})
         if body.auto_configure:
-            await _bootstrap_semaphore(url, log)
+            await _bootstrap_semaphore(
+                url,
+                log,
+                admin_user=(body.app_admin_user or "admin").strip() or "admin",
+                admin_pass=(body.app_admin_password or "").strip() or "admin",
+            )
     elif body.app == "gitea":
         save_settings({"gitea_url": url, "gitea_host": body.host})
         if body.auto_configure:
-            repo_url = await _bootstrap_gitea(url, run_remote, sudo, None, log, repo_name=body.git_repo_name)
+            repo_url = await _bootstrap_gitea(
+                url,
+                run_remote,
+                sudo,
+                None,
+                log,
+                repo_name=body.git_repo_name,
+                admin_user=body.app_admin_user,
+                admin_pass=body.app_admin_password,
+                admin_email=body.app_admin_email,
+            )
 
     return {
         "success": True,
