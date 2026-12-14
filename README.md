@@ -5,12 +5,16 @@
 </p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/Status-Heavy_Alpha-D9534F?style=flat-square" alt="Status: Heavy Alpha">
   <img src="https://img.shields.io/badge/Ansible_Core-2.16+-EE0000?style=flat-square&logo=ansible&logoColor=white" alt="Ansible Core 2.16+">
   <img src="https://img.shields.io/badge/Python-3.12+-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+">
   <img src="https://img.shields.io/badge/FastAPI-Backend-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI">
   <img src="https://img.shields.io/badge/BYO--AI-Ollama_|_LiteLLM_|_Open_WebUI_|_Claude_|_Gemini-E09132?style=flat-square" alt="BYO-AI">
   <img src="https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square" alt="License: MIT">
 </p>
+
+> [!WARNING]
+> **Heavy Alpha Notice:** This initial release is in **heavy alpha**. Features, UI workflows, configuration schemas, and API endpoints are actively evolving—expect rough edges and breaking changes. Test generated playbooks and stack deployments in a non-production environment first.
 
 <p align="center">
   <img src="images/main.png" alt="Playbook Studio Main Workbench" width="100%">
@@ -155,7 +159,7 @@ The internal linter runs automatically on keystroke and before Git operations:
 
 1. Clone this repository:
    ```bash
-   git clone https://gitea.example.com/user/playbook-studio.git
+   git clone https://github.com/NightHawkATL/playbook-studio.git
    cd playbook-studio
    ```
 
@@ -191,7 +195,7 @@ The internal linter runs automatically on keystroke and before Git operations:
 Run on any clean Debian 12/13 or Ubuntu 22.04/24.04 instance:
 
 ```bash
-git clone https://gitea.example.com/user/playbook-studio.git /opt/playbook-studio
+git clone https://github.com/NightHawkATL/playbook-studio.git /opt/playbook-studio
 cd /opt/playbook-studio
 sudo bash install-lxc.sh
 ```
@@ -266,7 +270,7 @@ Contributions, bug reports, and rule suggestions are welcome!
 
 ```bash
 # Clone and enter directory
-git clone https://gitea.example.com/user/playbook-studio.git
+git clone https://github.com/NightHawkATL/playbook-studio.git
 cd playbook-studio
 
 # Create and populate Python virtual environment
