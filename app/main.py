@@ -299,6 +299,42 @@ def health():
     return {"status": "ok"}
 
 
+async def _probe_http_service(url: str, paths: List[str]) -> Dict[str, Any]:
+    base = url.rstrip("/")
+    headers = {"User-Agent": "ansible-playbook-studio/1.0"}
+    try:
+        async with httpx.AsyncClient(timeout=4.0, follow_redirects=True, verify=False) as client:
+            last_code = None
+            for p in paths:
+                r = await client.get(f"{base}{p}", headers=headers)
+                last_code = r.status_code
+                if r.status_code < 400:
+                    return {"status": "ok", "url": base, "http_code": r.status_code}
+            return {"status": "down", "url": base, "http_code": last_code, "error": f"HTTP {last_code}"}
+    except Exception as exc:
+        return {"status": "down", "url": base, "error": str(exc)}
+
+
+@app.get("/api/services/health")
+async def services_health():
+    s = _load_settings_raw()
+    sem_url = (s.get("semaphore_url") or "").strip()
+    if not sem_url and s.get("semaphore_host"):
+        sem_url = f"http://{s['semaphore_host'].strip()}:3000"
+
+    git_url = (s.get("gitea_url") or "").strip()
+    if not git_url and s.get("git_repo_url"):
+        parsed = urlparse(s["git_repo_url"].strip())
+        if parsed.scheme and parsed.netloc:
+            git_url = f"{parsed.scheme}://{parsed.netloc}"
+    if not git_url and s.get("gitea_host"):
+        git_url = f"http://{s['gitea_host'].strip()}:3001"
+
+    sem_res = await _probe_http_service(sem_url, ["/api/ping", "/"]) if sem_url else {"status": "unconfigured"}
+    git_res = await _probe_http_service(git_url, ["/api/v1/version", "/"]) if git_url else {"status": "unconfigured"}
+    return {"semaphore": sem_res, "gitea": git_res}
+
+
 @app.get("/api/settings")
 def get_settings():
     raw = _load_settings_raw()
@@ -906,7 +942,7 @@ systemctl enable --now gitea
     if body.app == "semaphore":
         save_settings({"semaphore_url": url, "semaphore_host": lxc_ip})
     elif body.app == "gitea":
-        save_settings({"gitea_host": lxc_ip})
+        save_settings({"gitea_url": url, "gitea_host": lxc_ip})
 
     return {
         "success": True,
@@ -1015,7 +1051,7 @@ async def deploy_stack(body: DeployStackIn):
     if body.app == "semaphore":
         save_settings({"semaphore_url": f"http://{body.host}:{body.web_port}", "semaphore_host": body.host})
     elif body.app == "gitea":
-        save_settings({"gitea_host": body.host})
+        save_settings({"gitea_url": f"http://{body.host}:{body.web_port}", "gitea_host": body.host})
 
     return {
         "success": True,

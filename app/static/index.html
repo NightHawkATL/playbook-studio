@@ -216,6 +216,8 @@
       <span id="brandTitle">Playbook Studio</span>
     </button>
     <div style="display:flex;align-items:center;gap:8px;">
+      <button class="pill" id="topSemHealth" onclick="openServiceHealthModal('semaphore')" title="Click for Semaphore health &amp; recovery options" style="cursor:pointer;background:transparent;">Sem: <strong id="topSemHealthVal">—</strong></button>
+      <button class="pill" id="topGitHealth" onclick="openServiceHealthModal('gitea')" title="Click for Gitea health &amp; recovery options" style="cursor:pointer;background:transparent;">Gitea: <strong id="topGitHealthVal">—</strong></button>
       <span class="pill">Mode: <strong id="topModeLabel">Hold my hands</strong></span>
       <span class="pill">AI: <strong id="topAiLabel">OpenAI-Compatible</strong></span>
       <span class="pill hidden" id="unsavedPill" style="border-color:var(--warn);color:var(--warn);">Unsaved Settings</span>
@@ -543,6 +545,19 @@
   </div>
 </div>
 
+<div id="serviceHealthModal" class="modal-backdrop hidden">
+  <div class="modal" style="max-width:620px;width:92%;">
+    <div class="card-title" id="svcHealthTitle">Service Health</div>
+    <div id="svcHealthBody" style="display:flex;flex-direction:column;gap:10px;"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:8px;">
+      <button class="btn" onclick="closeServiceHealthModal()">Close</button>
+      <button class="btn" onclick="checkServicesHealth(true).then(() => openServiceHealthModal(activeHealthService))">Re-check Now</button>
+      <button class="btn" onclick="closeServiceHealthModal(); switchView('settings');">Open Settings</button>
+      <button class="btn btn-primary" onclick="closeServiceHealthModal(); switchView('wizard');">Open Getting Started / Deploy</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden"></div>
 
 <script>
@@ -652,6 +667,7 @@ async function initApp() {
     renderStep();
     renderRightPane();
     renderChat();
+    checkServicesHealth(false);
   } catch (err) {
     sessions = DEFAULT_SEED;
     activeId = sessions[0].id;
@@ -1247,6 +1263,101 @@ function syncSshDefaults() {
   renderPreviewOnly();
 }
 
+const deployedStacks = { semaphore: null, gitea: null };
+let lastHealthData = null;
+let activeHealthService = "semaphore";
+
+function closeServiceHealthModal() {
+  document.getElementById("serviceHealthModal").classList.add("hidden");
+}
+
+function openServiceHealthModal(svc) {
+  activeHealthService = svc;
+  const label = svc === "semaphore" ? "Semaphore UI" : "Gitea";
+  const info = lastHealthData?.[svc];
+  document.getElementById("svcHealthTitle").textContent = `${label} — Health & Recovery`;
+  const body = document.getElementById("svcHealthBody");
+
+  if (!info || info.status === "unconfigured") {
+    body.innerHTML = `
+      <div class="muted">No ${label} URL or host is configured yet.</div>
+      <div class="muted"><strong>How to fix:</strong>
+        <ul style="margin:6px 0 0 18px;padding:0;line-height:1.5;">
+          <li>Use <strong>Open Getting Started / Deploy</strong> to provision a new Proxmox LXC or Docker container.</li>
+          <li>Or use <strong>Open Settings</strong> to point Playbook Studio to an existing ${label} instance.</li>
+        </ul>
+      </div>`;
+  } else if (info.status === "ok") {
+    body.innerHTML = `
+      <div><span class="badge b-ok">Healthy (HTTP ${esc(String(info.http_code || 200))})</span></div>
+      <div class="muted">Endpoint: <code>${esc(info.url)}</code></div>
+      <div class="muted">Service is reachable and responding normally.</div>`;
+  } else {
+    const svcName = svc === "semaphore" ? "semaphore" : "gitea";
+    const dirName = `/opt/${svcName}`;
+    body.innerHTML = `
+      <div><span class="badge b-err">Unreachable / Faulty</span></div>
+      <div class="muted">Target: <code>${esc(info.url || "unknown")}</code></div>
+      <div class="muted">Error: <code>${esc(info.error || "Connection failed")}</code></div>
+      <div class="muted"><strong>Recovery Options:</strong>
+        <ul style="margin:6px 0 0 18px;padding:0;line-height:1.5;">
+          <li><strong>Verify URL/Port:</strong> Open <em>Settings</em> if the IP, port, or http/https scheme changed.</li>
+          <li><strong>Re-provision LXC/Container:</strong> Open <em>Getting Started / Deploy</em> if the container is missing.</li>
+        </ul>
+      </div>
+      <pre class="mini" style="border-left:3px solid var(--warn);margin:0;"><strong>Proxmox LXC (from PVE host):</strong>
+pct list | grep ${svcName}
+pct start &lt;CTID&gt;
+pct exec &lt;CTID&gt; -- systemctl restart ${svcName}
+pct exec &lt;CTID&gt; -- journalctl -u ${svcName} -n 30 --no-pager
+
+<strong>Docker Host (from target host):</strong>
+docker ps -a | grep ${svcName}
+cd ${dirName} &amp;&amp; docker compose logs --tail 30
+cd ${dirName} &amp;&amp; docker compose up -d</pre>`;
+  }
+  document.getElementById("serviceHealthModal").classList.remove("hidden");
+}
+
+async function checkServicesHealth(manual = false) {
+  const semPill = document.getElementById("topSemHealth");
+  const semVal = document.getElementById("topSemHealthVal");
+  const gitPill = document.getElementById("topGitHealth");
+  const gitVal = document.getElementById("topGitHealthVal");
+  if (!semPill || !gitPill) return;
+  if (manual) {
+    semVal.textContent = "...";
+    gitVal.textContent = "...";
+  }
+  try {
+    const res = await apiJson("/api/services/health");
+    lastHealthData = res;
+    const applyState = (pill, valEl, info) => {
+      if (!info || info.status === "unconfigured") {
+        pill.style.borderColor = "var(--border)";
+        valEl.style.color = "var(--muted)";
+        valEl.textContent = "Not set";
+        pill.title = "Not configured — click to re-check";
+      } else if (info.status === "ok") {
+        pill.style.borderColor = "var(--ok)";
+        valEl.style.color = "var(--ok)";
+        valEl.textContent = "OK";
+        pill.title = `${info.url} (HTTP ${info.http_code}) — click to re-check`;
+      } else {
+        pill.style.borderColor = "var(--err)";
+        valEl.style.color = "var(--err)";
+        valEl.textContent = "Down";
+        pill.title = `${info.url}: ${info.error || "unreachable"} — click to re-check`;
+      }
+    };
+    applyState(semPill, semVal, res.semaphore);
+    applyState(gitPill, gitVal, res.gitea);
+    if (manual) toast("Service health refreshed.");
+  } catch (e) {
+    if (manual) toast("Health check error: " + e.message);
+  }
+}
+
 function renderPreviewOnly() {
   const sem = document.getElementById("wizSemChoice").value;
   const git = document.getElementById("wizGitChoice").value;
@@ -1254,29 +1365,39 @@ function renderPreviewOnly() {
   const gitT = document.getElementById("wizGitTarget")?.value || "target-host";
   const lines = ["# Deployment Plan", `- Default SSH: user=${document.getElementById("wizSshUser").value}, port=${document.getElementById("wizSshPort").value}`];
 
+  const renderDeployBtn = (app, method, target, defaultLabel, primary) => {
+    const id = app === "semaphore" ? "btnDeploySem" : "btnDeployGit";
+    const cls = primary ? "btn btn-sm btn-primary" : "btn btn-sm";
+    const dep = deployedStacks[app];
+    if (dep && dep.method === method && dep.host === target) {
+      return `<button class="btn btn-sm btn-primary" id="${id}" disabled>Deployed ✓ (${esc(dep.url)})</button>`;
+    }
+    return `<button class="${cls}" id="${id}" onclick="executeStackDeploy('${app}','${method}')">${defaultLabel}</button>`;
+  };
+
   const actions = [];
   if (sem === "deploy-docker") {
     lines.push(`- Semaphore (Docker on ${semT}): Compose with ANSIBLE_SSH_ARGS & ANSIBLE_FORKS=15`);
-    actions.push(`<button class="btn btn-sm btn-primary" id="btnDeploySem" onclick="executeStackDeploy('semaphore','docker')">Deploy Semaphore to ${esc(semT)}</button>`);
+    actions.push(renderDeployBtn("semaphore", "docker", semT, `Deploy Semaphore to ${esc(semT)}`, true));
   } else if (sem === "deploy-lxc") {
     lines.push(`- Semaphore (Proxmox LXC via ${semT}): Provision Debian 12 LXC + native systemd install`);
-    actions.push(`<button class="btn btn-sm btn-primary" id="btnDeploySem" onclick="executeStackDeploy('semaphore','lxc')">Provision &amp; Deploy Semaphore LXC on ${esc(semT)}</button>`);
+    actions.push(renderDeployBtn("semaphore", "lxc", semT, `Provision &amp; Deploy Semaphore LXC on ${esc(semT)}`, true));
   } else if (sem === "deploy-truenas") {
     lines.push(`- Semaphore (TrueNAS SCALE on ${semT}): Custom App Compose + ZFS dataset`);
-    actions.push(`<button class="btn btn-sm btn-primary" id="btnDeploySem" onclick="executeStackDeploy('semaphore','truenas')">Deploy Semaphore to TrueNAS</button>`);
+    actions.push(renderDeployBtn("semaphore", "truenas", semT, `Deploy Semaphore to TrueNAS`, true));
   } else if (sem === "existing") {
     lines.push(`- Semaphore (Existing): ${semT || "configured URL"}`);
   }
 
   if (git === "deploy-gitea-docker") {
     lines.push(`- Gitea (Docker on ${gitT}): Compose + create private 'ansible-playbooks' repo`);
-    actions.push(`<button class="btn btn-sm" id="btnDeployGit" onclick="executeStackDeploy('gitea','docker')">Deploy Gitea to ${esc(gitT)}</button>`);
+    actions.push(renderDeployBtn("gitea", "docker", gitT, `Deploy Gitea to ${esc(gitT)}`, false));
   } else if (git === "deploy-gitea-lxc") {
     lines.push(`- Gitea (Proxmox LXC via ${gitT}): Provision Debian 12 LXC + native systemd install`);
-    actions.push(`<button class="btn btn-sm" id="btnDeployGit" onclick="executeStackDeploy('gitea','lxc')">Provision &amp; Deploy Gitea LXC on ${esc(gitT)}</button>`);
+    actions.push(renderDeployBtn("gitea", "lxc", gitT, `Provision &amp; Deploy Gitea LXC on ${esc(gitT)}`, false));
   } else if (git === "deploy-gitea-truenas") {
     lines.push(`- Gitea (TrueNAS SCALE on ${gitT}): Custom App Compose + ZFS dataset`);
-    actions.push(`<button class="btn btn-sm" id="btnDeployGit" onclick="executeStackDeploy('gitea','truenas')">Deploy Gitea to TrueNAS</button>`);
+    actions.push(renderDeployBtn("gitea", "truenas", gitT, `Deploy Gitea to TrueNAS`, false));
   } else if (git === "existing-git") {
     const exists = document.getElementById("wizRepoExists")?.value || "yes";
     lines.push(exists === "yes"
@@ -1382,6 +1503,7 @@ async function executeStackDeploy(app, method) {
     });
     document.getElementById("wizPreview").textContent = res.logs.join("\n");
     if (res.success) {
+      deployedStacks[app] = { method, host, url: res.url };
       toast("Deployed " + app + " at " + res.url);
       btn.textContent = "Deployed ✓ (" + res.url + ")";
       btn.className = "btn btn-sm btn-primary";
@@ -1389,6 +1511,7 @@ async function executeStackDeploy(app, method) {
         document.getElementById("setSemUrl").value = res.url;
         if (res.ip) document.getElementById("setSemHost").value = res.ip;
       }
+      checkServicesHealth(false);
     } else {
       toast("Deployment failed. See logs.");
       btn.textContent = "Retry Deploy " + app;
@@ -1530,6 +1653,7 @@ async function persistSettings(silent = false) {
     document.getElementById("gitTokStatus").textContent = fresh.has_git_token ? "(saved)" : "(not set)";
     document.getElementById("semTokStatus").textContent = fresh.has_semaphore_token ? "(saved)" : "(not set)";
     document.getElementById("notifyTokStatus").textContent = fresh.has_notify_token ? "(saved)" : "(not set)";
+    checkServicesHealth(false);
     if (!silent) toast("Settings saved.");
   } catch (e) {
     if (!silent) toast("Save failed: " + e.message);
