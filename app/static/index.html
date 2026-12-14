@@ -1116,7 +1116,12 @@ function renderWizardOutputs() {
       </div>
       <div class="row">
         <div class="field"><label>Storage (optional)</label><input class="input" id="wizSemLxcStorage" placeholder="Auto-detect" /></div>
-        <div class="field"><label>Network Bridge</label><input class="input" id="wizSemLxcBridge" value="vmbr0" /></div>
+        <div class="field"><label>Bridge / VLAN Tag</label>
+          <div style="display:flex;gap:6px;">
+            <input class="input" id="wizSemLxcBridge" value="vmbr0" title="Network Bridge" />
+            <input class="input" id="wizSemLxcVlan" placeholder="VLAN (opt)" title="VLAN Tag (1-4094)" />
+          </div>
+        </div>
       </div>
       <div class="row">
         <div class="field"><label>LXC IP (blank = DHCP)</label><input class="input" id="wizSemLxcIp" placeholder="DHCP or e.g. 10.0.2.50/24" /></div>
@@ -1161,7 +1166,12 @@ function renderWizardOutputs() {
       </div>
       <div class="row">
         <div class="field"><label>Storage (optional)</label><input class="input" id="wizGitLxcStorage" placeholder="Auto-detect" /></div>
-        <div class="field"><label>Network Bridge</label><input class="input" id="wizGitLxcBridge" value="vmbr0" /></div>
+        <div class="field"><label>Bridge / VLAN Tag</label>
+          <div style="display:flex;gap:6px;">
+            <input class="input" id="wizGitLxcBridge" value="vmbr0" title="Network Bridge" />
+            <input class="input" id="wizGitLxcVlan" placeholder="VLAN (opt)" title="VLAN Tag (1-4094)" />
+          </div>
+        </div>
       </div>
       <div class="row">
         <div class="field"><label>LXC IP (blank = DHCP)</label><input class="input" id="wizGitLxcIp" placeholder="DHCP or e.g. 10.0.2.51/24" /></div>
@@ -1350,6 +1360,8 @@ async function executeStackDeploy(app, method) {
     const stor = document.getElementById(pfx + "LxcStorage")?.value.trim();
     if (stor) payload.lxc_storage = stor;
     payload.lxc_bridge = document.getElementById(pfx + "LxcBridge")?.value.trim() || "vmbr0";
+    const vlanRaw = document.getElementById(pfx + "LxcVlan")?.value.trim();
+    if (vlanRaw) payload.lxc_vlan = Number(vlanRaw);
     const lip = document.getElementById(pfx + "LxcIp")?.value.trim();
     if (lip) payload.lxc_ip = lip;
     const lgw = document.getElementById(pfx + "LxcGw")?.value.trim();

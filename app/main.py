@@ -279,6 +279,7 @@ class DeployStackIn(BaseModel):
     lxc_hostname: Optional[str] = None
     lxc_storage: Optional[str] = None
     lxc_bridge: str = "vmbr0"
+    lxc_vlan: Optional[int] = None
     lxc_ip: Optional[str] = None
     lxc_gateway: Optional[str] = None
     lxc_cores: int = 2
@@ -707,17 +708,23 @@ async def _deploy_proxmox_lxc(body: DeployStackIn, run_remote, fernet_key: str) 
     # 5. Build network configuration
     hostname = re.sub(r"[^a-zA-Z0-9-]", "-", (body.lxc_hostname or body.app).strip()) or body.app
     bridge = re.sub(r"[^a-zA-Z0-9_-]", "", (body.lxc_bridge or "vmbr0").strip()) or "vmbr0"
+    vlan_part = ""
+    if body.lxc_vlan is not None:
+        vlan_id = int(body.lxc_vlan)
+        if not (1 <= vlan_id <= 4094):
+            return {"success": False, "logs": logs + [f"[FAIL] Invalid VLAN tag '{body.lxc_vlan}'. Must be 1-4094."]}
+        vlan_part = f",tag={vlan_id}"
     static_ip_clean = None
     if body.lxc_ip and body.lxc_ip.strip().lower() not in ("", "dhcp"):
         raw_ip = body.lxc_ip.strip()
         if "/" not in raw_ip:
             raw_ip = f"{raw_ip}/24"
         static_ip_clean = raw_ip.split("/")[0]
-        net0 = f"name=eth0,bridge={bridge},ip={raw_ip}"
+        net0 = f"name=eth0,bridge={bridge}{vlan_part},ip={raw_ip}"
         if body.lxc_gateway and body.lxc_gateway.strip():
             net0 += f",gw={body.lxc_gateway.strip()}"
     else:
-        net0 = f"name=eth0,bridge={bridge},ip=dhcp"
+        net0 = f"name=eth0,bridge={bridge}{vlan_part},ip=dhcp"
 
     # 6. Create and start the LXC
     create_cmd = (
