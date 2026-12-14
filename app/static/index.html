@@ -319,7 +319,7 @@
               <div class="field">
                 <label>Default Ansible SSH Username &amp; Port</label>
                 <div class="row">
-                  <input class="input" id="wizSshUser" value="ansible" placeholder="ansible" oninput="syncSshDefaults()" />
+                  <input class="input" id="wizSshUser" value="root" placeholder="root" oninput="syncSshDefaults()" />
                   <input class="input" id="wizSshPort" value="22" placeholder="22" oninput="syncSshDefaults()" />
                 </div>
               </div>
@@ -662,7 +662,7 @@ async function initApp() {
       await apiJson("/api/sessions", { method: "POST", body: JSON.stringify(DEFAULT_SEED[0]) });
     }
     activeId = sessions[0].id;
-    switchView("studio");
+    switchView(s.onboarding_completed ? "studio" : "wizard");
     renderSessions();
     renderStep();
     renderRightPane();
@@ -688,9 +688,9 @@ function loadSettingsToUi(s) {
   document.getElementById("setAccent").value = s.accent || "#e09132";
   document.getElementById("sideMode").value = s.mode || "hold-hands";
   document.getElementById("wizMode").value = s.mode || "hold-hands";
-  document.getElementById("setAnsibleUser").value = s.ansible_user || "ansible";
+  document.getElementById("setAnsibleUser").value = s.ansible_user || "root";
   document.getElementById("setAnsiblePort").value = s.ansible_port || 22;
-  document.getElementById("wizSshUser").value = s.ansible_user || "ansible";
+  document.getElementById("wizSshUser").value = s.ansible_user || "root";
   document.getElementById("wizSshPort").value = s.ansible_port || 22;
   document.getElementById("setAiFlavor").value = s.ai_flavor || "OpenAI-Compatible";
   onAiFlavorChange(false);
@@ -1565,7 +1565,7 @@ function setDiscoveredAi(url) {
 
 async function saveWizardAndContinue() {
   syncHostsFromWizard();
-  await persistSettings(false);
+  await persistSettings(false, true);
   switchView("settings");
 }
 
@@ -1617,14 +1617,15 @@ function markUnsaved() {
   document.getElementById("unsavedPill").classList.remove("hidden");
 }
 
-async function persistSettings(silent = false) {
+async function persistSettings(silent = false, completeOnboarding = true) {
   const payload = {
     title: document.getElementById("setTitle").value || "Playbook Studio",
     theme: document.getElementById("setTheme").value,
     density: document.getElementById("setDensity").value,
     accent: document.getElementById("setAccent").value,
     mode: document.getElementById("sideMode").value,
-    ansible_user: document.getElementById("setAnsibleUser").value || "ansible",
+    onboarding_completed: completeOnboarding,
+    ansible_user: document.getElementById("setAnsibleUser").value || "root",
     ansible_port: Number(document.getElementById("setAnsiblePort").value) || 22,
     ai_flavor: document.getElementById("setAiFlavor").value,
     ai_model: document.getElementById("setAiModel").value,
