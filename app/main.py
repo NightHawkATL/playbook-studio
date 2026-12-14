@@ -937,7 +937,43 @@ systemctl enable --now gitea
         }
 
     url = f"http://{lxc_ip}:{body.web_port}"
-    logs.append(f"[6/6] {body.app}.service active! Web UI listening on {url} (CTID {ctid}).")
+
+    # 10. Populate Proxmox LXC Notes with logo & connection info
+    if body.app == "semaphore":
+        logo_url = "https://cdn.jsdelivr.net/gh/selfhst/icons/png/semaphore-ui.png"
+        app_title = "Ansible Semaphore UI"
+        creds_line = "- **Initial Login:** `admin` / `admin` *(change after first login)*"
+        cfg_line = "- **Config / DB:** `/etc/semaphore/config.json` · `/var/lib/semaphore/database.boltdb`"
+    else:
+        logo_url = "https://cdn.jsdelivr.net/gh/selfhst/icons/png/gitea.png"
+        app_title = "Gitea"
+        creds_line = f"- **Initial Setup:** Open `{url}` to create the admin account"
+        cfg_line = "- **Config / Data:** `/etc/gitea/app.ini` · `/var/lib/gitea/data`"
+
+    notes_md = f"""<div align="center">
+  <img src="{logo_url}" alt="{app_title}" width="56" />
+  <h3>{app_title}</h3>
+</div>
+
+### Connection Info
+- **Web UI:** [{url}]({url})
+- **IP / Port:** `{lxc_ip}` / `{body.web_port}`
+- **CTID / Hostname:** `{ctid}` / `{hostname}`
+{creds_line}
+{cfg_line}
+
+### Service Management
+```bash
+systemctl status {body.app}
+systemctl restart {body.app}
+journalctl -u {body.app} -n 50 --no-pager
+```
+
+*Provisioned by Playbook Studio*
+"""
+    await run_remote(f"{sudo}pct set {ctid} --description {shlex.quote(notes_md)}")
+
+    logs.append(f"[6/6] {body.app}.service active! Web UI listening on {url} (CTID {ctid}, Notes updated).")
 
     if body.app == "semaphore":
         save_settings({"semaphore_url": url, "semaphore_host": lxc_ip})
