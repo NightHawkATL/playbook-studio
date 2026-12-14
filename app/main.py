@@ -292,6 +292,7 @@ class DeployStackIn(BaseModel):
     lxc_memory: int = 1024
     lxc_disk_gb: int = 8
     auto_configure: bool = False
+    git_repo_name: str = "ansible-playbooks"
 
 
 # -------------------- Routes --------------------
@@ -548,11 +549,12 @@ async def _bootstrap_semaphore(url: str, log, force: bool = False) -> None:
         await log(f"[WARN] Semaphore auto-configure skipped: {exc}")
 
 
-async def _bootstrap_gitea(url: str, run_remote, sudo: str, ctid: Optional[int], log) -> None:
-    """Create Gitea admin user, generate PAT, create private ansible-playbooks repo, and save settings."""
+async def _bootstrap_gitea(url: str, run_remote, sudo: str, ctid: Optional[int], log, repo_name: str = "ansible-playbooks") -> Optional[str]:
+    """Create Gitea admin user, generate PAT, create private repo, and save settings."""
     base = url.rstrip("/")
     admin_user = "gitea_admin"
     admin_pass = secrets.token_urlsafe(16)
+    clean_repo = re.sub(r"[^a-zA-Z0-9._-]", "-", (repo_name or "ansible-playbooks").strip()) or "ansible-playbooks"
     try:
         if ctid is not None:
             cmd_create = (
@@ -587,17 +589,20 @@ async def _bootstrap_gitea(url: str, run_remote, sudo: str, ctid: Optional[int],
             r = await client.post(
                 f"{base}/api/v1/user/repos",
                 headers=headers,
-                json={"name": "ansible-playbooks", "private": True, "auto_init": True, "default_branch": "main"},
+                json={"name": clean_repo, "private": True, "auto_init": True, "default_branch": "main"},
             )
             if r.status_code in (201, 409, 422):
-                repo_url = f"{base}/{admin_user}/ansible-playbooks.git"
+                repo_url = f"{base}/{admin_user}/{clean_repo}.git"
                 save_settings({"git_token": pat, "git_repo_url": repo_url, "git_branch": "main", "gitea_url": base})
                 await log(f"[CHECK] Gitea PAT & private repo ({repo_url}) configured: OK")
+                return repo_url
             else:
                 save_settings({"git_token": pat, "gitea_url": base})
                 await log(f"[WARN] Gitea PAT saved, but repo creation returned HTTP {r.status_code}.")
+                return None
     except Exception as exc:
         await log(f"[WARN] Gitea auto-configure skipped: {exc}")
+        return None
 
 
 @app.post("/api/ai/test")
@@ -1367,6 +1372,7 @@ journalctl -u {body.app} -n 50 --no-pager
 
     await log(f"[6/6] {body.app}.service active! Web UI listening on {url} (CTID {ctid}, Notes updated).")
 
+    repo_url = None
     if body.app == "semaphore":
         save_settings({"semaphore_url": url, "semaphore_host": lxc_ip})
         if body.auto_configure:
@@ -1374,7 +1380,7 @@ journalctl -u {body.app} -n 50 --no-pager
     elif body.app == "gitea":
         save_settings({"gitea_url": url, "gitea_host": lxc_ip})
         if body.auto_configure:
-            await _bootstrap_gitea(url, run_remote, sudo, ctid, log)
+            repo_url = await _bootstrap_gitea(url, run_remote, sudo, ctid, log, repo_name=body.git_repo_name)
 
     return {
         "success": True,
@@ -1382,6 +1388,7 @@ journalctl -u {body.app} -n 50 --no-pager
         "url": url,
         "ctid": ctid,
         "ip": lxc_ip,
+        "repo_url": repo_url,
         "auto_configured": body.auto_configure,
     }
 
@@ -1516,6 +1523,7 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
 
     # Auto-record into Settings
     sudo = "" if body.ssh_user == "root" else "sudo "
+    repo_url = None
     if body.app == "semaphore":
         save_settings({"semaphore_url": url, "semaphore_host": body.host})
         if body.auto_configure:
@@ -1523,13 +1531,14 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
     elif body.app == "gitea":
         save_settings({"gitea_url": url, "gitea_host": body.host})
         if body.auto_configure:
-            await _bootstrap_gitea(url, run_remote, sudo, None, log)
+            repo_url = await _bootstrap_gitea(url, run_remote, sudo, None, log, repo_name=body.git_repo_name)
 
     return {
         "success": True,
         "logs": logs,
         "url": url,
         "dir": remote_dir,
+        "repo_url": repo_url,
         "auto_configured": body.auto_configure,
     }
 

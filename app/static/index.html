@@ -1352,7 +1352,10 @@ function renderWizardOutputs() {
         <div class="field"><label>SSH Password</label><input class="input" type="password" id="wizGitSshPass" placeholder="Leave blank if using SSH key" /></div>
       </div>
       ${gitLxcFields}
-      <div class="field"><label>Gitea Web Port</label><input class="input" id="wizGitWebPort" value="3001" /></div>
+      <div class="row">
+        <div class="field"><label>Gitea Web Port</label><input class="input" id="wizGitWebPort" value="3001" /></div>
+        <div class="field"><label>Repository Name</label><input class="input" id="wizGitRepoName" value="ansible-playbooks" placeholder="ansible-playbooks" /></div>
+      </div>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
         <button class="btn btn-sm" id="btnTestGitSsh" onclick="testTargetSsh('git')">Probe SSH on Host</button>
         <button class="btn btn-sm" onclick="scanAndPickHost('git')">Scan &amp; Pick Host</button>
@@ -1873,6 +1876,7 @@ async function executeStackDeploy(app, method, appendLog = false) {
     ssh_password,
     web_port,
     auto_configure: (document.getElementById("wizMode")?.value === "do-it-all"),
+    git_repo_name: document.getElementById("wizGitRepoName")?.value.trim() || "ansible-playbooks",
   };
   if (method === "lxc") {
     const ctidRaw = document.getElementById(pfx + "LxcCtid")?.value.trim();
@@ -1964,6 +1968,9 @@ async function executeStackDeploy(app, method, appendLog = false) {
       if (isSem && res.url) {
         document.getElementById("setSemUrl").value = res.url;
         if (res.ip) document.getElementById("setSemHost").value = res.ip;
+      }
+      if (!isSem && res.repo_url) {
+        document.getElementById("setGitRepoUrl").value = res.repo_url;
       }
       try {
         const freshSettings = await apiJson("/api/settings");
