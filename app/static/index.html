@@ -304,9 +304,9 @@
       <!-- 2. WIZARD -->
       <div id="view-wizard" class="page-wrap hidden">
         <div class="view-page">
-          <div class="card">
+          <div class="card" id="wizSec1">
             <div class="card-title">
-              <span>Getting Started — Environment &amp; Automation Mode</span>
+              <span>1. Getting Started — Environment &amp; Automation Mode</span>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 <button class="btn btn-sm" onclick="openWizardTutorial(false)">Tutorial / Guide</button>
                 <button class="btn btn-sm btn-primary" onclick="saveWizardConfig()">Save Config (Sections 1–5)</button>
@@ -324,8 +324,8 @@
           </div>
 
           <div class="row">
-            <div class="card">
-              <div class="card-title">1. Semaphore UI Deployment</div>
+            <div class="card" id="wizSec2">
+              <div class="card-title">2. Semaphore UI Deployment</div>
               <div class="field">
                 <label>Deployment Method</label>
                 <select id="wizSemChoice" onchange="renderWizardOutputs()">
@@ -339,8 +339,8 @@
               <div id="wizSemDetails" class="field"></div>
             </div>
 
-            <div class="card">
-              <div class="card-title">2. Gitea / GitHub Repository</div>
+            <div class="card" id="wizSec3">
+              <div class="card-title">3. Gitea / GitHub Repository</div>
               <div class="field">
                 <label>Git Setup</label>
                 <select id="wizGitChoice" onchange="renderWizardOutputs()">
@@ -355,9 +355,9 @@
             </div>
           </div>
 
-          <div class="row">
+          <div class="row" id="wizSec4">
             <div class="card">
-              <div class="card-title">3. Existing Playbook Storage</div>
+              <div class="card-title">4a. Existing Playbook Storage</div>
               <label class="check-row">
                 <input type="checkbox" id="wizHasPlaybooks" onchange="renderWizardOutputs()" />
                 <span>I already have playbooks stored in a repo or folder</span>
@@ -367,15 +367,15 @@
             </div>
 
             <div class="card" id="wizAnsibleCard">
-              <div class="card-title">4. Ansible CLI Inventory Style</div>
+              <div class="card-title">4b. Ansible CLI Inventory Style</div>
               <div class="field"><label>Inventory Path / Format</label><input class="input" id="wizCliInv" value="./inventory.ini (hostname ansible_host=IP)" oninput="renderPreviewOnly()" /></div>
             </div>
           </div>
 
           <!-- Multi-VLAN Network Scanner with AI Server Detection -->
-          <div class="card">
+          <div class="card" id="wizSec5">
             <div class="card-title">
-              <span>Multi-VLAN Host &amp; AI Discovery Scanner</span>
+              <span>5. Multi-VLAN Host &amp; AI Discovery Scanner</span>
               <button class="btn btn-sm btn-primary" id="scanBtn" onclick="runNetworkScan()">Scan Networks</button>
             </div>
             <div class="muted">Probes TCP 22 (SSH), 2375/2376 (Docker), 8006 (Proxmox VE), 8007 (PBS), and <strong>Local AI ports (11434 Ollama, 4000 LiteLLM, 3000 Open WebUI, 8000 LocalAI)</strong> across routed VLANs.</div>
@@ -387,9 +387,9 @@
           </div>
 
           <!-- Live Deployment Action Terminal / Preview -->
-          <div class="card">
+          <div class="card" id="wizSec6">
             <div class="card-title">
-              <span>Stack Deployment Actions <span id="deployStreamBadge" class="badge hidden" style="margin-left:8px;"></span></span>
+              <span>6. Deploy &amp; Provisioning Window <span id="deployStreamBadge" class="badge hidden" style="margin-left:8px;"></span></span>
               <div id="wizNextStepArea" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
             </div>
             <div id="deployActionArea" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;"></div>
@@ -656,44 +656,16 @@
   </div>
 </div>
 
-<div id="wizardTutorialModal" class="modal-backdrop hidden">
-  <div class="modal" style="max-width:720px;width:94%;max-height:85vh;overflow-y:auto;">
-    <div class="card-title">Welcome to Playbook Studio — Getting Started Guide</div>
-    <div style="display:flex;flex-direction:column;gap:10px;font-size:13px;line-height:1.5;">
-      <div>
-        <strong>Section 1 — Automation Mode</strong><br/>
-        Choose how hands-on you want Playbook Studio to be during setup and playbook authoring. <strong>Do it all for me</strong> automatically provisions your stacks, creates admin accounts/tokens, generates and registers your default SSH key, and populates Settings. <strong>Hold my hands</strong> walks you through each step with live SSH/API connection tests before executing, while <strong>Tell me what to do &amp; where</strong> only generates YAML and manual instructions.
-      </div>
-      <div>
-        <strong>Section 2 — Semaphore UI Deployment</strong><br/>
-        • <em>Deploy new Semaphore (Docker)</em>: Spins up Semaphore via Docker Compose on an existing Docker host over SSH.<br/>
-        • <em>Deploy new Semaphore (Proxmox LXC)</em>: Provisions a fresh Debian 12 LXC on your Proxmox host with native <code>systemd</code> and the <code>ansible</code> user pre-configured.<br/>
-        • <em>Deploy new Semaphore (TrueNAS SCALE App)</em>: Deploys Semaphore via Compose onto a TrueNAS SCALE host (defaulting to <code>truenas_admin</code>).<br/>
-        • <em>Connect to existing / Skip</em>: Point Playbook Studio to an already-running Semaphore URL, or skip Semaphore to target <code>ansible-playbook</code> CLI directly.
-      </div>
-      <div>
-        <strong>Section 3 — Gitea / GitHub Repository</strong><br/>
-        • <em>Deploy new Gitea (Docker / Proxmox LXC / TrueNAS SCALE)</em>: Provisions a self-hosted Gitea instance via Docker Compose or a fresh Debian 12 Proxmox LXC and initializes it ready for playbooks.<br/>
-        • <em>Use existing Gitea or GitHub / Skip</em>: Connect an existing Git repository URL (or get guided repo/license setup), or skip Git to export <code>.yml</code> files locally.
-      </div>
-      <div>
-        <strong>Section 4 — Playbook Storage &amp; Ansible Config Location</strong><br/>
-        Check the box if you already have playbooks in an existing Git repo or folder so Playbook Studio tracks your conventions. Set your Ansible CLI inventory path/format (e.g., <code>./inventory.ini</code>) when targeting CLI runs.
-      </div>
-      <div>
-        <strong>Section 5 — Multi-VLAN Network Scanner</strong><br/>
-        Scans one or more routed VLAN subnets concurrently for SSH (22), Docker (2375/2376), Proxmox VE (8006), PBS (8007), and local AI servers (11434 Ollama, 4000 LiteLLM, 3000 Open WebUI, 8000 LocalAI). Use this to discover host IPs across VLANs and click <strong>Use as AI</strong> to wire up your local LLM endpoint in one click.
-      </div>
-      <div>
-        <strong>Section 6 — Deploy &amp; Provisioning Window</strong><br/>
-        • <em>Deploy Both (Semaphore + Gitea)</em>: Provisions and configures both Semaphore and Gitea sequentially in one live stream so CTIDs and template downloads never collide.<br/>
-        • <em>Provision &amp; Deploy Semaphore / Gitea</em>: Deploys and health-checks just that single service while streaming live <code>[CHECK]</code> and <code>[STEP]</code> progress.<br/>
-        • <em>Save Config (Sections 1–5)</em>: Saves your Section 1–5 selections into Settings without leaving the wizard.
-      </div>
-    </div>
-    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px;">
-      <button class="btn btn-primary" onclick="dismissWizardTutorial()">Got It — Let’s Configure</button>
-    </div>
+<div id="wizardTourBar" class="card hidden" style="position:fixed;right:20px;bottom:20px;z-index:200;width:min(460px,92vw);box-shadow:0 12px 32px rgba(0,0,0,0.65);border:1px solid var(--accent);background:var(--panel);">
+  <div class="card-title" style="margin-bottom:6px;">
+    <span id="wizTourTitle">Step 1 of 6</span>
+    <button class="btn btn-sm" onclick="dismissWizardTutorial()">Skip / Close</button>
+  </div>
+  <div id="wizTourBody" style="font-size:12.5px;line-height:1.5;color:var(--text);"></div>
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:8px;">
+    <button class="btn btn-sm" id="wizTourBack" onclick="stepWizardTour(-1)">← Back</button>
+    <span class="muted" style="font-size:11px;">Fill in the highlighted section or click Next</span>
+    <button class="btn btn-sm btn-primary" id="wizTourNext" onclick="stepWizardTour(1)">Next →</button>
   </div>
 </div>
 
@@ -868,6 +840,10 @@ function switchView(v) {
   currentView = v;
   ["blank", "studio", "wizard", "settings"].forEach(k => document.getElementById("view-" + k).classList.toggle("hidden", k !== v));
   if (v === "wizard") renderWizardOutputs();
+  else {
+    clearWizardTourHighlights();
+    document.getElementById("wizardTourBar")?.classList.add("hidden");
+  }
   if (v === "studio" && !activeSession()) switchView("blank");
 }
 
@@ -1599,12 +1575,83 @@ async function checkServicesHealth(manual = false) {
   }
 }
 
+const WIZARD_TOUR_STEPS = [
+  {
+    secId: "wizSec1",
+    title: "Step 1 of 6 — Automation Mode",
+    body: "Choose how hands-on you want Playbook Studio to be during setup and playbook authoring. <strong>Do it all for me</strong> automatically provisions your stacks, creates admin accounts/tokens, generates and registers your default SSH key, and populates Settings. <strong>Hold my hands</strong> walks you through each step with live SSH/API connection tests before executing, while <strong>Tell me what to do &amp; where</strong> only generates YAML and manual steps."
+  },
+  {
+    secId: "wizSec2",
+    title: "Step 2 of 6 — Semaphore UI Deployment",
+    body: "• <em>Deploy new Semaphore (Docker)</em>: Spins up Semaphore via Docker Compose on an existing Docker host over SSH.<br/>• <em>Deploy new Semaphore (Proxmox LXC)</em>: Provisions a fresh Debian 12 LXC on your Proxmox host with native <code>systemd</code> and the <code>ansible</code> user pre-configured.<br/>• <em>Deploy new Semaphore (TrueNAS SCALE App)</em>: Deploys Semaphore via Compose onto a TrueNAS SCALE host (defaulting to <code>truenas_admin</code>).<br/>• <em>Connect to existing / Skip</em>: Point to an already-running Semaphore URL or skip to target <code>ansible-playbook</code> CLI directly."
+  },
+  {
+    secId: "wizSec3",
+    title: "Step 3 of 6 — Gitea / GitHub Repository",
+    body: "• <em>Deploy new Gitea (Docker / Proxmox LXC / TrueNAS SCALE)</em>: Provisions a self-hosted Gitea instance via Docker Compose or a fresh Debian 12 Proxmox LXC and initializes it ready for playbooks.<br/>• <em>Use existing Gitea or GitHub / Skip</em>: Connect an existing Git repository URL (or get guided repo/license setup), or skip Git to export <code>.yml</code> files locally."
+  },
+  {
+    secId: "wizSec4",
+    title: "Step 4 of 6 — Playbook Storage & Ansible Config Location",
+    body: "Check <em>4a. Existing Playbook Storage</em> if you already have playbooks in an existing Git repo or folder so Playbook Studio tracks your conventions. Use <em>4b. Ansible CLI Inventory Style</em> to set your inventory path/format (e.g., <code>./inventory.ini</code>) when targeting CLI runs."
+  },
+  {
+    secId: "wizSec5",
+    title: "Step 5 of 6 — Multi-VLAN Network Scanner",
+    body: "Scans one or more routed VLAN subnets concurrently for SSH (22), Docker (2375/2376), Proxmox VE (8006), PBS (8007), and local AI servers (11434 Ollama, 4000 LiteLLM, 3000 Open WebUI, 8000 LocalAI). Use this to quickly discover host IPs across VLANs and click <strong>Use as AI</strong> to wire up your local LLM endpoint in one click."
+  },
+  {
+    secId: "wizSec6",
+    title: "Step 6 of 6 — Deploy & Provisioning Window",
+    body: "• <em>Deploy Both (Semaphore + Gitea)</em>: Provisions and configures both Semaphore and Gitea sequentially in one live stream so CTIDs and template downloads never collide.<br/>• <em>Provision &amp; Deploy Semaphore / Gitea</em>: Deploys and health-checks that single service while streaming live <code>[CHECK]</code> and <code>[STEP]</code> progress.<br/>• <em>Save Config (Sections 1–5)</em>: Saves your Section 1–5 selections into Settings without leaving the wizard."
+  }
+];
+let wizTourIdx = 0;
+
+function clearWizardTourHighlights() {
+  WIZARD_TOUR_STEPS.forEach(st => {
+    const el = document.getElementById(st.secId);
+    if (el) { el.style.outline = ""; el.style.outlineOffset = ""; }
+  });
+}
+
+function renderWizardTourStep() {
+  clearWizardTourHighlights();
+  const step = WIZARD_TOUR_STEPS[wizTourIdx];
+  if (!step) return;
+  const el = document.getElementById(step.secId);
+  if (el) {
+    el.style.outline = "2px solid var(--accent)";
+    el.style.outlineOffset = "3px";
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+  document.getElementById("wizTourTitle").textContent = step.title;
+  document.getElementById("wizTourBody").innerHTML = step.body;
+  document.getElementById("wizTourBack").disabled = (wizTourIdx === 0);
+  document.getElementById("wizTourNext").textContent = (wizTourIdx === WIZARD_TOUR_STEPS.length - 1) ? "Finish Tour ✓" : "Next →";
+  document.getElementById("wizardTourBar").classList.remove("hidden");
+}
+
+function stepWizardTour(delta) {
+  const next = wizTourIdx + delta;
+  if (next < 0) return;
+  if (next >= WIZARD_TOUR_STEPS.length) {
+    dismissWizardTutorial();
+    return;
+  }
+  wizTourIdx = next;
+  renderWizardTourStep();
+}
+
 function openWizardTutorial(auto = false) {
-  document.getElementById("wizardTutorialModal").classList.remove("hidden");
+  wizTourIdx = 0;
+  renderWizardTourStep();
 }
 
 async function dismissWizardTutorial() {
-  document.getElementById("wizardTutorialModal").classList.add("hidden");
+  clearWizardTourHighlights();
+  document.getElementById("wizardTourBar").classList.add("hidden");
   try {
     await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ tutorial_seen: true }) });
   } catch {}
