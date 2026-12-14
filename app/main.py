@@ -690,7 +690,8 @@ async def _deploy_proxmox_lxc(body: DeployStackIn, run_remote, fernet_key: str) 
 
     # 4. Ensure Debian 12 template is available
     rc, out = await run_remote(f"{sudo}pveam list local | awk '/debian-12-standard/ {{print $1}}' | tail -n1")
-    template_vol = out.strip().splitlines()[-1].strip() if rc == 0 and out.strip() else ""
+    last_line = out.strip().splitlines()[-1].strip() if rc == 0 and out.strip() else ""
+    template_vol = last_line if ":vztmpl/" in last_line else ""
     if not template_vol:
         logs.append("[2/6] Debian 12 template not cached locally; updating pveam catalog and downloading...")
         rc, out = await run_remote(
@@ -950,7 +951,7 @@ async def deploy_stack(body: DeployStackIn):
     # Build SSH command runner
     ssh_prefix = [
         "ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-        "-o", "ConnectTimeout=10", "-p", str(body.ssh_port)
+        "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10", "-p", str(body.ssh_port)
     ]
     if body.ssh_password:
         ssh_prefix = ["sshpass", "-p", body.ssh_password] + ssh_prefix
