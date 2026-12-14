@@ -845,8 +845,8 @@ rm -f /tmp/semaphore.deb
 id -u semaphore >/dev/null 2>&1 || useradd --system --home /var/lib/semaphore --create-home --shell /usr/sbin/nologin semaphore
 mkdir -p /etc/semaphore /var/lib/semaphore /tmp/semaphore
 echo '{b64_cfg}' | base64 -d > /etc/semaphore/config.json
-semaphore user add --config /etc/semaphore/config.json --admin --login admin --name Admin --email admin@localhost --password admin || true
 chown -R semaphore:semaphore /etc/semaphore /var/lib/semaphore /tmp/semaphore
+su -s /bin/sh semaphore -c "semaphore user add --config /etc/semaphore/config.json --admin --login admin --name Admin --email admin@localhost --password admin"
 cat >/etc/systemd/system/semaphore.service <<'EOF'
 [Unit]
 Description=Ansible Semaphore UI
@@ -956,7 +956,7 @@ systemctl enable --now gitea
         if "failed" in out.lower() or "inactive" in out.lower():
             break
     if not healthy:
-        _, jlog = await run_remote(f"{sudo}pct exec {ctid} -- journalctl -u {body.app} -n 20 --no-pager")
+        _, jlog = await run_remote(f"{sudo}pct exec {ctid} -- journalctl -u {body.app} -n 50 --no-pager")
         await log(f"[FAIL] {body.app}.service health check failed inside LXC {ctid}.")
         if last_out:
             await log(last_out)
