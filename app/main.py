@@ -879,13 +879,26 @@ systemctl enable --now gitea
         return {"success": False, "logs": logs + [f"[FAIL] Native {body.app} install inside LXC {ctid} failed.", out]}
     logs.append(f"[5/6] Installed {body.app} and enabled {body.app}.service inside LXC {ctid}.")
 
-    # 9. Verify service and local HTTP listener inside LXC
-    await asyncio.sleep(2)
-    rc, out = await run_remote(
-        f"{sudo}pct exec {ctid} -- bash -c 'systemctl is-active {body.app} && curl -s -o /dev/null -w \"%{{http_code}}\" http://127.0.0.1:{body.web_port}/'"
-    )
-    if rc != 0:
-        return {"success": False, "logs": logs + [f"[FAIL] {body.app}.service health check failed inside LXC {ctid}.", out]}
+    # 9. Verify service and local HTTP listener inside LXC (poll up to 20s)
+    healthy = False
+    last_out = ""
+    for _ in range(10):
+        await asyncio.sleep(2)
+        rc, out = await run_remote(
+            f"{sudo}pct exec {ctid} -- bash -c 'systemctl is-active {body.app} && curl -sf -o /dev/null -w \"%{{http_code}}\" http://127.0.0.1:{body.web_port}/'"
+        )
+        last_out = out
+        if rc == 0:
+            healthy = True
+            break
+        if "failed" in out.lower() or "inactive" in out.lower():
+            break
+    if not healthy:
+        _, jlog = await run_remote(f"{sudo}pct exec {ctid} -- journalctl -u {body.app} -n 20 --no-pager")
+        return {
+            "success": False,
+            "logs": logs + [f"[FAIL] {body.app}.service health check failed inside LXC {ctid}.", last_out, jlog],
+        }
 
     url = f"http://{lxc_ip}:{body.web_port}"
     logs.append(f"[6/6] {body.app}.service active! Web UI listening on {url} (CTID {ctid}).")
