@@ -305,24 +305,21 @@
       <div id="view-wizard" class="page-wrap hidden">
         <div class="view-page">
           <div class="card">
-            <div class="card-title">Getting Started — Environment &amp; Automation Mode</div>
+            <div class="card-title">
+              <span>Getting Started — Environment &amp; Automation Mode</span>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-sm" onclick="openWizardTutorial(false)">Tutorial / Guide</button>
+                <button class="btn btn-sm btn-primary" onclick="saveWizardConfig()">Save Config (Sections 1–5)</button>
+              </div>
+            </div>
             <div class="muted">Configure where Semaphore, Gitea/GitHub, and your playbooks live. Choices carry directly into Settings.</div>
-            <div class="row">
-              <div class="field">
-                <label>Automation Mode</label>
-                <select id="wizMode" onchange="syncMode(this.value, true)">
-                  <option value="do-it-all">Do it all for me — auto-create Git repo, push playbooks, and deploy stacks directly</option>
-                  <option value="hold-hands" selected>Hold my hands — guided checklist with Test Connection buttons &amp; verify probes</option>
-                  <option value="tell-me">Tell me what to do and where — generate YAML &amp; manual steps only</option>
-                </select>
-              </div>
-              <div class="field">
-                <label>Default Ansible SSH Username &amp; Port</label>
-                <div class="row">
-                  <input class="input" id="wizSshUser" value="root" placeholder="root" oninput="syncSshDefaults()" />
-                  <input class="input" id="wizSshPort" value="22" placeholder="22" oninput="syncSshDefaults()" />
-                </div>
-              </div>
+            <div class="field" style="margin-top:6px;">
+              <label>Automation Mode</label>
+              <select id="wizMode" onchange="syncMode(this.value, true); renderPreviewOnly();">
+                <option value="do-it-all">Do it all for me — auto-create Git repo, push playbooks, and deploy stacks directly</option>
+                <option value="hold-hands" selected>Hold my hands — guided checklist with Test Connection buttons &amp; verify probes</option>
+                <option value="tell-me">Tell me what to do and where — generate YAML &amp; manual steps only</option>
+              </select>
             </div>
           </div>
 
@@ -393,7 +390,7 @@
           <div class="card">
             <div class="card-title">
               <span>Stack Deployment Actions <span id="deployStreamBadge" class="badge hidden" style="margin-left:8px;"></span></span>
-              <button class="btn btn-sm btn-primary" onclick="saveWizardAndContinue()">Save &amp; Continue to Settings →</button>
+              <div id="wizNextStepArea" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
             </div>
             <div id="deployActionArea" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;"></div>
             <pre class="mini" id="wizPreview"></pre>
@@ -463,7 +460,11 @@
                 </div>
               </div>
               <div class="row">
-                <div class="field"><label>Default Ansible SSH User</label><input class="input" id="setAnsibleUser" value="ansible" oninput="markUnsaved()" /></div>
+                <div class="field">
+                  <label>Default Ansible SSH User</label>
+                  <input class="input" id="setAnsibleUser" value="ansible" oninput="markUnsaved()" />
+                  <div class="muted" style="font-size:11px;margin-top:3px;">Defaults to <code>ansible</code> (automatically created with sudo &amp; your default SSH key on newly deployed LXCs).</div>
+                </div>
                 <div class="field"><label>Default SSH Port</label><input class="input" id="setAnsiblePort" value="22" oninput="markUnsaved()" /></div>
               </div>
               <div class="row">
@@ -655,6 +656,47 @@
   </div>
 </div>
 
+<div id="wizardTutorialModal" class="modal-backdrop hidden">
+  <div class="modal" style="max-width:720px;width:94%;max-height:85vh;overflow-y:auto;">
+    <div class="card-title">Welcome to Playbook Studio — Getting Started Guide</div>
+    <div style="display:flex;flex-direction:column;gap:10px;font-size:13px;line-height:1.5;">
+      <div>
+        <strong>Section 1 — Automation Mode</strong><br/>
+        Choose how hands-on you want Playbook Studio to be during setup and playbook authoring. <strong>Do it all for me</strong> automatically provisions your stacks, creates admin accounts/tokens, generates and registers your default SSH key, and populates Settings. <strong>Hold my hands</strong> walks you through each step with live SSH/API connection tests before executing, while <strong>Tell me what to do &amp; where</strong> only generates YAML and manual instructions.
+      </div>
+      <div>
+        <strong>Section 2 — Semaphore UI Deployment</strong><br/>
+        • <em>Deploy new Semaphore (Docker)</em>: Spins up Semaphore via Docker Compose on an existing Docker host over SSH.<br/>
+        • <em>Deploy new Semaphore (Proxmox LXC)</em>: Provisions a fresh Debian 12 LXC on your Proxmox host with native <code>systemd</code> and the <code>ansible</code> user pre-configured.<br/>
+        • <em>Deploy new Semaphore (TrueNAS SCALE App)</em>: Deploys Semaphore via Compose onto a TrueNAS SCALE host (defaulting to <code>truenas_admin</code>).<br/>
+        • <em>Connect to existing / Skip</em>: Point Playbook Studio to an already-running Semaphore URL, or skip Semaphore to target <code>ansible-playbook</code> CLI directly.
+      </div>
+      <div>
+        <strong>Section 3 — Gitea / GitHub Repository</strong><br/>
+        • <em>Deploy new Gitea (Docker / Proxmox LXC / TrueNAS SCALE)</em>: Provisions a self-hosted Gitea instance via Docker Compose or a fresh Debian 12 Proxmox LXC and initializes it ready for playbooks.<br/>
+        • <em>Use existing Gitea or GitHub / Skip</em>: Connect an existing Git repository URL (or get guided repo/license setup), or skip Git to export <code>.yml</code> files locally.
+      </div>
+      <div>
+        <strong>Section 4 — Playbook Storage &amp; Ansible Config Location</strong><br/>
+        Check the box if you already have playbooks in an existing Git repo or folder so Playbook Studio tracks your conventions. Set your Ansible CLI inventory path/format (e.g., <code>./inventory.ini</code>) when targeting CLI runs.
+      </div>
+      <div>
+        <strong>Section 5 — Multi-VLAN Network Scanner</strong><br/>
+        Scans one or more routed VLAN subnets concurrently for SSH (22), Docker (2375/2376), Proxmox VE (8006), PBS (8007), and local AI servers (11434 Ollama, 4000 LiteLLM, 3000 Open WebUI, 8000 LocalAI). Use this to discover host IPs across VLANs and click <strong>Use as AI</strong> to wire up your local LLM endpoint in one click.
+      </div>
+      <div>
+        <strong>Section 6 — Deploy &amp; Provisioning Window</strong><br/>
+        • <em>Deploy Both (Semaphore + Gitea)</em>: Provisions and configures both Semaphore and Gitea sequentially in one live stream so CTIDs and template downloads never collide.<br/>
+        • <em>Provision &amp; Deploy Semaphore / Gitea</em>: Deploys and health-checks just that single service while streaming live <code>[CHECK]</code> and <code>[STEP]</code> progress.<br/>
+        • <em>Save Config (Sections 1–5)</em>: Saves your Section 1–5 selections into Settings without leaving the wizard.
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px;">
+      <button class="btn btn-primary" onclick="dismissWizardTutorial()">Got It — Let’s Configure</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden"></div>
 
 <script>
@@ -765,6 +807,9 @@ async function initApp() {
     renderRightPane();
     renderChat();
     checkServicesHealth(false);
+    if (!s.onboarding_completed && !s.tutorial_seen) {
+      openWizardTutorial(true);
+    }
   } catch (err) {
     sessions = DEFAULT_SEED;
     activeId = sessions[0].id;
@@ -785,10 +830,8 @@ function loadSettingsToUi(s) {
   document.getElementById("setAccent").value = s.accent || "#e09132";
   document.getElementById("sideMode").value = s.mode || "hold-hands";
   document.getElementById("wizMode").value = s.mode || "hold-hands";
-  document.getElementById("setAnsibleUser").value = s.ansible_user || "root";
+  document.getElementById("setAnsibleUser").value = s.ansible_user || "ansible";
   document.getElementById("setAnsiblePort").value = s.ansible_port || 22;
-  document.getElementById("wizSshUser").value = s.ansible_user || "root";
-  document.getElementById("wizSshPort").value = s.ansible_port || 22;
   document.getElementById("setAiFlavor").value = s.ai_flavor || "OpenAI-Compatible";
   onAiFlavorChange(false);
   if (s.ai_model) document.getElementById("setAiModel").value = s.ai_model;
@@ -1461,12 +1504,6 @@ function syncHostsFromWizard() {
   renderPreviewOnly();
 }
 
-function syncSshDefaults() {
-  document.getElementById("setAnsibleUser").value = document.getElementById("wizSshUser").value;
-  document.getElementById("setAnsiblePort").value = document.getElementById("wizSshPort").value;
-  renderPreviewOnly();
-}
-
 const deployedStacks = { semaphore: null, gitea: null };
 let lastHealthData = null;
 let activeHealthService = "semaphore";
@@ -1562,12 +1599,43 @@ async function checkServicesHealth(manual = false) {
   }
 }
 
+function openWizardTutorial(auto = false) {
+  document.getElementById("wizardTutorialModal").classList.remove("hidden");
+}
+
+async function dismissWizardTutorial() {
+  document.getElementById("wizardTutorialModal").classList.add("hidden");
+  try {
+    await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ tutorial_seen: true }) });
+  } catch {}
+}
+
+async function saveWizardConfig() {
+  syncHostsFromWizard();
+  await persistSettings(true, false);
+  toast("Wizard configuration (Sections 1–5) saved.");
+}
+
+async function deployAndContinue(semMethod, gitMethod) {
+  let ok = true;
+  if (semMethod && !(deployedStacks.semaphore && deployedStacks.semaphore.method === semMethod)) {
+    ok = await executeStackDeploy("semaphore", semMethod, false) && ok;
+  }
+  if (gitMethod && !(deployedStacks.gitea && deployedStacks.gitea.method === gitMethod)) {
+    ok = await executeStackDeploy("gitea", gitMethod, !!semMethod) && ok;
+  }
+  if (ok) {
+    await saveWizardAndContinue();
+  }
+}
+
 function renderPreviewOnly() {
   const sem = document.getElementById("wizSemChoice").value;
   const git = document.getElementById("wizGitChoice").value;
+  const mode = document.getElementById("wizMode")?.value || "hold-hands";
   const semT = document.getElementById("wizSemTarget")?.value || "target-host";
   const gitT = document.getElementById("wizGitTarget")?.value || "target-host";
-  const lines = ["# Deployment Plan", `- Default SSH: user=${document.getElementById("wizSshUser").value}, port=${document.getElementById("wizSshPort").value}`];
+  const lines = ["# Deployment Plan", `- Automation Mode: ${mode}`, `- Default Ansible User: ${document.getElementById("setAnsibleUser")?.value || "ansible"}`];
 
   const renderDeployBtn = (app, method, target, defaultLabel, primary) => {
     const id = app === "semaphore" ? "btnDeploySem" : "btnDeployGit";
@@ -1617,13 +1685,23 @@ function renderPreviewOnly() {
       : `- Git (New Repo Setup): Assisted creation with license -> ${document.getElementById("wizLicense")?.value || "Private"}`);
   }
 
+  const semDone = semMethod && deployedStacks.semaphore && deployedStacks.semaphore.method === semMethod && deployedStacks.semaphore.host === semT;
+  const gitDone = gitMethod && deployedStacks.gitea && deployedStacks.gitea.method === gitMethod && deployedStacks.gitea.host === gitT;
   if (semMethod && gitMethod) {
-    const semDone = deployedStacks.semaphore && deployedStacks.semaphore.method === semMethod && deployedStacks.semaphore.host === semT;
-    const gitDone = deployedStacks.gitea && deployedStacks.gitea.method === gitMethod && deployedStacks.gitea.host === gitT;
     if (semDone && gitDone) {
       actions.unshift(`<button class="btn btn-sm btn-primary" id="btnDeployBoth" disabled>Both Deployed ✓</button>`);
     } else {
       actions.unshift(`<button class="btn btn-sm btn-primary" id="btnDeployBoth" onclick="executeBothDeploys('${semMethod}','${gitMethod}')">Deploy Both (Semaphore + Gitea)</button>`);
+    }
+  }
+
+  const nextArea = document.getElementById("wizNextStepArea");
+  if (nextArea) {
+    const pendingDeploy = (semMethod && !semDone) || (gitMethod && !gitDone);
+    if (mode === "do-it-all" && pendingDeploy) {
+      nextArea.innerHTML = `<button class="btn btn-sm btn-primary" onclick="deployAndContinue(${semMethod ? `'${semMethod}'` : 'null'}, ${gitMethod ? `'${gitMethod}'` : 'null'})">Deploy &amp; Continue to Settings →</button>`;
+    } else {
+      nextArea.innerHTML = `<button class="btn btn-sm btn-primary" onclick="saveWizardAndContinue()">Continue to Settings →</button>`;
     }
   }
 
