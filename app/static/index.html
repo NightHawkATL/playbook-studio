@@ -455,7 +455,11 @@
             <div class="card">
               <div class="card-title">
                 <span>Git, Semaphore &amp; SSH Defaults</span>
-                <button class="btn btn-sm" onclick="testSemaphoreConnection()">Test Semaphore</button>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button class="btn btn-sm" onclick="autoConfigureExisting()">Auto-Configure</button>
+                  <button class="btn btn-sm" onclick="openTokenRecoveryModal()">Recover Tokens</button>
+                  <button class="btn btn-sm" onclick="testSemaphoreConnection()">Test Semaphore</button>
+                </div>
               </div>
               <div class="row">
                 <div class="field"><label>Default Ansible SSH User</label><input class="input" id="setAnsibleUser" value="ansible" oninput="markUnsaved()" /></div>
@@ -583,6 +587,44 @@
       <button class="btn" onclick="copyRecoveredKey('recPubKey', 'Public key')">Copy Public Key</button>
       <button class="btn btn-primary" onclick="copyRecoveredKey('recPrivKey', 'Private key')">Copy Private Key</button>
       <button class="btn" onclick="document.getElementById('sshKeyRecoveryModal').classList.add('hidden')">Close</button>
+    </div>
+  </div>
+</div>
+
+<div id="tokenRecoveryModal" class="modal-backdrop hidden">
+  <div class="modal" style="max-width:600px;width:92%;">
+    <div class="card-title">Stored Tokens &amp; Credentials Recovery</div>
+    <div class="muted">Tokens are stored Fernet-encrypted in Playbook Studio and retained for reuse when configuring new services.</div>
+    <div class="field">
+      <label>Git Repository URL</label>
+      <div style="display:flex;gap:6px;">
+        <input class="input" id="recGitRepoUrl" readonly />
+        <button class="btn btn-sm" onclick="copyRecoveredKey('recGitRepoUrl', 'Git Repo URL')">Copy</button>
+      </div>
+    </div>
+    <div class="field">
+      <label>Git Write Token (PAT)</label>
+      <div style="display:flex;gap:6px;">
+        <input class="input" id="recGitToken" readonly style="font-family:monospace;" />
+        <button class="btn btn-sm" onclick="copyRecoveredKey('recGitToken', 'Git Write Token')">Copy</button>
+      </div>
+    </div>
+    <div class="field">
+      <label>Semaphore URL</label>
+      <div style="display:flex;gap:6px;">
+        <input class="input" id="recSemUrl" readonly />
+        <button class="btn btn-sm" onclick="copyRecoveredKey('recSemUrl', 'Semaphore URL')">Copy</button>
+      </div>
+    </div>
+    <div class="field">
+      <label>Semaphore API Token</label>
+      <div style="display:flex;gap:6px;">
+        <input class="input" id="recSemToken" readonly style="font-family:monospace;" />
+        <button class="btn btn-sm" onclick="copyRecoveredKey('recSemToken', 'Semaphore API Token')">Copy</button>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button class="btn" onclick="document.getElementById('tokenRecoveryModal').classList.add('hidden')">Close</button>
     </div>
   </div>
 </div>
@@ -1348,6 +1390,30 @@ async function copyRecoveredKey(elId, label) {
   toast(label + " copied to clipboard.");
 }
 
+async function openTokenRecoveryModal() {
+  try {
+    const res = await apiJson("/api/tokens/recover");
+    document.getElementById("recGitRepoUrl").value = res.git_repo_url || "(not set)";
+    document.getElementById("recGitToken").value = res.git_token || "(not set)";
+    document.getElementById("recSemUrl").value = res.semaphore_url || "(not set)";
+    document.getElementById("recSemToken").value = res.semaphore_token || "(not set)";
+    document.getElementById("tokenRecoveryModal").classList.remove("hidden");
+  } catch (e) {
+    toast("Token recovery failed: " + e.message);
+  }
+}
+
+async function autoConfigureExisting(silent = false) {
+  try {
+    await apiJson("/api/stack/auto-configure", { method: "POST" });
+    const fresh = await apiJson("/api/settings");
+    loadSettingsToUi(fresh);
+    if (!silent) toast("Auto-configured keys & tokens.");
+  } catch (e) {
+    if (!silent) toast("Auto-configure error: " + e.message);
+  }
+}
+
 function syncHostsFromWizard() {
   const sem = document.getElementById("wizSemChoice").value;
   const semT = document.getElementById("wizSemTarget")?.value || "";
@@ -1785,6 +1851,9 @@ function setDiscoveredAi(url) {
 async function saveWizardAndContinue() {
   syncHostsFromWizard();
   await persistSettings(false, true);
+  if (document.getElementById("wizMode")?.value === "do-it-all") {
+    await autoConfigureExisting(true);
+  }
   switchView("settings");
 }
 

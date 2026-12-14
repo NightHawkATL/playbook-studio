@@ -407,6 +407,33 @@ def recover_default_ssh_key():
     return {"public_key": pub, "private_key": priv}
 
 
+@app.get("/api/tokens/recover")
+def recover_stored_tokens():
+    raw = _load_settings_raw()
+    return {
+        "git_repo_url": raw.get("git_repo_url") or "",
+        "git_token": raw.get("git_token") or "",
+        "semaphore_url": raw.get("semaphore_url") or "",
+        "semaphore_token": raw.get("semaphore_token") or "",
+    }
+
+
+@app.post("/api/stack/auto-configure")
+async def auto_configure_stack():
+    logs: List[str] = []
+
+    async def log(msg: str) -> None:
+        logs.append(msg)
+
+    _ensure_default_ssh_key()
+    logs.append("[CHECK] Default Ansible SSH key ensured & encrypted: OK")
+    raw = _load_settings_raw()
+    sem_url = (raw.get("semaphore_url") or "").strip()
+    if sem_url:
+        await _bootstrap_semaphore(sem_url, log)
+    return {"ok": True, "logs": logs}
+
+
 async def _bootstrap_semaphore(url: str, log) -> None:
     """Log into fresh Semaphore, mint API token, create default project, and populate default SSH key."""
     base = url.rstrip("/")
