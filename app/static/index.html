@@ -456,7 +456,6 @@
                 <span>Git, Semaphore &amp; SSH Defaults</span>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;">
                   <button class="btn btn-sm" onclick="autoConfigureExisting()">Auto-Configure</button>
-                  <button class="btn btn-sm" onclick="ensureGiteaRepoFromUi()">Setup / Verify Repo</button>
                   <button class="btn btn-sm" onclick="openTokenRecoveryModal()">Recover Tokens</button>
                   <button class="btn btn-sm" onclick="testGiteaConnection()">Test Gitea</button>
                   <button class="btn btn-sm" onclick="testSemaphoreConnection()">Test Semaphore</button>
@@ -468,7 +467,14 @@
                   <input class="input" id="setAnsibleUser" value="ansible" oninput="markUnsaved()" />
                   <div class="muted" style="font-size:11px;margin-top:3px;">Defaults to <code>ansible</code> (automatically created with sudo &amp; your default SSH key on newly deployed LXCs).</div>
                 </div>
-                <div class="field"><label>Default SSH Port</label><input class="input" id="setAnsiblePort" value="22" oninput="markUnsaved()" /></div>
+                <div class="field">
+                  <label>Default SSH Port</label>
+                  <input class="input" id="setAnsiblePort" value="22" oninput="markUnsaved()" />
+                  <div style="display:flex;gap:6px;margin-top:8px;align-items:center;">
+                    <input class="input" id="setGitRepoName" value="ansible-playbooks" placeholder="ansible-playbooks" title="Gitea Repository Name" />
+                    <button type="button" class="btn btn-sm btn-primary" style="white-space:nowrap;" onclick="ensureGiteaRepoFromUi()">Setup / Verify Repo</button>
+                  </div>
+                </div>
               </div>
               <div class="row">
                 <div class="field"><label>Git Repository URL (.git) <span class="badge b-ok hidden" id="gitRepoCheck">✓</span></label><input class="input" id="setGitRepoUrl" placeholder="https://git.example.com/org/playbooks.git" oninput="markUnsaved(); refreshSettingsChecks();" /></div>
@@ -480,7 +486,13 @@
               </div>
               <div class="row">
                 <div class="field"><label>Semaphore API Token <span class="muted" id="semTokStatus"></span> <span class="badge b-ok hidden" id="semTokCheck">✓</span></label><input class="input" type="password" id="setSemToken" placeholder="Bearer token" oninput="markUnsaved()" /></div>
-                <div class="field"><label>Recorded Host (Semaphore / Gitea) <span class="badge b-ok hidden" id="semHostCheck">✓</span></label><input class="input" id="setSemHost" placeholder="10.0.2.17 / 10.0.2.19" oninput="markUnsaved(); refreshSettingsChecks();" /></div>
+                <div class="field">
+                  <label>Recorded Hosts (Semaphore / Gitea) <span class="badge b-ok hidden" id="semHostCheck">✓</span></label>
+                  <div style="display:flex;gap:6px;">
+                    <input class="input" id="setSemHost" placeholder="Semaphore IP" title="Semaphore Host IP" oninput="markUnsaved(); refreshSettingsChecks();" />
+                    <input class="input" id="setGiteaHost" placeholder="Gitea IP" title="Gitea Host IP" oninput="markUnsaved(); refreshSettingsChecks();" />
+                  </div>
+                </div>
               </div>
               <div class="field" style="margin-top:6px;padding-top:8px;border-top:1px solid var(--border);">
                 <label>Default Ansible SSH Key (App-Managed) <span class="badge" id="sshKeyStatusBadge">Not generated</span></label>
@@ -831,6 +843,12 @@ function loadSettingsToUi(s) {
   document.getElementById("setGitBranch").value = s.git_branch || "main";
   document.getElementById("setSemUrl").value = s.semaphore_url || "";
   document.getElementById("setSemHost").value = s.semaphore_host || "";
+  document.getElementById("setGiteaHost").value = s.gitea_host || "";
+  const repoNameEl = document.getElementById("setGitRepoName");
+  if (repoNameEl && s.git_repo_url) {
+    const parsedName = s.git_repo_url.split("/").pop()?.replace(/\.git$/i, "");
+    if (parsedName) repoNameEl.value = parsedName;
+  }
   document.getElementById("setNotifyType").value = s.notify_type || "gotify";
   document.getElementById("setNotifyUrl").value = s.notify_url || "";
   document.getElementById("setCloudflare").checked = !!s.behind_cloudflare;
@@ -1398,9 +1416,10 @@ function refreshSettingsChecks(s = null) {
   const gitUrl = document.getElementById("setGitRepoUrl")?.value.trim();
   const semUrl = document.getElementById("setSemUrl")?.value.trim();
   const semHost = document.getElementById("setSemHost")?.value.trim();
+  const gitHost = document.getElementById("setGiteaHost")?.value.trim();
   document.getElementById("gitRepoCheck")?.classList.toggle("hidden", !gitUrl);
   document.getElementById("semUrlCheck")?.classList.toggle("hidden", !semUrl);
-  document.getElementById("semHostCheck")?.classList.toggle("hidden", !semHost);
+  document.getElementById("semHostCheck")?.classList.toggle("hidden", !(semHost || gitHost));
   document.getElementById("gitTokCheck")?.classList.toggle("hidden", !cachedSettingsMeta.has_git_token);
   document.getElementById("semTokCheck")?.classList.toggle("hidden", !cachedSettingsMeta.has_semaphore_token);
   const sshBadge = document.getElementById("sshKeyStatusBadge");
@@ -1973,6 +1992,9 @@ async function executeStackDeploy(app, method, appendLog = false) {
       if (!isSem && res.repo_url) {
         document.getElementById("setGitRepoUrl").value = res.repo_url;
       }
+      if (!isSem && res.ip) {
+        document.getElementById("setGiteaHost").value = res.ip;
+      }
       try {
         const freshSettings = await apiJson("/api/settings");
         loadSettingsToUi(freshSettings);
@@ -2173,6 +2195,7 @@ async function persistSettings(silent = false, completeOnboarding = true) {
     git_branch: document.getElementById("setGitBranch").value || "main",
     semaphore_url: document.getElementById("setSemUrl").value,
     semaphore_host: document.getElementById("setSemHost").value,
+    gitea_host: document.getElementById("setGiteaHost").value,
     notify_type: document.getElementById("setNotifyType").value,
     notify_url: document.getElementById("setNotifyUrl").value,
     behind_cloudflare: document.getElementById("setCloudflare").checked,
@@ -2251,14 +2274,13 @@ async function testGiteaConnection() {
 
 async function ensureGiteaRepoFromUi() {
   await persistSettings(true, false);
+  const inlineName = document.getElementById("setGitRepoName")?.value.trim();
   const existingUrl = document.getElementById("setGitRepoUrl")?.value.trim() || "";
-  const defaultName = existingUrl.split("/").pop()?.replace(/\.git$/i, "") || document.getElementById("wizGitRepoName")?.value.trim() || "ansible-playbooks";
-  const repoName = prompt("Gitea repository name to verify or create:", defaultName);
-  if (!repoName || !repoName.trim()) return;
+  const repoName = inlineName || existingUrl.split("/").pop()?.replace(/\.git$/i, "") || document.getElementById("wizGitRepoName")?.value.trim() || "ansible-playbooks";
   try {
     const res = await apiJson("/api/git/ensure-repo", {
       method: "POST",
-      body: JSON.stringify({ repo_name: repoName.trim(), private: true })
+      body: JSON.stringify({ repo_name: repoName, private: true })
     });
     const fresh = await apiJson("/api/settings");
     loadSettingsToUi(fresh);
