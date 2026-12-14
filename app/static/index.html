@@ -428,17 +428,19 @@
                 <input class="input" id="setAiUrl" placeholder="http://10.0.2.17:3000/api" oninput="markUnsaved()" />
               </div>
               <div class="field">
-                <label>API Key / Token <span class="muted" id="aiKeyStatus"></span></label>
-                <input class="input" type="password" id="setAiKey" placeholder="sk-..." oninput="markUnsaved()" />
+                <label style="display:flex;justify-content:space-between;align-items:center;">
+                  <span>API Key / Token <span class="muted" id="aiKeyStatus"></span></span>
+                  <button type="button" class="btn btn-sm" id="openWebUiKeyGuideBtn" onclick="document.getElementById('openWebUiKeyModal').classList.remove('hidden')" style="padding:2px 8px;font-size:11px;">Open WebUI Key Steps</button>
+                </label>
+                <input class="input" type="password" id="setAiKey" placeholder="sk-... (or 'ollama' for direct Ollama)" oninput="markUnsaved()" />
               </div>
             </div>
 
             <pre class="mini" id="openWebUiHelp" style="color:var(--muted);border-left:3px solid var(--accent);">
-<strong>Open WebUI / Local AI Setup Guide:</strong>
-• <strong>Base URL:</strong> <code>http://&lt;ip&gt;:3000/api</code> for Open WebUI (or <code>http://&lt;ip&gt;:11434/v1</code> for direct Ollama).
-• <strong>API Key:</strong> In Open WebUI, click your <strong>Avatar (bottom-left) → Settings → Account → API Keys → Create new secret key</strong> (starts with <code>sk-...</code>).
-• <strong>Model Name:</strong> Must match the exact model ID loaded in Open WebUI/Ollama (e.g. <code>qwen2.5-coder:7b</code>).
-• <strong>Admin Check:</strong> If keys fail with 401, ensure <strong>Admin Panel → Settings → General → Enable API Key</strong> is turned ON.</pre>
+<strong>Local AI Setup Guide (Open WebUI vs. Ollama):</strong>
+• <strong>Open WebUI (<code>http://&lt;ip&gt;:3000/api</code>):</strong> Requires an <code>sk-...</code> API key (click <strong>Open WebUI Key Steps</strong> above).
+• <strong>Direct Ollama (<code>http://&lt;ip&gt;:11434/v1</code>):</strong> No secret token needed — simply use <code>ollama</code> as the API Key.
+• <strong>Model Name:</strong> Must match the exact model tag loaded in Open WebUI or Ollama (e.g. <code>qwen2.5-coder:7b</code>).</pre>
 
             <div class="muted" id="aiHint"></div>
             <label class="check-row">
@@ -662,10 +664,25 @@
     <button class="btn btn-sm" onclick="dismissWizardTutorial()">Skip / Close</button>
   </div>
   <div id="wizTourBody" style="font-size:12.5px;line-height:1.5;color:var(--text);"></div>
-  <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:8px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:8px;">
     <button class="btn btn-sm" id="wizTourBack" onclick="stepWizardTour(-1)">← Back</button>
     <span class="muted" style="font-size:11px;">Fill in the highlighted section or click Next</span>
     <button class="btn btn-sm btn-primary" id="wizTourNext" onclick="stepWizardTour(1)">Next →</button>
+  </div>
+</div>
+
+<div id="openWebUiKeyModal" class="modal-backdrop hidden">
+  <div class="modal" style="max-width:560px;width:92%;">
+    <div class="card-title">How to Get an Open WebUI API Key</div>
+    <div style="font-size:13px;line-height:1.55;display:flex;flex-direction:column;gap:8px;">
+      <div><strong>1. Enable API Keys (Admin, one-time):</strong> In Open WebUI, open <strong>Admin Panel → Settings → General</strong> and ensure <strong>Enable API Key</strong> is turned <strong>ON</strong> (Save).</div>
+      <div><strong>2. Create Your Secret Key:</strong> Click your <strong>User Avatar</strong> (bottom-left) → <strong>Settings → Account → API Keys → Create new secret key</strong>.</div>
+      <div><strong>3. Copy &amp; Paste:</strong> Copy the generated key (starts with <code>sk-...</code>) and paste it into <strong>API Key / Token</strong> here.</div>
+      <div class="muted"><em>Note:</em> Direct <strong>Ollama</strong> (<code>:11434/v1</code>) does not use user accounts and works with just <code>ollama</code> as the key, whereas <strong>Open WebUI</strong> (<code>:3000/api</code>) requires an <code>sk-...</code> API key.</div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;margin-top:10px;">
+      <button class="btn btn-primary" onclick="document.getElementById('openWebUiKeyModal').classList.add('hidden')">Got It</button>
+    </div>
   </div>
 </div>
 
@@ -1283,8 +1300,9 @@ function renderWizardOutputs() {
       </div>
       ${semLxcFields}
       <div class="field"><label>Semaphore Web Port</label><input class="input" id="wizSemWebPort" value="3000" /></div>
-      <div style="display:flex;gap:6px;align-items:center;">
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
         <button class="btn btn-sm" id="btnTestSemSsh" onclick="testTargetSsh('sem')">Probe SSH on Host</button>
+        <button class="btn btn-sm" onclick="scanAndPickHost('sem')">Scan &amp; Pick Host</button>
         <span id="semSshProbeBadge" class="badge hidden"></span>
       </div>
       <div id="semSshHelpBox"></div>` :
@@ -1335,8 +1353,9 @@ function renderWizardOutputs() {
       </div>
       ${gitLxcFields}
       <div class="field"><label>Gitea Web Port</label><input class="input" id="wizGitWebPort" value="3001" /></div>
-      <div style="display:flex;gap:6px;align-items:center;">
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
         <button class="btn btn-sm" id="btnTestGitSsh" onclick="testTargetSsh('git')">Probe SSH on Host</button>
+        <button class="btn btn-sm" onclick="scanAndPickHost('git')">Scan &amp; Pick Host</button>
         <span id="gitSshProbeBadge" class="badge hidden"></span>
       </div>
       <div id="gitSshHelpBox"></div>` :
@@ -1682,7 +1701,9 @@ function renderPreviewOnly() {
   const mode = document.getElementById("wizMode")?.value || "hold-hands";
   const semT = document.getElementById("wizSemTarget")?.value || "target-host";
   const gitT = document.getElementById("wizGitTarget")?.value || "target-host";
+  const aiSel = document.getElementById("setAiUrl")?.value.trim();
   const lines = ["# Deployment Plan", `- Automation Mode: ${mode}`, `- Default Ansible User: ${document.getElementById("setAnsibleUser")?.value || "ansible"}`];
+  if (aiSel) lines.push(`- Selected AI Backend: ${aiSel}`);
 
   const renderDeployBtn = (app, method, target, defaultLabel, primary) => {
     const id = app === "semaphore" ? "btnDeploySem" : "btnDeployGit";
@@ -1982,14 +2003,21 @@ async function runNetworkScan() {
   try {
     const res = await apiJson("/api/network/scan", { method: "POST", body: JSON.stringify({ cidrs }) });
     const rows = (res.hosts || []).map(h => {
-      const aiBtn = h.ai_endpoint
-        ? `<button class="btn btn-sm btn-primary" onclick="setDiscoveredAi('${esc(h.ai_endpoint)}')">Use as AI</button>`
-        : "";
+      const isSelected = h.ai_endpoint && document.getElementById("setAiUrl")?.value.trim() === h.ai_endpoint;
+      const btns = [];
+      if (h.ai_endpoint) {
+        btns.push(`<button class="btn btn-sm ${isSelected ? "btn-primary" : ""}" data-ai-btn="1" onclick="setDiscoveredAi('${esc(h.ai_endpoint)}', this)">${isSelected ? "Selected as AI ✓" : "Use as AI"}</button>`);
+      }
+      if (h.is_pve || h.is_truenas || h.is_docker || (h.ports || []).includes(22)) {
+        const tag = h.is_pve ? "PVE" : h.is_truenas ? "TrueNAS" : h.is_docker ? "Docker" : "Host";
+        btns.push(`<button class="btn btn-sm" onclick="pickScannedHost('sem','${esc(h.ip)}',${!!h.is_pve},${!!h.is_truenas},${!!h.is_docker})">Sem (${tag})</button>`);
+        btns.push(`<button class="btn btn-sm" onclick="pickScannedHost('git','${esc(h.ip)}',${!!h.is_pve},${!!h.is_truenas},${!!h.is_docker})">Gitea (${tag})</button>`);
+      }
       return `<tr>
         <td><strong>${esc(h.ip)}</strong></td>
         <td>${esc(h.ports.join(", "))}</td>
         <td>${esc(h.role)}</td>
-        <td>${aiBtn}</td>
+        <td style="display:flex;gap:4px;flex-wrap:wrap;">${btns.join("")}</td>
       </tr>`;
     }).join("");
     document.getElementById("scanResults").innerHTML = res.hosts.length
@@ -2004,13 +2032,58 @@ async function runNetworkScan() {
   }
 }
 
-function setDiscoveredAi(url) {
+function scanAndPickHost(appType) {
+  const sec5 = document.getElementById("wizSec5");
+  if (sec5) sec5.scrollIntoView({ behavior: "smooth", block: "center" });
+  if (!document.getElementById("scanResults")?.innerHTML.trim()) {
+    runNetworkScan();
+  }
+  toast(`Select a host from Section 5 for ${appType === "sem" ? "Semaphore" : "Gitea"}.`);
+}
+
+function pickScannedHost(appType, ip, isPve, isTruenas, isDocker) {
+  const isSem = (appType === "sem");
+  const sel = document.getElementById(isSem ? "wizSemChoice" : "wizGitChoice");
+  if (sel) {
+    if (isPve) sel.value = isSem ? "deploy-lxc" : "deploy-gitea-lxc";
+    else if (isTruenas) sel.value = isSem ? "deploy-truenas" : "deploy-gitea-truenas";
+    else if (isDocker) sel.value = isSem ? "deploy-docker" : "deploy-gitea-docker";
+    renderWizardOutputs();
+  }
+  const inputEl = document.getElementById(isSem ? "wizSemTarget" : "wizGitTarget");
+  if (inputEl) {
+    inputEl.value = ip;
+    syncHostsFromWizard();
+  }
+  const targetCard = document.getElementById(isSem ? "wizSec2" : "wizSec3");
+  if (targetCard) targetCard.scrollIntoView({ behavior: "smooth", block: "center" });
+  toast(`Set ${isSem ? "Semaphore" : "Gitea"} target host to ${ip}.`);
+}
+
+function setDiscoveredAi(url, btnEl = null) {
   document.getElementById("setAiFlavor").value = "OpenAI-Compatible";
   document.getElementById("setAiUrl").value = url;
+  const isOllama = url.includes(":11434") || url.endsWith("/v1");
+  const keyInput = document.getElementById("setAiKey");
+  if (isOllama) {
+    if (!keyInput.value.trim()) keyInput.value = "ollama";
+  } else if (keyInput.value.trim() === "ollama") {
+    keyInput.value = "";
+  }
+  document.querySelectorAll('[data-ai-btn="1"]').forEach(b => {
+    b.textContent = "Use as AI";
+    b.classList.remove("btn-primary");
+  });
+  if (btnEl) {
+    btnEl.textContent = "Selected as AI ✓";
+    btnEl.classList.add("btn-primary");
+  }
   onAiFlavorChange(true);
   markUnsaved();
-  switchView("settings");
-  toast("Set AI Base URL to " + url);
+  renderPreviewOnly();
+  toast(isOllama
+    ? `Selected Ollama (${url}) — default key 'ollama' set.`
+    : `Selected Open WebUI (${url}) — add your sk-... API key in Settings.`);
 }
 
 async function saveWizardAndContinue() {
@@ -2041,23 +2114,27 @@ function onAiFlavorChange(dirty = true) {
   const url = document.getElementById("setAiUrl");
   const hint = document.getElementById("aiHint");
   const help = document.getElementById("openWebUiHelp");
+  const keyGuideBtn = document.getElementById("openWebUiKeyGuideBtn");
 
   if (f === "OpenAI-Compatible") {
     urlField.classList.remove("hidden");
     help.classList.remove("hidden");
-    key.placeholder = "sk-... (from Open WebUI / LiteLLM / OpenAI)";
+    if (keyGuideBtn) keyGuideBtn.classList.remove("hidden");
+    key.placeholder = "sk-... (or 'ollama' for direct Ollama)";
     if (!url.value) url.value = "http://10.0.2.17:3000/api";
     if (!model.value || model.value.startsWith("gemini") || model.value.startsWith("claude")) model.value = "qwen2.5-coder:7b";
     hint.textContent = "Recommended local models for Ansible & YAML: qwen2.5-coder:7b/14b/32b, devstral, or codestral.";
   } else if (f === "Google Gemini") {
     urlField.classList.add("hidden");
     help.classList.add("hidden");
+    if (keyGuideBtn) keyGuideBtn.classList.add("hidden");
     key.placeholder = "AIzaSy... (from Google AI Studio)";
     if (!model.value || !model.value.startsWith("gemini")) model.value = "gemini-2.5-pro";
     hint.textContent = "Recommended Gemini models: gemini-2.5-pro (complex Jinja2/YAML) or gemini-2.5-flash (fast/low cost).";
   } else {
     urlField.classList.add("hidden");
     help.classList.add("hidden");
+    if (keyGuideBtn) keyGuideBtn.classList.add("hidden");
     key.placeholder = "sk-ant-api03-... (from Anthropic Console)";
     if (!model.value || !model.value.startsWith("claude")) model.value = "claude-sonnet-4-5";
     hint.textContent = "Recommended Anthropic models: claude-sonnet-4-5 or claude-opus-4-5.";

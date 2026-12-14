@@ -824,7 +824,7 @@ async def test_semaphore():
 
 
 async def _probe_host(ip_str: str, sem: asyncio.Semaphore) -> Optional[Dict[str, Any]]:
-    ports_to_check = [22, 2375, 2376, 8006, 8007, 11434, 4000, 3000, 8000]
+    ports_to_check = [22, 80, 443, 2375, 2376, 8006, 8007, 11434, 4000, 3000, 8000]
     open_ports: List[int] = []
     async with sem:
         for p in ports_to_check:
@@ -841,29 +841,92 @@ async def _probe_host(ip_str: str, sem: asyncio.Semaphore) -> Optional[Dict[str,
 
     roles: List[str] = []
     ai_endpoint: Optional[str] = None
+    is_pve = False
+    is_truenas = False
+    is_docker = (2375 in open_ports or 2376 in open_ports)
 
-    if 8006 in open_ports:
-        roles.append("Proxmox VE")
-    if 8007 in open_ports:
-        roles.append("Proxmox Backup Server")
-    if 2375 in open_ports or 2376 in open_ports:
-        roles.append("Docker Host")
+    async with httpx.AsyncClient(timeout=1.2, verify=False, follow_redirects=True) as client:
+        if 8006 in open_ports:
+            try:
+                r = await client.get(f"https://{ip_str}:8006/")
+                if "proxmox" in r.text.lower() or r.status_code in (200, 401):
+                    is_pve = True
+                    roles.append("Proxmox VE")
+            except Exception:
+                roles.append("Port 8006")
+        if 8007 in open_ports:
+            roles.append("Proxmox Backup Server")
+        if is_docker:
+            roles.append("Docker Host")
 
-    if 11434 in open_ports:
-        roles.append("Ollama (AI :11434)")
-        ai_endpoint = f"http://{ip_str}:11434/v1"
-    if 4000 in open_ports:
-        roles.append("LiteLLM (AI :4000)")
-        if not ai_endpoint:
-            ai_endpoint = f"http://{ip_str}:4000/v1"
-    if 3000 in open_ports:
-        roles.append("Open WebUI / Web (:3000)")
-        if not ai_endpoint:
-            ai_endpoint = f"http://{ip_str}:3000/api"
-    if 8000 in open_ports and not any("AI" in r for r in roles):
-        roles.append("LocalAI / vLLM (:8000)")
-        if not ai_endpoint:
-            ai_endpoint = f"http://{ip_str}:8000/v1"
+        if 443 in open_ports or 80 in open_ports:
+            for scheme, p in (("https", 443), ("http", 80)):
+                if p not in open_ports:
+                    continue
+                try:
+                    r = await client.get(f"{scheme}://{ip_str}/")
+                    if "truenas" in r.text.lower():
+                        is_truenas = True
+                        roles.append("TrueNAS SCALE")
+                        break
+                except Exception:
+                    pass
+
+        if 11434 in open_ports:
+            try:
+                r = await client.get(f"http://{ip_str}:11434/api/tags")
+                if r.status_code == 200 and "models" in r.text:
+                    roles.append("Ollama (AI :11434)")
+                    ai_endpoint = f"http://{ip_str}:11434/v1"
+                else:
+                    roles.append("Web Service (:11434)")
+            except Exception:
+                roles.append("Port 11434")
+
+        if 4000 in open_ports:
+            try:
+                r = await client.get(f"http://{ip_str}:4000/openapi.json")
+                if "litellm" in r.text.lower():
+                    roles.append("LiteLLM (AI :4000)")
+                    if not ai_endpoint:
+                        ai_endpoint = f"http://{ip_str}:4000/v1"
+                else:
+                    roles.append("Web Service (:4000)")
+            except Exception:
+                roles.append("Web Service (:4000)")
+
+        if 3000 in open_ports:
+            try:
+                r_ow = await client.get(f"http://{ip_str}:3000/api/config")
+                ow_txt = r_ow.text.lower()
+                if r_ow.status_code == 200 and ("open webui" in ow_txt or "default_models" in ow_txt or "webui" in ow_txt):
+                    roles.append("Open WebUI (AI :3000)")
+                    if not ai_endpoint:
+                        ai_endpoint = f"http://{ip_str}:3000/api"
+                else:
+                    r_sem = await client.get(f"http://{ip_str}:3000/api/ping")
+                    if r_sem.status_code == 200 and "pong" in r_sem.text.lower():
+                        roles.append("Semaphore UI (:3000)")
+                    else:
+                        r_git = await client.get(f"http://{ip_str}:3000/api/v1/version")
+                        if r_git.status_code == 200 and "version" in r_git.text.lower():
+                            roles.append("Gitea (:3000)")
+                        else:
+                            roles.append("Web Service (:3000)")
+            except Exception:
+                roles.append("Web Service (:3000)")
+
+        if 8000 in open_ports and not any("AI" in r for r in roles):
+            try:
+                r = await client.get(f"http://{ip_str}:8000/v1/models")
+                if r.status_code == 200 and '"data"' in r.text:
+                    roles.append("LocalAI / vLLM (AI :8000)")
+                    if not ai_endpoint:
+                        ai_endpoint = f"http://{ip_str}:8000/v1"
+                else:
+                    roles.append("Web Service (:8000)")
+            except Exception:
+                roles.append("Web Service (:8000)")
 
     if not roles and 22 in open_ports:
         roles.append("Linux / SSH Host")
@@ -873,6 +936,9 @@ async def _probe_host(ip_str: str, sem: asyncio.Semaphore) -> Optional[Dict[str,
         "ports": open_ports,
         "role": " · ".join(roles) if roles else "Active Host",
         "ai_endpoint": ai_endpoint,
+        "is_pve": is_pve,
+        "is_truenas": is_truenas,
+        "is_docker": is_docker,
     }
 
 
