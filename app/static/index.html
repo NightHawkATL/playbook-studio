@@ -392,7 +392,7 @@
           <!-- Live Deployment Action Terminal / Preview -->
           <div class="card">
             <div class="card-title">
-              <span>Stack Deployment Actions</span>
+              <span>Stack Deployment Actions <span id="deployStreamBadge" class="badge hidden" style="margin-left:8px;"></span></span>
               <button class="btn btn-sm btn-primary" onclick="saveWizardAndContinue()">Save &amp; Continue to Settings →</button>
             </div>
             <div id="deployActionArea" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;"></div>
@@ -1496,14 +1496,64 @@ async function executeStackDeploy(app, method) {
   btn.textContent = (method === "lxc" ? "Provisioning LXC & deploying " : "Deploying ") + app + "...";
   toast((method === "lxc" ? "Provisioning LXC on " : "Deploying " + app + " to ") + host + "...");
 
+  const preview = document.getElementById("wizPreview");
+  const badge = document.getElementById("deployStreamBadge");
+  preview.textContent = `[INIT] Starting ${app} (${method}) checks & deployment on ${host}...\n`;
+  if (badge) {
+    badge.className = "badge b-warn";
+    badge.textContent = "Running checks & deploy...";
+    badge.classList.remove("hidden");
+  }
+
   try {
-    const res = await apiJson("/api/stack/deploy", {
+    const resp = await fetch("/api/stack/deploy/stream", {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
-    document.getElementById("wizPreview").textContent = res.logs.join("\n");
-    if (res.success) {
+    if (!resp.ok || !resp.body) {
+      const errData = await resp.json().catch(() => ({}));
+      throw new Error(errData.detail || `HTTP ${resp.status}`);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    let res = null;
+    const liveLines = [];
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const parts = buf.split("\n");
+      buf = parts.pop() || "";
+      for (const rawLine of parts) {
+        if (!rawLine.trim()) continue;
+        try {
+          const evt = JSON.parse(rawLine);
+          if (evt.type === "log" && evt.line) {
+            liveLines.push(evt.line);
+            preview.textContent = liveLines.join("\n");
+            preview.scrollTop = preview.scrollHeight;
+          } else if (evt.type === "done") {
+            res = evt.result;
+          }
+        } catch {}
+      }
+    }
+
+    if (res && res.logs && res.logs.length) {
+      preview.textContent = res.logs.join("\n");
+      preview.scrollTop = preview.scrollHeight;
+    }
+
+    if (res && res.success) {
       deployedStacks[app] = { method, host, url: res.url };
+      if (badge) {
+        badge.className = "badge b-ok";
+        badge.textContent = "All Checks Passed ✓";
+      }
       toast("Deployed " + app + " at " + res.url);
       btn.textContent = "Deployed ✓ (" + res.url + ")";
       btn.className = "btn btn-sm btn-primary";
@@ -1513,11 +1563,19 @@ async function executeStackDeploy(app, method) {
       }
       checkServicesHealth(false);
     } else {
+      if (badge) {
+        badge.className = "badge b-err";
+        badge.textContent = "Checks / Deploy Failed ✗";
+      }
       toast("Deployment failed. See logs.");
       btn.textContent = "Retry Deploy " + app;
       btn.disabled = false;
     }
   } catch (e) {
+    if (badge) {
+      badge.className = "badge b-err";
+      badge.textContent = "Stream Error";
+    }
     toast("Deploy error: " + e.message);
     btn.disabled = false;
     btn.textContent = "Retry Deploy " + app;

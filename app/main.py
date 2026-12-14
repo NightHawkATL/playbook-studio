@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 import httpx
 from cryptography.fernet import Fernet
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
 from app.linter import lint_playbook
@@ -689,30 +689,43 @@ async def check_ssh(body: SshCheckIn):
     }
 
 
-async def _deploy_proxmox_lxc(body: DeployStackIn, run_remote, fernet_key: str) -> Dict[str, Any]:
+async def _deploy_proxmox_lxc(body: DeployStackIn, run_remote, fernet_key: str, emit=None) -> Dict[str, Any]:
     """Provision a Debian 12 LXC on a Proxmox VE host via SSH and install Semaphore or Gitea as a native systemd service."""
-    logs: List[str] = [f"[1/6] Connecting to Proxmox VE host {body.host}:{body.ssh_port} as {body.ssh_user}..."]
+    logs: List[str] = []
+
+    async def log(msg: str) -> None:
+        logs.append(msg)
+        if emit:
+            await emit(msg)
+
+    await log(f"[1/6] Connecting to Proxmox VE host {body.host}:{body.ssh_port} as {body.ssh_user}...")
     sudo = "" if body.ssh_user == "root" else "sudo "
 
     # 1. Verify Proxmox VE tools
     rc, out = await run_remote(f"{sudo}which pct pveam pvesh pvesm")
     if rc != 0:
-        return {
-            "success": False,
-            "logs": logs + [f"[FAIL] Proxmox VE CLI tools (pct/pveam/pvesh/pvesm) not found on {body.host}.", out],
-        }
+        await log(f"[FAIL] Proxmox VE CLI tools (pct/pveam/pvesh/pvesm) not found on {body.host}.")
+        if out:
+            await log(out)
+        return {"success": False, "logs": logs}
+    await log("[CHECK] Proxmox CLI tools (pct, pveam, pvesh, pvesm): OK")
 
     # 2. Resolve CTID
     if body.lxc_ctid:
         ctid = int(body.lxc_ctid)
         rc, _ = await run_remote(f"{sudo}pct status {ctid}")
         if rc == 0:
-            return {"success": False, "logs": logs + [f"[FAIL] CTID {ctid} already exists on {body.host}."]}
+            await log(f"[FAIL] CTID {ctid} already exists on {body.host}.")
+            return {"success": False, "logs": logs}
     else:
         rc, out = await run_remote(f"{sudo}pvesh get /cluster/nextid")
         if rc != 0 or not out.strip().splitlines()[-1].strip().isdigit():
-            return {"success": False, "logs": logs + ["[FAIL] Could not determine next free CTID via pvesh.", out]}
+            await log("[FAIL] Could not determine next free CTID via pvesh.")
+            if out:
+                await log(out)
+            return {"success": False, "logs": logs}
         ctid = int(out.strip().splitlines()[-1].strip())
+    await log(f"[CHECK] Target CTID {ctid} available: OK")
 
     # 3. Resolve Storage
     if body.lxc_storage:
@@ -723,24 +736,31 @@ async def _deploy_proxmox_lxc(body: DeployStackIn, run_remote, fernet_key: str) 
         )
         storages = [s.strip() for s in out.splitlines() if s.strip()]
         if not storages:
-            return {"success": False, "logs": logs + ["[FAIL] No active rootdir-capable storage found on Proxmox host.", out]}
+            await log("[FAIL] No active rootdir-capable storage found on Proxmox host.")
+            if out:
+                await log(out)
+            return {"success": False, "logs": logs}
         storage = next((s for s in ("local-lvm", "local-zfs") if s in storages), storages[0])
+    await log(f"[CHECK] Storage '{storage}' (active rootdir): OK")
 
     # 4. Ensure Debian 12 template is available
     rc, out = await run_remote(f"{sudo}pveam list local | awk '/debian-12-standard/ {{print $1}}' | tail -n1")
     last_line = out.strip().splitlines()[-1].strip() if rc == 0 and out.strip() else ""
     template_vol = last_line if ":vztmpl/" in last_line else ""
     if not template_vol:
-        logs.append("[2/6] Debian 12 template not cached locally; updating pveam catalog and downloading...")
+        await log("[2/6] Debian 12 template not cached locally; updating pveam catalog and downloading...")
         rc, out = await run_remote(
             f"{sudo}pveam update && TPL=$({sudo}pveam available --section system | awk '/debian-12-standard/ {{print $2}}' | sort -V | tail -n1) && "
             f"[ -n \"$TPL\" ] && {sudo}pveam download local \"$TPL\" && echo \"local:vztmpl/$TPL\""
         )
         if rc != 0 or "local:vztmpl/" not in out:
-            return {"success": False, "logs": logs + ["[FAIL] Failed to download Debian 12 LXC template.", out]}
+            await log("[FAIL] Failed to download Debian 12 LXC template.")
+            if out:
+                await log(out)
+            return {"success": False, "logs": logs}
         template_vol = [line.strip() for line in out.splitlines() if "local:vztmpl/" in line][-1]
     else:
-        logs.append(f"[2/6] Using cached template {template_vol} on storage '{storage}' (CTID {ctid}).")
+        await log(f"[2/6] Using cached template {template_vol} on storage '{storage}' (CTID {ctid}).")
 
     # 5. Build network configuration
     hostname = re.sub(r"[^a-zA-Z0-9-]", "-", (body.lxc_hostname or body.app).strip()) or body.app
@@ -749,7 +769,8 @@ async def _deploy_proxmox_lxc(body: DeployStackIn, run_remote, fernet_key: str) 
     if body.lxc_vlan is not None:
         vlan_id = int(body.lxc_vlan)
         if not (1 <= vlan_id <= 4094):
-            return {"success": False, "logs": logs + [f"[FAIL] Invalid VLAN tag '{body.lxc_vlan}'. Must be 1-4094."]}
+            await log(f"[FAIL] Invalid VLAN tag '{body.lxc_vlan}'. Must be 1-4094.")
+            return {"success": False, "logs": logs}
         vlan_part = f",tag={vlan_id}"
     static_ip_clean = None
     if body.lxc_ip and body.lxc_ip.strip().lower() not in ("", "dhcp"):
@@ -774,8 +795,11 @@ async def _deploy_proxmox_lxc(body: DeployStackIn, run_remote, fernet_key: str) 
     )
     rc, out = await run_remote(create_cmd)
     if rc != 0:
-        return {"success": False, "logs": logs + [f"[FAIL] pct create {ctid} failed.", out]}
-    logs.append(f"[3/6] Provisioned & started LXC {ctid} ({hostname}) on {storage} ({net0}).")
+        await log(f"[FAIL] pct create {ctid} failed.")
+        if out:
+            await log(out)
+        return {"success": False, "logs": logs}
+    await log(f"[3/6] Provisioned & started LXC {ctid} ({hostname}) on {storage} ({net0}).")
 
     # 7. Discover LXC IP address
     lxc_ip = static_ip_clean
@@ -788,19 +812,17 @@ async def _deploy_proxmox_lxc(body: DeployStackIn, run_remote, fernet_key: str) 
                 break
             await asyncio.sleep(2)
     if not lxc_ip:
-        return {
-            "success": False,
-            "logs": logs + [f"[FAIL] LXC {ctid} started, but did not obtain an IPv4 address via DHCP within 30s."],
-        }
-    logs.append(f"[4/6] LXC {ctid} online at {lxc_ip}. Installing {body.app} (native systemd)...")
+        await log(f"[FAIL] LXC {ctid} started, but did not obtain an IPv4 address via DHCP within 30s.")
+        return {"success": False, "logs": logs}
+    await log(f"[4/6] LXC {ctid} online at {lxc_ip}. Installing {body.app} (native systemd)...")
 
     # 8. Install Semaphore or Gitea natively inside the LXC
     if body.app == "semaphore":
         cookie_hash = base64.b64encode(secrets.token_bytes(32)).decode()
         cookie_enc = base64.b64encode(secrets.token_bytes(32)).decode()
         sem_cfg = json.dumps({
-            "bolt": {"host": "/var/lib/semaphore/database.boltdb"},
-            "dialect": "bolt",
+            "sqlite": {"host": "/var/lib/semaphore/database.sqlite"},
+            "dialect": "sqlite",
             "port": f":{body.web_port}",
             "tmp_path": "/tmp/semaphore",
             "cookie_hash": cookie_hash,
@@ -913,8 +935,11 @@ systemctl enable --now gitea
         f"{sudo}pct exec {ctid} -- bash -c \"echo '{b64_script}' | base64 -d | bash\""
     )
     if rc != 0:
-        return {"success": False, "logs": logs + [f"[FAIL] Native {body.app} install inside LXC {ctid} failed.", out]}
-    logs.append(f"[5/6] Installed {body.app} and enabled {body.app}.service inside LXC {ctid}.")
+        await log(f"[FAIL] Native {body.app} install inside LXC {ctid} failed.")
+        if out:
+            await log(out)
+        return {"success": False, "logs": logs}
+    await log(f"[5/6] Installed {body.app} and enabled {body.app}.service inside LXC {ctid}.")
 
     # 9. Verify service and local HTTP listener inside LXC (poll up to 20s)
     healthy = False
@@ -932,10 +957,13 @@ systemctl enable --now gitea
             break
     if not healthy:
         _, jlog = await run_remote(f"{sudo}pct exec {ctid} -- journalctl -u {body.app} -n 20 --no-pager")
-        return {
-            "success": False,
-            "logs": logs + [f"[FAIL] {body.app}.service health check failed inside LXC {ctid}.", last_out, jlog],
-        }
+        await log(f"[FAIL] {body.app}.service health check failed inside LXC {ctid}.")
+        if last_out:
+            await log(last_out)
+        if jlog:
+            await log(jlog)
+        return {"success": False, "logs": logs}
+    await log(f"[CHECK] {body.app}.service active & HTTP :{body.web_port} responding: OK")
 
     url = f"http://{lxc_ip}:{body.web_port}"
 
@@ -944,7 +972,7 @@ systemctl enable --now gitea
         logo_url = "https://cdn.jsdelivr.net/gh/selfhst/icons/png/semaphore-ui.png"
         app_title = "Ansible Semaphore UI"
         creds_line = "- **Initial Login:** `admin` / `admin` *(change after first login)*"
-        cfg_line = "- **Config / DB:** `/etc/semaphore/config.json` · `/var/lib/semaphore/database.boltdb`"
+        cfg_line = "- **Config / DB:** `/etc/semaphore/config.json` · `/var/lib/semaphore/database.sqlite`"
     else:
         logo_url = "https://cdn.jsdelivr.net/gh/selfhst/icons/png/gitea.png"
         app_title = "Gitea"
@@ -974,7 +1002,7 @@ journalctl -u {body.app} -n 50 --no-pager
 """
     await run_remote(f"{sudo}pct set {ctid} --description {shlex.quote(notes_md)}")
 
-    logs.append(f"[6/6] {body.app}.service active! Web UI listening on {url} (CTID {ctid}, Notes updated).")
+    await log(f"[6/6] {body.app}.service active! Web UI listening on {url} (CTID {ctid}, Notes updated).")
 
     if body.app == "semaphore":
         save_settings({"semaphore_url": url, "semaphore_host": lxc_ip})
@@ -990,8 +1018,7 @@ journalctl -u {body.app} -n 50 --no-pager
     }
 
 
-@app.post("/api/stack/deploy")
-async def deploy_stack(body: DeployStackIn):
+async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any]:
     if not body.host:
         raise HTTPException(400, "Target host is required.")
 
@@ -1009,7 +1036,8 @@ async def deploy_stack(body: DeployStackIn):
     ports:
       - "{body.web_port}:3000"
     environment:
-      SEMAPHORE_DB_DIALECT: bolt
+      SEMAPHORE_DB_DIALECT: sqlite
+      SEMAPHORE_DB_HOST: /etc/semaphore/database.sqlite
       SEMAPHORE_ADMIN_NAME: Admin
       SEMAPHORE_ADMIN_EMAIL: admin@localhost
       SEMAPHORE_ADMIN_PASSWORD: admin
@@ -1058,41 +1086,111 @@ async def deploy_stack(body: DeployStackIn):
         return proc.returncode, out
 
     if body.method == "lxc":
-        return await _deploy_proxmox_lxc(body, run_remote, fernet_key)
+        return await _deploy_proxmox_lxc(body, run_remote, fernet_key, emit=emit)
 
-    logs: List[str] = [f"[1/4] Connecting to {body.host}:{body.ssh_port} as {body.ssh_user}..."]
+    logs: List[str] = []
+
+    async def log(msg: str) -> None:
+        logs.append(msg)
+        if emit:
+            await emit(msg)
+
+    await log(f"[1/5] Connecting to {body.host}:{body.ssh_port} as {body.ssh_user}...")
 
     # 1. Create directory and ensure docker/compose exists
     rc, out = await run_remote(f"mkdir -p {remote_dir} && which docker && (docker compose version || docker-compose version)")
     if rc != 0:
-        return {"success": False, "logs": logs + [f"[FAIL] Docker or Docker Compose is not installed on {body.host}.", out]}
-    logs.append(f"[2/4] Directory {remote_dir} created; Docker verified.")
+        await log(f"[FAIL] Docker or Docker Compose is not installed on {body.host}.")
+        if out:
+            await log(out)
+        return {"success": False, "logs": logs}
+    await log(f"[CHECK] Directory {remote_dir} & Docker Compose: OK")
 
     # 2. Write compose.yaml on remote host
     b64_compose = base64.b64encode(compose_text.encode("utf-8")).decode("ascii")
     rc, out = await run_remote(f"echo '{b64_compose}' | base64 -d > {remote_dir}/compose.yaml")
     if rc != 0:
-        return {"success": False, "logs": logs + [f"[FAIL] Failed to write compose.yaml to {remote_dir}.", out]}
-    logs.append(f"[3/4] Wrote pre-tuned compose.yaml to {remote_dir}/compose.yaml.")
+        await log(f"[FAIL] Failed to write compose.yaml to {remote_dir}.")
+        if out:
+            await log(out)
+        return {"success": False, "logs": logs}
+    await log(f"[3/5] Wrote pre-tuned compose.yaml to {remote_dir}/compose.yaml.")
 
     # 3. Pull and start container
+    await log(f"[4/5] Pulling image & starting {body.app} container...")
     rc, out = await run_remote(f"cd {remote_dir} && docker compose up -d")
     if rc != 0:
         # Fallback to legacy docker-compose if modern compose plugin is missing
         rc, out = await run_remote(f"cd {remote_dir} && docker-compose up -d")
         if rc != 0:
-            return {"success": False, "logs": logs + [f"[FAIL] 'docker compose up -d' failed in {remote_dir}.", out]}
-    logs.append(f"[4/4] Container started successfully. Web UI listening on http://{body.host}:{body.web_port}")
+            await log(f"[FAIL] 'docker compose up -d' failed in {remote_dir}.")
+            if out:
+                await log(out)
+            return {"success": False, "logs": logs}
+    await log(f"[CHECK] Container started via Docker Compose: OK")
+
+    # 4. Verify container HTTP listener (poll up to 20s)
+    url = f"http://{body.host}:{body.web_port}"
+    healthy = False
+    for _ in range(10):
+        await asyncio.sleep(2)
+        rc, out = await run_remote(f"curl -sf -o /dev/null -w '%{{http_code}}' http://127.0.0.1:{body.web_port}/")
+        if rc == 0:
+            healthy = True
+            break
+    if not healthy:
+        _, dlogs = await run_remote(f"cd {remote_dir} && docker compose logs --tail 20")
+        await log(f"[FAIL] {body.app} container started but HTTP :{body.web_port} did not respond within 20s.")
+        if dlogs:
+            await log(dlogs)
+        return {"success": False, "logs": logs}
+    await log(f"[5/5] Health check passed! Web UI listening on {url}")
 
     # Auto-record into Settings
     if body.app == "semaphore":
-        save_settings({"semaphore_url": f"http://{body.host}:{body.web_port}", "semaphore_host": body.host})
+        save_settings({"semaphore_url": url, "semaphore_host": body.host})
     elif body.app == "gitea":
-        save_settings({"gitea_url": f"http://{body.host}:{body.web_port}", "gitea_host": body.host})
+        save_settings({"gitea_url": url, "gitea_host": body.host})
 
     return {
         "success": True,
         "logs": logs,
-        "url": f"http://{body.host}:{body.web_port}",
+        "url": url,
         "dir": remote_dir
     }
+
+
+@app.post("/api/stack/deploy")
+async def deploy_stack(body: DeployStackIn):
+    return await _execute_stack_deploy(body)
+
+
+@app.post("/api/stack/deploy/stream")
+async def deploy_stack_stream(body: DeployStackIn):
+    if not body.host:
+        raise HTTPException(400, "Target host is required.")
+
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def emit(line: str) -> None:
+        await queue.put(json.dumps({"type": "log", "line": line}) + "\n")
+
+    async def runner() -> None:
+        try:
+            res = await _execute_stack_deploy(body, emit=emit)
+            await queue.put(json.dumps({"type": "done", "result": res}) + "\n")
+        except Exception as exc:
+            await queue.put(json.dumps({"type": "done", "result": {"success": False, "logs": [f"[FAIL] {exc}"]}}) + "\n")
+        finally:
+            await queue.put(None)
+
+    asyncio.create_task(runner())
+
+    async def gen():
+        while True:
+            item = await queue.get()
+            if item is None:
+                break
+            yield item
+
+    return StreamingResponse(gen(), media_type="application/x-ndjson")
