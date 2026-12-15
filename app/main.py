@@ -13,11 +13,12 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
+import yaml
 from cryptography.fernet import Fernet
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
@@ -28,7 +29,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "studio.db"
 STATIC_DIR = Path(__file__).parent / "static"
 
-SECRET_FIELDS = {"ai_api_key", "git_token", "semaphore_token", "notify_token", "ansible_ssh_private_key"}
+SECRET_FIELDS = {"ai_api_key", "git_token", "semaphore_token", "notify_url", "notify_token", "notify_user_key", "ansible_ssh_private_key"}
 
 BEST_PRACTICES_SYSTEM_PROMPT = """You are an expert Ansible & Semaphore automation engineer.
 Follow these strict production rules for all generated playbooks:
@@ -86,6 +87,20 @@ def _init_db() -> None:
                 updated_at INTEGER NOT NULL
             )
         """)
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}
+        if "tags_json" not in columns:
+            conn.execute("ALTER TABLE sessions ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'")
+        if "prerequisites" not in columns:
+            conn.execute("ALTER TABLE sessions ADD COLUMN prerequisites TEXT NOT NULL DEFAULT ''")
+        row = conn.execute("SELECT v FROM kv WHERE k='settings'").fetchone()
+        if row:
+            settings = json.loads(row["v"])
+            old_url = settings.pop("notify_url", None)
+            if old_url:
+                conn.execute("INSERT OR IGNORE INTO kv (k, v) VALUES (?, ?)",
+                             ("secret:notify_url", FERNET.encrypt(str(old_url).encode()).decode()))
+            if old_url is not None:
+                conn.execute("UPDATE kv SET v=? WHERE k='settings'", (json.dumps(settings),))
 
 
 _init_db()
@@ -112,6 +127,7 @@ def _load_settings_raw() -> Dict[str, Any]:
         "ai_model": "qwen2.5-coder:7b",
         "ai_url": "http://10.0.2.17:3000/api",
         "inject_guardrails": True,
+        "show_next_steps": True,
         "git_provider": "gitea",
         "git_repo_url": "",
         "git_branch": "main",
@@ -225,6 +241,8 @@ class SessionIn(BaseModel):
     chat: List[Dict[str, str]] = []
     yaml: str = ""
     git_pushed: bool = False
+    tags: List[str] = []
+    prerequisites: str = ""
 
 
 class LintIn(BaseModel):
@@ -254,6 +272,10 @@ class GitPushIn(BaseModel):
     path: str
     yaml: str
     commit_message: Optional[str] = None
+
+
+class ImportPlaybooksIn(BaseModel):
+    paths: List[str]
 
 
 class GitCreateRepoIn(BaseModel):
@@ -630,6 +652,9 @@ def get_settings():
 def save_settings(payload: Dict[str, Any]):
     current = _load_settings_raw()
     with _db() as conn:
+        if "notify_type" in payload and payload["notify_type"] != current["notify_type"]:
+            for key in ("notify_url", "notify_token", "notify_user_key"):
+                conn.execute("DELETE FROM kv WHERE k=?", (f"secret:{key}",))
         for sf in SECRET_FIELDS:
             val = payload.pop(sf, None)
             if val is not None and val != "" and val != "********":
@@ -641,6 +666,13 @@ def save_settings(payload: Dict[str, Any]):
                 merged[k] = v
         conn.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", ("settings", json.dumps(merged)))
     return {"saved": True}
+
+
+@app.post("/api/settings/restart")
+def restart_setup():
+    with _db() as conn:
+        conn.execute("DELETE FROM kv WHERE k='settings' OR k LIKE 'secret:%'")
+    return {"reset": True}
 
 
 def _ensure_default_ssh_key(force: bool = False) -> tuple[str, str]:
@@ -687,10 +719,10 @@ def recover_default_ssh_key():
 def recover_stored_tokens():
     raw = _load_settings_raw()
     return {
-        "git_repo_url": raw.get("git_repo_url") or "",
         "git_token": raw.get("git_token") or "",
-        "semaphore_url": raw.get("semaphore_url") or "",
         "semaphore_token": raw.get("semaphore_token") or "",
+        "public_key": raw.get("ansible_ssh_public_key") or "",
+        "private_key": raw.get("ansible_ssh_private_key") or "",
     }
 
 
@@ -992,7 +1024,7 @@ async def generate_questions(body: AiIdeaIn):
 
 
 @app.post("/api/ai/generate-playbook")
-async def generate_playbook(body: AiGenerateIn):
+async def generate_playbook(body: AiGenerateIn, request: Request):
     s = _load_settings_raw()
     guard = BEST_PRACTICES_SYSTEM_PROMPT if s.get("inject_guardrails", True) else ""
     sys_p = f"""{guard}
@@ -1001,12 +1033,23 @@ Return ONLY valid JSON with keys:
 - "prerequisites": short checklist string for Semaphore/Ansible
 - "summary": 1-2 sentence explanation"""
     user_p = (
-        f"Context: ssh_user={s['ansible_user']}, ssh_port={s['ansible_port']}, notify={s['notify_type']} ({s['notify_url']}), "
+        f"Context: ssh_user={s['ansible_user']}, ssh_port={s['ansible_port']}, notify={s['notify_type']}. "
+        "Use NOTIFY_URL, NOTIFY_TOKEN and, for Pushover, NOTIFY_USER_KEY variables as appropriate; never embed their values. "
         f"cloudflare={s['behind_cloudflare']}, ntp={s['ntp_server']}, apt_cache={s['apt_cache_host']}.\n"
         f"Target={body.target}, Path={body.path}, Hosts={json.dumps(body.detected_hosts)}, Specifics={json.dumps(body.specifics)}.\n"
         f"Idea: {body.idea}"
     )
-    txt = await _call_ai(s, sys_p, [{"role": "user", "content": user_p}])
+    task = asyncio.create_task(_call_ai(s, sys_p, [{"role": "user", "content": user_p}]))
+    try:
+        while not task.done():
+            await asyncio.wait({task}, timeout=0.25)
+            if await request.is_disconnected():
+                raise HTTPException(499, "AI generation cancelled.")
+        txt = await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
     res = _extract_json(txt)
     res["lint"] = lint_playbook(res.get("yaml", ""))
     return res
@@ -1045,6 +1088,7 @@ def list_sessions():
             "specifics": json.loads(r["specifics_json"]),
             "chat": json.loads(r["chat_json"]),
             "yaml": r["yaml"], "git_pushed": bool(r["git_pushed"]),
+            "tags": json.loads(r["tags_json"]), "prerequisites": r["prerequisites"],
         } for r in rows]
 
 
@@ -1053,12 +1097,12 @@ def upsert_session(body: SessionIn):
     with _db() as conn:
         conn.execute("""
             INSERT OR REPLACE INTO sessions
-            (id, name, category, path, target, idea, detected_hosts_json, specifics_json, chat_json, yaml, git_pushed, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, name, category, path, target, idea, detected_hosts_json, specifics_json, chat_json, yaml, git_pushed, updated_at, tags_json, prerequisites)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             body.id, body.name, body.category, body.path, body.target, body.idea,
             json.dumps(body.detected_hosts), json.dumps(body.specifics), json.dumps(body.chat),
-            body.yaml, int(body.git_pushed), int(time.time()),
+            body.yaml, int(body.git_pushed), int(time.time()), json.dumps(body.tags), body.prerequisites,
         ))
     return {"saved": True}
 
@@ -1137,6 +1181,97 @@ async def git_push(body: GitPushIn):
         if wr.status_code not in (200, 201):
             raise HTTPException(wr.status_code, f"Git push failed: {wr.text}")
     return {"pushed": True, "path": clean_path}
+
+
+def _gitea_import_config() -> tuple[str, str, str]:
+    settings = _load_settings_raw()
+    if not settings.get("git_repo_url") or not settings.get("git_token"):
+        raise HTTPException(400, "Configure the Gitea repository URL and token in Settings first.")
+    info = _parse_git_repo(settings["git_repo_url"])
+    if info["is_github"] == "True":
+        raise HTTPException(400, "Import currently supports Gitea repositories only.")
+    base = f"{info['base']}/api/v1/repos/{quote(info['owner'], safe='')}/{quote(info['repo'], safe='')}"
+    return base, settings.get("git_branch") or "main", settings["git_token"]
+
+
+@app.get("/api/git/import-candidates")
+async def list_import_candidates():
+    base, branch, token = _gitea_import_config()
+    headers = {"Authorization": f"token {token}", "Accept": "application/json"}
+    paths = []
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        for page in range(1, 101):
+            response = await client.get(
+                f"{base}/git/trees/{quote(branch, safe='')}",
+                headers=headers, params={"recursive": 1, "page": page, "per_page": 1000},
+            )
+            if response.status_code != 200:
+                raise HTTPException(response.status_code, "Could not list files in the configured Gitea branch.")
+            data = response.json()
+            paths.extend(item["path"] for item in (data.get("tree") or [])
+                         if item.get("type") == "blob" and item.get("path", "").lower().endswith((".yml", ".yaml")))
+            if not data.get("truncated"):
+                return {"paths": sorted(set(paths)), "branch": branch}
+    raise HTTPException(400, "Repository tree is too large to list safely.")
+
+
+@app.post("/api/git/import")
+async def import_playbooks(body: ImportPlaybooksIn):
+    if not body.paths or len(body.paths) > 100:
+        raise HTTPException(400, "Select between 1 and 100 playbooks.")
+    base, branch, token = _gitea_import_config()
+    headers = {"Authorization": f"token {token}", "Accept": "application/json"}
+    with _db() as conn:
+        existing = {row["path"] for row in conn.execute("SELECT path FROM sessions")}
+    prepared = []
+    skipped = []
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        for path in dict.fromkeys(body.paths):
+            if path in existing:
+                skipped.append(path)
+                continue
+            if (not path.lower().endswith((".yml", ".yaml")) or path.startswith("/")
+                    or any(part in ("", ".", "..") for part in path.split("/"))):
+                raise HTTPException(400, f"Invalid playbook path: {path}")
+            response = await client.get(f"{base}/contents/{quote(path, safe='/')}", headers=headers, params={"ref": branch})
+            if response.status_code != 200:
+                raise HTTPException(response.status_code, f"Could not read {path} from Gitea.")
+            data = response.json()
+            if data.get("encoding") != "base64" or data.get("size", 0) > 1024 * 1024:
+                raise HTTPException(400, f"{path} is not a supported file or is larger than 1 MiB.")
+            try:
+                encoded = "".join(data["content"].split())
+                if len(encoded) > 1398104:
+                    raise ValueError("File exceeds 1 MiB")
+                decoded = base64.b64decode(encoded, validate=True)
+                if len(decoded) > 1024 * 1024:
+                    raise ValueError("File exceeds 1 MiB")
+                content = decoded.decode("utf-8")
+                document = yaml.safe_load(content)
+            except (ValueError, KeyError, UnicodeDecodeError, yaml.YAMLError) as exc:
+                raise HTTPException(400, f"Cannot parse {path} as YAML: {exc}") from exc
+            if not isinstance(document, list) or not any(isinstance(item, dict) and ("hosts" in item or "import_playbook" in item) for item in document):
+                raise HTTPException(400, f"{path} does not look like an Ansible playbook.")
+            target = next((str(item["hosts"]) for item in document if isinstance(item, dict) and isinstance(item.get("hosts"), str)), "all")
+            prepared.append(SessionIn(
+                id=f"import-{secrets.token_hex(16)}", name=path.rsplit("/", 1)[-1],
+                category="Imported", path=path, target=target, yaml=content, git_pushed=True,
+                chat=[{"role": "ai", "text": "Imported from Gitea. Review the playbook before editing or running it."}],
+            ))
+    imported = 0
+    with _db() as conn:
+        for item in prepared:
+            if conn.execute("SELECT 1 FROM sessions WHERE path=?", (item.path,)).fetchone():
+                skipped.append(item.path)
+                continue
+            conn.execute("""
+                INSERT INTO sessions
+                (id, name, category, path, target, idea, detected_hosts_json, specifics_json, chat_json, yaml, git_pushed, updated_at, tags_json, prerequisites)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (item.id, item.name, item.category, item.path, item.target, item.idea,
+                  "[]", "{}", json.dumps(item.chat), item.yaml, 1, int(time.time()), "[]", ""))
+            imported += 1
+    return {"imported": imported, "skipped": skipped}
 
 
 @app.post("/api/git/create-repo")

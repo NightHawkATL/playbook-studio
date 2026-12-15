@@ -1,0 +1,157 @@
+import asyncio
+import base64
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+
+_initial_data = tempfile.TemporaryDirectory(prefix="playbook-studio-tests-")
+os.environ["PS_DATA_DIR"] = _initial_data.name
+
+from fastapi import HTTPException
+
+from app import main
+
+
+def tearDownModule():
+    _initial_data.cleanup()
+
+
+class WorkflowTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        main.DB_PATH = Path(self.directory.name) / "studio.db"
+        main._init_db()
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def test_restart_preserves_playbooks_but_removes_credentials(self):
+        main.save_settings({"onboarding_completed": True, "git_token": "test-token", "ansible_ssh_private_key": "test-key"})
+        main.upsert_session(main.SessionIn(id="one", name="one.yml", path="one.yml", tags=["linux"]))
+
+        main.restart_setup()
+
+        self.assertEqual(main.list_sessions()[0]["tags"], ["linux"])
+        self.assertFalse(main.get_settings()["onboarding_completed"])
+        self.assertFalse(main.get_settings()["has_git_token"])
+        self.assertFalse(main.get_settings()["has_ansible_ssh_private_key"])
+
+    def test_recovery_excludes_urls_and_does_not_generate_keys(self):
+        main.save_settings({"git_repo_url": "https://example.test/a/b.git", "git_token": "test-token"})
+        data = main.recover_stored_tokens()
+        self.assertEqual(data["git_token"], "test-token")
+        self.assertEqual(data["private_key"], "")
+        self.assertNotIn("git_repo_url", data)
+        self.assertNotIn("semaphore_url", data)
+
+    def test_notification_url_migration_and_provider_switch(self):
+        with main._db() as conn:
+            conn.execute("INSERT INTO kv (k, v) VALUES (?, ?)",
+                         ("settings", json.dumps({"notify_type": "apprise", "notify_url": "test://secret"})))
+        main._init_db()
+        self.assertEqual(main._load_settings_raw()["notify_url"], "test://secret")
+        self.assertNotIn("notify_url", main.get_settings())
+        with main._db() as conn:
+            values = [row["v"] for row in conn.execute("SELECT v FROM kv")]
+        self.assertTrue(all("test://secret" not in value for value in values))
+
+        main.save_settings({"notify_type": "pushover", "notify_token": "app-token", "notify_user_key": "user-key"})
+        settings = main._load_settings_raw()
+        self.assertEqual(settings["notify_url"], "")
+        self.assertEqual(settings["notify_token"], "app-token")
+        self.assertEqual(settings["notify_user_key"], "user-key")
+        main.save_settings({"notify_type": "ntfy"})
+        self.assertEqual(main._load_settings_raw()["notify_token"], "")
+        self.assertEqual(main._load_settings_raw()["notify_user_key"], "")
+
+    async def test_settings_and_restart_http_routes(self):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            response = await client.post("/api/settings", json={"onboarding_completed": True, "notify_url": "test://secret"})
+            self.assertEqual(response.status_code, 200)
+            settings = (await client.get("/api/settings")).json()
+            self.assertTrue(settings["has_notify_url"])
+            self.assertNotIn("notify_url", settings)
+            self.assertEqual((await client.post("/api/settings/restart")).status_code, 200)
+            self.assertFalse((await client.get("/api/settings")).json()["onboarding_completed"])
+
+    async def test_import_only_selected_playbooks_without_overwriting(self):
+        main.save_settings({"git_repo_url": "https://example.test/a/b.git", "git_token": "test-token"})
+        main.upsert_session(main.SessionIn(id="existing", name="old", path="existing.yml", yaml="old"))
+        encoded = base64.b64encode(b"- hosts: servers\n  tasks: []\n").decode()
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            async def get(self, url, **kwargs):
+                class Response:
+                    status_code = 200
+
+                    def json(self):
+                        return {"encoding": "base64", "size": 28, "content": encoded}
+
+                return Response()
+
+        with patch.object(main.httpx, "AsyncClient", return_value=FakeClient()):
+            result = await main.import_playbooks(main.ImportPlaybooksIn(paths=["existing.yml", "playbooks/new.yml"]))
+        self.assertEqual(result, {"imported": 1, "skipped": ["existing.yml"]})
+        sessions = {s["path"]: s for s in main.list_sessions()}
+        self.assertEqual(sessions["existing.yml"]["yaml"], "old")
+        self.assertEqual(sessions["playbooks/new.yml"]["target"], "servers")
+        self.assertTrue(sessions["playbooks/new.yml"]["git_pushed"])
+
+    async def test_import_rejects_non_playbooks_without_writing(self):
+        main.save_settings({"git_repo_url": "https://example.test/a/b.git", "git_token": "test-token"})
+        encoded = base64.b64encode(b"foo: bar\n").decode()
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            async def get(self, url, **kwargs):
+                class Response:
+                    status_code = 200
+
+                    def json(self):
+                        return {"encoding": "base64", "size": 9, "content": encoded}
+
+                return Response()
+
+        with patch.object(main.httpx, "AsyncClient", return_value=FakeClient()):
+            with self.assertRaises(HTTPException):
+                await main.import_playbooks(main.ImportPlaybooksIn(paths=["vars.yml"]))
+        self.assertEqual(main.list_sessions(), [])
+
+    async def test_disconnected_generation_cancels_provider_call(self):
+        cancelled = asyncio.Event()
+
+        async def call_ai(*args):
+            try:
+                await asyncio.sleep(10)
+            finally:
+                cancelled.set()
+
+        class Disconnected:
+            async def is_disconnected(self):
+                return True
+
+        with patch.object(main, "_call_ai", call_ai):
+            with self.assertRaises(HTTPException) as error:
+                await main.generate_playbook(main.AiGenerateIn(idea="test", target="all", path="test.yml"), Disconnected())
+        self.assertEqual(error.exception.status_code, 499)
+        self.assertTrue(cancelled.is_set())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -136,6 +136,7 @@
     font-size: 11.5px; cursor: pointer; color: var(--muted);
   }
   .chip:hover { border-color: var(--accent); color: var(--text); }
+  .chip:disabled { opacity: 0.4; cursor: not-allowed; }
 
   .empty-state { flex: 1; display: grid; place-items: center; padding: 32px; }
   .empty-card {
@@ -221,6 +222,7 @@
       <button class="btn btn-sm" id="btnTopCheckUpdates" onclick="checkServicesUpdates(true)" title="Check GitHub for newer Semaphore &amp; Gitea releases now" style="padding:3px 8px;font-size:11px;">Check Updates</button>
       <span class="pill">Mode: <strong id="topModeLabel">Hold my hands</strong></span>
       <span class="pill">AI: <strong id="topAiLabel">OpenAI-Compatible</strong></span>
+      <button class="btn btn-sm btn-danger hidden" id="topStopGenerationBtn" onclick="stopGeneration()">Stop AI Generation</button>
       <span class="pill hidden" id="unsavedPill" style="border-color:var(--warn);color:var(--warn);">Unsaved Settings</span>
     </div>
   </header>
@@ -229,6 +231,7 @@
     <aside class="sidebar">
       <button class="btn btn-primary" onclick="newPlaybook()">+ New Playbook</button>
       <input class="input" id="searchBox" placeholder="Filter saved playbooks..." oninput="renderSessions()" />
+      <select id="tagFilter" onchange="renderSessions()" aria-label="Filter by tag"><option value="">All tags</option></select>
       <div class="session-list" id="sessionList"></div>
 
       <div class="sidebar-footer">
@@ -240,7 +243,7 @@
             <option value="tell-me">Tell me what to do &amp; where</option>
           </select>
         </div>
-        <button class="btn btn-sm" onclick="switchView('wizard')">Getting Started</button>
+        <button class="btn btn-sm" id="gettingStartedBtn" onclick="switchView('wizard')">Getting Started</button>
         <button class="btn btn-sm" onclick="switchView('settings')">Settings</button>
       </div>
     </aside>
@@ -303,6 +306,19 @@
       </div>
 
       <!-- 2. WIZARD -->
+      <div id="view-wizard-complete" class="page-wrap hidden">
+        <div class="view-page">
+          <div class="card" style="border-color:var(--muted);">
+            <div class="card-title">Getting Started - Complete &#10003;</div>
+            <div class="muted">Setup is complete. Change connection settings in Settings, or restart setup if you need to begin again.</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-danger" onclick="document.getElementById('restartSetupModal').classList.remove('hidden')">Restart Setup</button>
+              <button class="btn" onclick="switchView('settings')">See Settings</button>
+              <button class="btn" onclick="openBrandHome()">Go Back</button>
+            </div>
+          </div>
+        </div>
+      </div>
       <div id="view-wizard" class="page-wrap hidden">
         <div class="view-page">
           <div class="card" id="wizSec1">
@@ -422,6 +438,7 @@
               <div style="display:flex;align-items:center;gap:8px;">
                 <span id="aiTestStatusBadge" class="badge hidden"></span>
                 <button class="btn btn-sm" id="testAiBtn" onclick="testAiConnection()">Test AI</button>
+                <button class="btn btn-sm" onclick="cancelSettings()">Cancel</button>
                 <button class="btn btn-sm btn-primary" onclick="persistSettings(false)">Save Settings</button>
               </div>
             </div>
@@ -493,6 +510,10 @@
                   <input class="input" id="setGitRepoName" value="ansible-playbooks" placeholder="ansible-playbooks" />
                   <button type="button" class="btn btn-sm btn-primary" style="white-space:nowrap;" onclick="ensureGiteaRepoFromUi()">Setup / Verify Repo</button>
                 </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button class="btn btn-sm" onclick="openImportPlaybooks()">Import from Gitea</button>
+                  <button class="btn btn-sm" onclick="openTagManager()">Review Playbooks &amp; Tags</button>
+                </div>
               </div>
               <div class="row">
                 <div class="field"><label>Git Repository URL (.git) <span class="badge b-ok hidden" id="gitRepoCheck">✓</span></label><input class="input" id="setGitRepoUrl" placeholder="https://git.example.com/org/playbooks.git" oninput="markUnsaved(); refreshSettingsChecks();" /></div>
@@ -502,16 +523,8 @@
                 <div class="field"><label>Git Write Token <span class="muted" id="gitTokStatus"></span> <span class="badge b-ok hidden" id="gitTokCheck">✓</span></label><input class="input" type="password" id="setGitToken" placeholder="Gitea/GitHub PAT (write:repository)" oninput="markUnsaved()" /></div>
                 <div class="field"><label>Semaphore URL <span class="badge b-ok hidden" id="semUrlCheck">✓</span></label><input class="input" id="setSemUrl" placeholder="http://semaphore.example.com:3000" oninput="markUnsaved(); refreshSettingsChecks();" /></div>
               </div>
-              <div class="row">
-                <div class="field"><label>Semaphore API Token <span class="muted" id="semTokStatus"></span> <span class="badge b-ok hidden" id="semTokCheck">✓</span></label><input class="input" type="password" id="setSemToken" placeholder="Bearer token" oninput="markUnsaved()" /></div>
-                <div class="field">
-                  <label>Recorded Hosts (Semaphore / Gitea) <span class="badge b-ok hidden" id="semHostCheck">✓</span></label>
-                  <div style="display:flex;gap:6px;">
-                    <input class="input" id="setSemHost" placeholder="Semaphore IP" title="Semaphore Host IP" oninput="markUnsaved(); refreshSettingsChecks();" />
-                    <input class="input" id="setGiteaHost" placeholder="Gitea IP" title="Gitea Host IP" oninput="markUnsaved(); refreshSettingsChecks();" />
-                  </div>
-                </div>
-              </div>
+              <div class="field"><label>Semaphore API Token <span class="muted" id="semTokStatus"></span> <span class="badge b-ok hidden" id="semTokCheck">✓</span></label><input class="input" type="password" id="setSemToken" placeholder="Bearer token" oninput="markUnsaved()" /></div>
+              <input type="hidden" id="setSemHost" /><input type="hidden" id="setGiteaHost" />
               <div class="field" style="margin-top:6px;padding-top:8px;border-top:1px solid var(--border);">
                 <label>Default Ansible SSH Key (App-Managed) <span class="badge" id="sshKeyStatusBadge">Not generated</span></label>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
@@ -519,7 +532,7 @@
                   <button class="btn btn-sm" onclick="copyDefaultPublicKey()">Copy Public Key</button>
                   <button class="btn btn-sm" onclick="openSshKeyRecoveryModal()">Recover Private Key</button>
                 </div>
-                <div class="muted" style="font-size:11px;margin-top:4px;">Stored encrypted inside Playbook Studio (accessible only via the app). Automatically added to Semaphore's Key Store in <em>Do it all for me</em> mode.</div>
+                <div class="muted" style="font-size:11px;margin-top:4px;">Stored encrypted in Playbook Studio. Anyone with access to the recovery API can retrieve this key.</div>
               </div>
             </div>
 
@@ -528,25 +541,30 @@
               <div class="row">
                 <div class="field">
                   <label>Notification Target</label>
-                  <select id="setNotifyType" onchange="markUnsaved()">
+                  <select id="setNotifyType" onchange="notificationTypeChanged()">
                     <option value="gotify">Gotify (Combined Summary)</option>
                     <option value="apprise">Apprise</option>
                     <option value="ntfy">ntfy</option>
+                    <option value="pushbullet">Pushbullet</option>
+                    <option value="pushover">Pushover</option>
                     <option value="none">None</option>
                   </select>
                 </div>
-                <div class="field"><label>Notification URL</label><input class="input" id="setNotifyUrl" placeholder="http://gotify.example.com:8080" oninput="markUnsaved()" /></div>
+                <div class="field" id="notifyUrlField"><label>Notification URL <span class="muted" id="notifyUrlStatus"></span></label><input class="input" id="setNotifyUrl" placeholder="http://gotify.example.com:8080" oninput="markUnsaved()" /></div>
               </div>
-              <div class="field"><label>Notification Token <span class="muted" id="notifyTokStatus"></span></label><input class="input" type="password" id="setNotifyToken" placeholder="App token" oninput="markUnsaved()" /></div>
+              <div class="field" id="notifyTokenField"><label><span id="notifyTokenLabel">Notification Token</span> <span class="muted" id="notifyTokStatus"></span></label><input class="input" type="password" id="setNotifyToken" oninput="markUnsaved()" /></div>
+              <div class="field hidden" id="notifyUserKeyField"><label>Pushover User Key <span class="muted" id="notifyUserKeyStatus"></span></label><input class="input" type="password" id="setNotifyUserKey" oninput="markUnsaved()" /></div>
+              <div class="muted">These settings provide context for AI-generated playbooks; review and configure their notification variables before running. Changing providers clears the previous provider's saved URL and credentials.</div>
               <label class="check-row">
                 <input type="checkbox" id="setCloudflare" onchange="markUnsaved()" />
                 <span>Services sit behind Cloudflare Tunnel</span>
                 <span class="tip" title="Adds custom User-Agent so Cloudflare WAF does not block Python requests with 403.">?</span>
               </label>
               <div class="row">
-                <div class="field"><label>Primary NTP Server</label><input class="input" id="setNtp" placeholder="pool.ntp.org" oninput="markUnsaved()" /></div>
-                <div class="field"><label>APT Cache Host:Port</label><input class="input" id="setAptCache" placeholder="10.0.1.23:3142 (optional)" oninput="markUnsaved()" /></div>
+                <div class="field"><label>Primary NTP Server <span class="tip" title="A time server that managed hosts can use to keep their clocks synchronized.">?</span></label><input class="input" id="setNtp" placeholder="pool.ntp.org" oninput="markUnsaved()" /></div>
+                <div class="field"><label>APT Cache Host:Port <span class="tip" title="Optional local caching proxy for Debian and Ubuntu package downloads, for example apt-cacher-ng.">?</span></label><input class="input" id="setAptCache" placeholder="10.0.1.23:3142 (optional)" oninput="markUnsaved()" /></div>
               </div>
+              <label class="check-row"><input type="checkbox" id="setShowNextSteps" onchange="markUnsaved()" /> Show next-step guidance in guided and manual modes</label>
             </div>
           </div>
 
@@ -593,6 +611,42 @@
   </div>
 </div>
 
+<div id="restartSetupModal" class="modal-backdrop hidden">
+  <div class="modal" style="border:2px solid var(--err);">
+    <div class="card-title">Restart Setup?</div>
+    <div>This removes Studio settings, stored tokens and the managed SSH key. Saved playbooks remain. External services, repositories, credentials and installed authorized keys are not deleted or revoked.</div>
+    <div class="muted">Recover the SSH key first if you will need it to access existing hosts. Studio will lose its connections until reconfigured.</div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button class="btn" onclick="document.getElementById('restartSetupModal').classList.add('hidden')">Cancel</button>
+      <button class="btn btn-danger" onclick="restartSetup()">Erase Settings &amp; Restart</button>
+    </div>
+  </div>
+</div>
+
+<div id="tagManagerModal" class="modal-backdrop hidden">
+  <div class="modal" style="max-width:640px;width:92%;max-height:80vh;overflow:auto;">
+    <div class="card-title">Playbook Tags</div>
+    <div class="muted">Comma-separated tags are saved locally in Studio; they do not change your Git repository.</div>
+    <div id="tagManagerList"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button class="btn" onclick="document.getElementById('tagManagerModal').classList.add('hidden')">Cancel</button>
+      <button class="btn btn-primary" onclick="saveTags()">Save Tags</button>
+    </div>
+  </div>
+</div>
+
+<div id="importModal" class="modal-backdrop hidden">
+  <div class="modal" style="max-width:640px;width:92%;max-height:80vh;overflow:auto;">
+    <div class="card-title">Import Playbooks from Gitea</div>
+    <div class="muted">Select Ansible playbooks from the configured repository and branch. Existing local paths are skipped. Repository files are not changed.</div>
+    <div id="importCandidates"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button class="btn" onclick="document.getElementById('importModal').classList.add('hidden')">Cancel</button>
+      <button class="btn btn-primary" id="importBtn" onclick="importSelectedPlaybooks()">Import Selected</button>
+    </div>
+  </div>
+</div>
+
 <div id="serviceHealthModal" class="modal-backdrop hidden">
   <div class="modal" style="max-width:620px;width:92%;">
     <div class="card-title" id="svcHealthTitle">Service Health</div>
@@ -609,7 +663,7 @@
 <div id="sshKeyRecoveryModal" class="modal-backdrop hidden">
   <div class="modal" style="max-width:640px;width:92%;">
     <div class="card-title">Default Ansible SSH Key Recovery</div>
-    <div class="muted">This key is stored Fernet-encrypted in Playbook Studio and is only accessible through the app. Use it when provisioning new targets or re-importing into Semaphore.</div>
+    <div class="muted">This key is stored encrypted in Playbook Studio. Anyone with access to the recovery API can retrieve it.</div>
     <div class="field">
       <label>Public Key (add to target <code>~/.ssh/authorized_keys</code>)</label>
       <textarea class="input" id="recPubKey" rows="2" readonly style="font-family:monospace;font-size:11px;"></textarea>
@@ -631,13 +685,6 @@
     <div class="card-title">Stored Tokens &amp; Credentials Recovery</div>
     <div class="muted">Tokens are stored Fernet-encrypted in Playbook Studio and retained for reuse when configuring new services.</div>
     <div class="field">
-      <label>Git Repository URL</label>
-      <div style="display:flex;gap:6px;">
-        <input class="input" id="recGitRepoUrl" readonly />
-        <button class="btn btn-sm" onclick="copyRecoveredKey('recGitRepoUrl', 'Git Repo URL')">Copy</button>
-      </div>
-    </div>
-    <div class="field">
       <label>Git Write Token (PAT)</label>
       <div style="display:flex;gap:6px;">
         <input class="input" id="recGitToken" readonly style="font-family:monospace;" />
@@ -645,17 +692,14 @@
       </div>
     </div>
     <div class="field">
-      <label>Semaphore URL</label>
-      <div style="display:flex;gap:6px;">
-        <input class="input" id="recSemUrl" readonly />
-        <button class="btn btn-sm" onclick="copyRecoveredKey('recSemUrl', 'Semaphore URL')">Copy</button>
-      </div>
-    </div>
-    <div class="field">
       <label>Semaphore API Token</label>
       <div style="display:flex;gap:6px;">
         <input class="input" id="recSemToken" readonly style="font-family:monospace;" />
         <button class="btn btn-sm" onclick="copyRecoveredKey('recSemToken', 'Semaphore API Token')">Copy</button>
+      </div>
+      <div id="recManagedKeys" class="hidden">
+        <div class="field"><label>Managed Public Key</label><textarea class="input" id="recTokenPubKey" rows="2" readonly></textarea></div>
+        <div class="field"><label>Managed Private Key</label><textarea class="input" id="recTokenPrivKey" rows="6" readonly></textarea></div>
       </div>
     </div>
     <div style="display:flex;gap:8px;justify-content:flex-end;">
@@ -785,6 +829,11 @@ let rightTab = "yaml";
 let currentView = "blank";
 let pendingDeleteId = null;
 let lintTimer = null;
+let settingsDirty = false;
+let onboardingCompleted = false;
+let historyReady = false;
+let generationController = null;
+let generationSessionId = null;
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
@@ -843,7 +892,11 @@ async function initApp() {
   }
 }
 
-function loadSettingsToUi(s) {
+function loadSettingsToUi(s, restoreWizard = true) {
+  onboardingCompleted = !!s.onboarding_completed;
+  document.getElementById("gettingStartedBtn").textContent = onboardingCompleted ? "Getting Started ✓ Complete" : "Getting Started";
+  document.getElementById("gettingStartedBtn").style.color = onboardingCompleted ? "var(--muted)" : "";
+  for (const id of ["setAiKey", "setGitToken", "setSemToken", "setNotifyUrl", "setNotifyToken", "setNotifyUserKey"]) document.getElementById(id).value = "";
   document.getElementById("setTitle").value = s.title || "Playbook Studio";
   document.getElementById("setTheme").value = s.theme || "amber";
   document.getElementById("setDensity").value = s.density || "comfortable";
@@ -868,40 +921,82 @@ function loadSettingsToUi(s) {
     if (parsedName) repoNameEl.value = parsedName;
   }
   document.getElementById("setNotifyType").value = s.notify_type || "gotify";
-  document.getElementById("setNotifyUrl").value = s.notify_url || "";
   document.getElementById("setCloudflare").checked = !!s.behind_cloudflare;
   document.getElementById("setNtp").value = s.ntp_server || "pool.ntp.org";
   document.getElementById("setAptCache").value = s.apt_cache_host || "";
+  document.getElementById("setShowNextSteps").checked = s.show_next_steps !== false;
   document.getElementById("aiKeyStatus").textContent = s.has_ai_api_key ? "(saved ✓)" : "(not set)";
   document.getElementById("gitTokStatus").textContent = s.has_git_token ? "(saved ✓)" : "(not set)";
   document.getElementById("semTokStatus").textContent = s.has_semaphore_token ? "(saved ✓)" : "(not set)";
   document.getElementById("notifyTokStatus").textContent = s.has_notify_token ? "(saved ✓)" : "(not set)";
+  document.getElementById("notifyUrlStatus").textContent = s.has_notify_url ? "(saved ✓)" : "(not set)";
+  document.getElementById("notifyUserKeyStatus").textContent = s.has_notify_user_key ? "(saved ✓)" : "(not set)";
+  updateNotificationFields();
   refreshSettingsChecks(s);
   applyAppearance(false);
   if (s.accent && s.accent !== "#e09132") applyCustomAccent(false);
   syncMode(s.mode || "hold-hands", false);
-  if (s.wizard_state && typeof s.wizard_state === "object") {
+  if (restoreWizard && s.wizard_state && typeof s.wizard_state === "object") {
     applyWizardStateToUi(s.wizard_state);
+    document.getElementById("setGitRepoUrl").value = s.git_repo_url || "";
+    document.getElementById("setSemUrl").value = s.semaphore_url || "";
+    document.getElementById("setSemHost").value = s.semaphore_host || "";
+    document.getElementById("setGiteaHost").value = s.gitea_host || "";
+    refreshSettingsChecks();
   }
+  settingsDirty = false;
+  document.getElementById("unsavedPill").classList.add("hidden");
 }
 
 function openBrandHome() { switchView(activeSession() ? "studio" : "blank"); }
 function closeActivePlaybook() {
+  if (!confirmLeaveSettings()) return;
   draftSession = null;
   activeId = null;
   renderSessions();
   switchView("blank");
 }
 
-function switchView(v) {
+function confirmLeaveSettings() {
+  if (currentView !== "settings" || !settingsDirty) return true;
+  if (!window.confirm("You have unsaved settings. Leave and discard your changes?")) return false;
+  loadSettingsToUi(cachedSettingsMeta);
+  return true;
+}
+
+function cancelSettings() {
+  loadSettingsToUi(cachedSettingsMeta);
+  toast("Unsaved settings discarded.");
+}
+
+window.addEventListener("beforeunload", event => {
+  if (settingsDirty) { event.preventDefault(); event.returnValue = ""; }
+});
+window.addEventListener("popstate", event => {
+  const destination = event.state?.studioView || "blank";
+  if (!confirmLeaveSettings()) {
+    history.pushState({ studioView: currentView }, "");
+    return;
+  }
+  switchView(destination, false);
+});
+
+function switchView(v, recordHistory = true) {
+  if (v !== currentView && !confirmLeaveSettings()) return false;
+  if (v === "studio" && !activeSession()) v = "blank";
+  if (recordHistory && v !== currentView) {
+    if (!historyReady) { history.replaceState({ studioView: currentView }, ""); historyReady = true; }
+    history.pushState({ studioView: v }, "");
+  }
   currentView = v;
-  ["blank", "studio", "wizard", "settings"].forEach(k => document.getElementById("view-" + k).classList.toggle("hidden", k !== v));
-  if (v === "wizard") renderWizardOutputs();
+  ["blank", "studio", "wizard", "settings"].forEach(k => document.getElementById("view-" + k).classList.toggle("hidden", k !== v || (k === "wizard" && onboardingCompleted)));
+  document.getElementById("view-wizard-complete").classList.toggle("hidden", v !== "wizard" || !onboardingCompleted);
+  if (v === "wizard" && !onboardingCompleted) renderWizardOutputs();
   else {
     clearWizardTourHighlights();
     document.getElementById("wizardTourBar")?.classList.add("hidden");
   }
-  if (v === "studio" && !activeSession()) switchView("blank");
+  return true;
 }
 
 function setStep(n) {
@@ -919,9 +1014,14 @@ function setRightTab(t) {
 
 function renderSessions() {
   const q = document.getElementById("searchBox").value.toLowerCase();
+  const filter = document.getElementById("tagFilter");
+  const previous = filter.value;
+  const tags = [...new Set(sessions.flatMap(s => s.tags || []))].sort((a, b) => a.localeCompare(b));
+  filter.innerHTML = '<option value="">All tags</option>' + tags.map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
+  filter.value = tags.includes(previous) ? previous : "";
   const el = document.getElementById("sessionList");
   el.innerHTML = sessions
-    .filter(s => s.name.toLowerCase().includes(q) || s.category.toLowerCase().includes(q))
+    .filter(s => (!filter.value || (s.tags || []).includes(filter.value)) && (s.name.toLowerCase().includes(q) || s.category.toLowerCase().includes(q) || (s.tags || []).some(t => t.toLowerCase().includes(q))))
     .map(s => `
       <div class="session-item ${s.id === activeId ? "active" : ""}" onclick="selectSession('${esc(s.id)}')">
         <div class="session-title">
@@ -929,11 +1029,60 @@ function renderSessions() {
           <button class="btn-icon" title="Delete playbook" onclick="event.stopPropagation();openDeleteModal('${esc(s.id)}')">🗑</button>
         </div>
         <div class="session-meta"><span>${esc(s.category)}</span><span>${s.git_pushed ? "git" : "local"}</span></div>
+        ${(s.tags || []).length ? `<div class="muted">${esc(s.tags.join(", "))}</div>` : ""}
       </div>
     `).join("");
 }
 
+function openTagManager() {
+  document.getElementById("tagManagerList").innerHTML = sessions.map((s, i) =>
+    `<div class="field" style="margin:10px 0"><label>${esc(s.name)} (${esc(s.path)})</label><input class="input" data-tag-index="${i}" value="${esc((s.tags || []).join(", "))}" placeholder="linux, updates" /></div>`
+  ).join("") || '<div class="muted">No saved playbooks.</div>';
+  document.getElementById("tagManagerModal").classList.remove("hidden");
+}
+
+async function openImportPlaybooks() {
+  if (settingsDirty) { toast("Save or cancel your settings before importing."); return; }
+  try {
+    const data = await apiJson("/api/git/import-candidates");
+    document.getElementById("importCandidates").innerHTML = data.paths.map(path =>
+      `<label class="check-row" style="margin:6px 0"><input type="checkbox" class="import-choice" value="${esc(path)}" /> ${esc(path)}</label>`
+    ).join("") || '<div class="muted">No YAML files found on this branch.</div>';
+    document.getElementById("importModal").classList.remove("hidden");
+  } catch (e) { toast("Could not list Gitea files: " + e.message); }
+}
+
+async function importSelectedPlaybooks() {
+  const paths = [...document.querySelectorAll(".import-choice:checked")].map(el => el.value);
+  if (!paths.length) { toast("Select at least one playbook."); return; }
+  const btn = document.getElementById("importBtn");
+  btn.disabled = true;
+  try {
+    const result = await apiJson("/api/git/import", { method: "POST", body: JSON.stringify({ paths }) });
+    sessions = await apiJson("/api/sessions");
+    renderSessions();
+    document.getElementById("importModal").classList.add("hidden");
+    toast(`Imported ${result.imported} playbook(s); ${result.skipped.length} existing path(s) skipped.`);
+  } catch (e) { toast("Import failed: " + e.message); }
+  finally { btn.disabled = false; }
+}
+
+async function saveTags() {
+  try {
+    for (const input of document.querySelectorAll("[data-tag-index]")) {
+      const session = sessions[Number(input.dataset.tagIndex)];
+      const tags = [...new Set(input.value.split(",").map(t => t.trim()).filter(Boolean))];
+      await apiJson("/api/sessions", { method: "POST", body: JSON.stringify({ ...session, tags }) });
+      session.tags = tags;
+    }
+    renderSessions();
+    document.getElementById("tagManagerModal").classList.add("hidden");
+    toast("Tags saved.");
+  } catch (e) { renderSessions(); toast("Some tags may not have saved: " + e.message); }
+}
+
 function selectSession(id) {
+  if (!confirmLeaveSettings()) return;
   draftSession = null;
   activeId = id;
   switchView("studio");
@@ -944,6 +1093,7 @@ function selectSession(id) {
 }
 
 function newPlaybook() {
+  if (!confirmLeaveSettings()) return;
   const id = "pb-" + Date.now();
   draftSession = {
     id,
@@ -968,19 +1118,18 @@ function newPlaybook() {
   renderChat();
 }
 
-async function saveCurrentSession(showToast = false) {
-  const s = activeSession();
-  if (!s) return;
-  if (draftSession && s.id === draftSession.id) {
-    sessions.unshift(draftSession);
-    draftSession = null;
-  }
-  renderSessions();
+async function saveCurrentSession(showToast = false, s = activeSession()) {
+  if (!s) return false;
   try {
     await apiJson("/api/sessions", { method: "POST", body: JSON.stringify(s) });
+    if (!sessions.some(item => item.id === s.id)) sessions.unshift(s);
+    if (draftSession && s.id === draftSession.id) draftSession = null;
+    renderSessions();
     if (showToast) toast("Playbook session saved.");
+    return true;
   } catch (e) {
-    if (showToast) toast("Save failed: " + e.message);
+    toast("Save failed: " + e.message);
+    return false;
   }
 }
 
@@ -1001,6 +1150,7 @@ function closeDeleteModal() {
 async function confirmDelete(deleteGit) {
   if (!pendingDeleteId) return;
   const id = pendingDeleteId;
+  if (generationSessionId === id) stopGeneration();
   closeDeleteModal();
   try {
     await apiJson(`/api/sessions/${encodeURIComponent(id)}?delete_git=${deleteGit}`, { method: "DELETE" });
@@ -1040,12 +1190,22 @@ function onIdeaInput(val) {
     document.getElementById("activePathLabel").textContent = s.path;
   }
   const detected = detectHostsFromIdea(val);
-  const existingMap = new Map((s.detected_hosts || []).map(h => [h.name, h.ip]));
-  s.detected_hosts = detected.map(name => ({ name, ip: existingMap.get(name) || "" }));
+  const existing = s.detected_hosts || [];
+  const existingNames = new Set(existing.map(h => h.name.toLowerCase()));
+  s.detected_hosts = existing.concat(detected.filter(name => !existingNames.has(name.toLowerCase())).map(name => ({ name, ip: "" })));
   if (detected.length > 0 && s.target === "custom_hosts") {
     s.target = "custom_" + detected[0].replace(/[^a-zA-Z0-9]/g, "_").toLowerCase();
+    const select = document.getElementById("inventoryGroupSelect");
+    if (select) {
+      const option = document.createElement("option");
+      option.value = s.target;
+      option.textContent = s.target;
+      select.add(option, select.options.length - 1);
+      select.value = s.target;
+    }
   }
   renderDetectedHostInputs();
+  document.querySelectorAll(".starter-chip").forEach(chip => { chip.disabled = !!val.trim(); });
   if (rightTab === "setup") renderRightPane();
 }
 
@@ -1053,17 +1213,20 @@ function renderDetectedHostInputs() {
   const box = document.getElementById("detectedHostsBox");
   const s = activeSession();
   if (!box || !s) return;
-  if (!s.detected_hosts || s.detected_hosts.length === 0) { box.innerHTML = ""; return; }
   box.innerHTML = `
-    <div class="field" style="border-top:1px solid var(--border);padding-top:10px;">
-      <label>Hosts Mentioned in Description — Enter IP Addresses for Inventory</label>
-      ${s.detected_hosts.map((h, i) => `
-        <div class="row" style="align-items:center;">
+    <details class="field" open style="border-top:1px solid var(--border);padding-top:10px;">
+      <summary>Inventory Hosts (${(s.detected_hosts || []).length})</summary>
+      ${(s.detected_hosts || []).map((h, i) => `
+        <div style="display:flex;gap:8px;align-items:center;margin-top:8px;">
           <input class="input" value="${esc(h.name)}" onchange="updateHostEntry(${i}, 'name', this.value)" />
           <input class="input" placeholder="e.g. 192.168.10.${20 + i}" value="${esc(h.ip)}" oninput="updateHostEntry(${i}, 'ip', this.value)" />
+          <button class="btn btn-sm" onclick="removeHost(${i})" title="Remove host">×</button>
         </div>`).join("")}
-    </div>`;
+      <button class="btn btn-sm" style="margin-top:8px;" onclick="addHost()">+ Add Host</button>
+    </details>`;
 }
+function addHost() { activeSession().detected_hosts.push({ name: "", ip: "" }); renderDetectedHostInputs(); }
+function removeHost(idx) { activeSession().detected_hosts.splice(idx, 1); renderDetectedHostInputs(); if (rightTab === "setup") renderRightPane(); }
 function updateHostEntry(idx, key, val) {
   const s = activeSession();
   if (!s?.detected_hosts[idx]) return;
@@ -1088,17 +1251,22 @@ function renderStep() {
         <div class="field">
           <label>Quick Starter Ideas</label>
           <div class="chips">
-            <span class="chip" onclick="applyChip('Update Debian and Ubuntu hosts with firmware and kernel checks and send one summary')">APT + Firmware Updater</span>
-            <span class="chip" onclick="applyChip('Pull and update :latest Docker Compose stacks on docker-01 and docker-02 and verify health')">Docker :latest Updater</span>
-            <span class="chip" onclick="applyChip('Harden SSH PermitRootLogin and scan ports before enabling UFW on app-01')">SSH &amp; UFW Hardening</span>
-            <span class="chip" onclick="applyChip('Bootstrap ansible user, sudoers, SSH key, APT cache, and Chrony on new-vm-01')">New Host Bootstrap</span>
+            <button class="chip starter-chip" ${s.idea.trim() ? "disabled" : ""} onclick="applyChip('Update Debian and Ubuntu hosts with firmware and kernel checks and send one summary')">APT + Firmware Updater</button>
+            <button class="chip starter-chip" ${s.idea.trim() ? "disabled" : ""} onclick="applyChip('Pull and update :latest Docker Compose stacks on docker-01 and docker-02 and verify health')">Docker :latest Updater</button>
+            <button class="chip starter-chip" ${s.idea.trim() ? "disabled" : ""} onclick="applyChip('Harden SSH PermitRootLogin and scan ports before enabling UFW on app-01')">SSH &amp; UFW Hardening</button>
+            <button class="chip starter-chip" ${s.idea.trim() ? "disabled" : ""} onclick="applyChip('Bootstrap ansible user, sudoers, SSH key, APT cache, and Chrony on new-vm-01')">New Host Bootstrap</button>
           </div>
         </div>
         <div class="row">
           <div class="field"><label>Playbook Filename (auto-generated, editable)</label><input class="input" id="step1Filename" value="${esc(s.name)}" oninput="activeSession().customFileEdited=true;updateField('name', this.value)" /></div>
           <div class="field"><label>Repo File Path</label><input class="input" id="step1Path" value="${esc(s.path)}" oninput="updateField('path', this.value)" /></div>
         </div>
-        <div class="field"><label>Target Inventory Group Name</label><input class="input" value="${esc(s.target)}" oninput="updateField('target', this.value)" /></div>
+        <div class="field"><label>Target Inventory Group <span class="tip" title="An inventory group is a collection of hosts, not an individual device name.">?</span></label>
+          <select id="inventoryGroupSelect" onchange="selectInventoryGroup(this.value)">
+            ${[...new Set([s.target, ...sessions.map(item => item.target)].filter(Boolean))].map(group => `<option value="${esc(group)}" ${group === s.target ? "selected" : ""}>${esc(group)}</option>`).join("")}
+            <option value="__new__">+ Add new group</option>
+          </select>
+        </div>
         <div id="detectedHostsBox"></div>
         <div style="display:flex;justify-content:flex-end;">
           <button class="btn btn-primary" onclick="saveAndNextStep1()">Save &amp; Next →</button>
@@ -1118,7 +1286,8 @@ function renderStep() {
         <label class="check-row"><input type="checkbox" ${sp.summaryNotify ? "checked" : ""} onchange="toggleSpec('summaryNotify', this.checked)" /> Send single combined notification summary <span class="tip" title="Posts one combined summary card from localhost instead of one alert per host.">?</span></label>
         <div style="display:flex;justify-content:space-between;">
           <button class="btn" onclick="setStep(1)">← Back</button>
-          <button class="btn btn-primary" id="genPlaybookBtn" onclick="generatePlaybookAi()">Generate Playbook &amp; Next →</button>
+          <div><button class="btn btn-danger hidden" id="stopGenerationBtn" onclick="stopGeneration()">Stop</button>
+          <button class="btn btn-primary" id="genPlaybookBtn" onclick="generatePlaybookAi()">Generate Playbook &amp; Next →</button></div>
         </div>
       </div>`;
   } else if (activeStep === 3) {
@@ -1128,9 +1297,9 @@ function renderStep() {
         <div class="card-title">Step 3 — Ansible / Semaphore Setup <span class="badge b-warn">${esc(modeLabel)}</span></div>
         <div class="muted">${esc(s.prerequisites || "Ensure your Variable Group, Key Store, and Inventory include the required SSH user and tokens.")}</div>
         <pre class="mini">Variable Group (Extra Variables):
-  NOTIFY_URL, APT_CACHE_HOST, NTP_SERVER
-Variable Group (Secrets):
-  NOTIFY_TOKEN, GIT_TOKEN
+  APT_CACHE_HOST, NTP_SERVER
+Variable Group (Secrets, when needed):
+  NOTIFY_URL, NOTIFY_TOKEN${document.getElementById("setNotifyType").value === "pushover" ? ", NOTIFY_USER_KEY" : ""}, GIT_TOKEN
 Environment Variables:
   ANSIBLE_REMOTE_USER=${esc(document.getElementById("setAnsibleUser").value || "ansible")}
   ANSIBLE_SSH_ARGS="-o ServerAliveInterval=30 -o ServerAliveCountMax=3"
@@ -1150,6 +1319,12 @@ Environment Variables:
           <button class="btn btn-primary" onclick="pushToGit()">Push ${esc(s.path)} to Git</button>
           <button class="btn" onclick="downloadYaml()">Download .yml</button>
         </div>
+        ${(mode === "do-it-all" || document.getElementById("setShowNextSteps").checked) ? `<div class="card">
+          <div class="card-title">Next Steps</div>
+          <div>Review and lint the YAML and inventory. Push the playbook to the configured Git branch before running it in Semaphore, or download it for the Ansible CLI.</div>
+          <div>In Semaphore, verify the project, repository, inventory, SSH key and variable group. Add any required values and secrets there, then create or review a task template and run it only when ready.</div>
+          ${s.prerequisites ? `<div style="white-space:pre-wrap;">${esc(s.prerequisites)}</div>` : ""}
+        </div>` : ""}
         <div style="display:flex;justify-content:flex-start;">
           <button class="btn" onclick="setStep(3)">← Back</button>
         </div>
@@ -1158,36 +1333,47 @@ Environment Variables:
 }
 
 async function saveAndNextStep1() {
-  await saveCurrentSession(false);
-  setStep(2);
+  if (await saveCurrentSession(false)) setStep(2);
 }
 
 async function generatePlaybookAi() {
   const s = activeSession();
+  if (!s || generationController) return;
+  const controller = new AbortController();
+  generationController = controller;
+  generationSessionId = s.id;
   const btn = document.getElementById("genPlaybookBtn");
+  const stop = document.getElementById("stopGenerationBtn");
+  const topStop = document.getElementById("topStopGenerationBtn");
   btn.disabled = true;
   btn.textContent = "Generating...";
+  stop.classList.remove("hidden");
+  topStop.classList.remove("hidden");
   try {
     const res = await apiJson("/api/ai/generate-playbook", {
       method: "POST",
+      signal: controller.signal,
       body: JSON.stringify({
         idea: s.idea, target: s.target, path: s.path,
         specifics: s.specifics, detected_hosts: s.detected_hosts || []
       })
     });
+    if (controller.signal.aborted) return;
     if (res.yaml) s.yaml = res.yaml;
     if (res.prerequisites) s.prerequisites = res.prerequisites;
     s.chat.push({ role: "ai", text: res.summary || "Generated playbook from Step 1 & Step 2." });
-    await saveCurrentSession(false);
-    renderRightPane();
-    renderChat();
-    setStep(3);
+    if (!await saveCurrentSession(false, s)) return;
+    if (activeSession() === s) { renderRightPane(); renderChat(); setStep(3); }
   } catch (e) {
-    toast("AI generation skipped/failed: " + e.message);
-    setStep(3);
+    toast(e.name === "AbortError" ? "AI generation stopped." : "AI generation failed: " + e.message);
   } finally {
+    generationController = null;
+    generationSessionId = null;
+    stop.classList.add("hidden");
+    topStop.classList.add("hidden");
     if (btn) { btn.disabled = false; btn.textContent = "Generate Playbook & Next →"; }
   }
+  function stopGeneration() { generationController?.abort(); }
 }
 
 function updateField(k, v) {
@@ -1198,6 +1384,16 @@ function updateField(k, v) {
   if (rightTab === "setup") renderRightPane();
 }
 function toggleSpec(k, v) { activeSession().specifics[k] = v; }
+function selectInventoryGroup(value) {
+  if (value === "__new__") {
+    const name = window.prompt("New inventory group name (letters, numbers, and underscores):");
+    if (name === null) { renderStep(); return; }
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) { toast("Enter a valid inventory group name."); renderStep(); return; }
+    value = name;
+  }
+  updateField("target", value);
+  renderStep();
+}
 function applyChip(txt) { onIdeaInput(txt); renderStep(); }
 
 function renderRightPane() {
@@ -1501,10 +1697,11 @@ async function copyRecoveredKey(elId, label) {
 async function openTokenRecoveryModal() {
   try {
     const res = await apiJson("/api/tokens/recover");
-    document.getElementById("recGitRepoUrl").value = res.git_repo_url || "(not set)";
     document.getElementById("recGitToken").value = res.git_token || "(not set)";
-    document.getElementById("recSemUrl").value = res.semaphore_url || "(not set)";
     document.getElementById("recSemToken").value = res.semaphore_token || "(not set)";
+    document.getElementById("recManagedKeys").classList.toggle("hidden", !res.private_key && !res.public_key);
+    document.getElementById("recTokenPubKey").value = res.public_key || "";
+    document.getElementById("recTokenPrivKey").value = res.private_key || "";
     document.getElementById("tokenRecoveryModal").classList.remove("hidden");
   } catch (e) {
     toast("Token recovery failed: " + e.message);
@@ -1512,6 +1709,7 @@ async function openTokenRecoveryModal() {
 }
 
 async function autoConfigureExisting(silent = false, force = false) {
+  if (currentView === "settings" && settingsDirty) { toast("Save or cancel your settings before auto-configuring."); return; }
   if (!silent && !force && (cachedSettingsMeta.has_semaphore_token || cachedSettingsMeta.has_git_token)) {
     document.getElementById("autoConfigureConfirmModal").classList.remove("hidden");
     return;
@@ -1869,10 +2067,10 @@ function applyWizardStateToUi(st) {
 
 async function saveWizardConfig() {
   syncHostsFromWizard();
-  await persistSettings(true, false);
+  if (!await persistSettings(true, false)) return;
   try {
     await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ wizard_state: collectWizardState() }) });
-  } catch {}
+  } catch (e) { toast("Wizard save failed: " + e.message); return; }
   toast("Wizard configuration (Sections 1–5) saved (passwords not stored).");
 }
 
@@ -2292,10 +2490,10 @@ function setDiscoveredAi(url, btnEl = null) {
 
 async function saveWizardAndContinue() {
   syncHostsFromWizard();
-  await persistSettings(false, true);
+  if (!await persistSettings(false, true)) return;
   try {
     await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ wizard_state: collectWizardState() }) });
-  } catch {}
+  } catch (e) { toast("Wizard save failed: " + e.message); return; }
   if (document.getElementById("wizMode")?.value === "do-it-all") {
     await autoConfigureExisting(true);
   }
@@ -2351,17 +2549,44 @@ function onAiFlavorChange(dirty = true) {
 }
 
 function markUnsaved() {
+  settingsDirty = true;
   document.getElementById("unsavedPill").classList.remove("hidden");
 }
 
-async function persistSettings(silent = false, completeOnboarding = true) {
+function updateNotificationFields() {
+  const type = document.getElementById("setNotifyType").value;
+  const examples = { gotify: "https://gotify.example.com", ntfy: "https://ntfy.sh/my-topic", apprise: "Apprise service URL (e.g. discord://webhook_id/webhook_token)" };
+  document.getElementById("notifyUrlField").classList.toggle("hidden", !["gotify", "ntfy", "apprise"].includes(type));
+  document.getElementById("notifyTokenField").classList.toggle("hidden", !["gotify", "ntfy", "pushbullet", "pushover"].includes(type));
+  document.getElementById("notifyUserKeyField").classList.toggle("hidden", type !== "pushover");
+  document.getElementById("setNotifyUrl").placeholder = examples[type] || "";
+  document.getElementById("notifyTokenLabel").textContent = ({ gotify: "Application Token", ntfy: "Access Token (optional)", pushbullet: "Access Token", pushover: "Application API Token" })[type] || "Notification Token";
+}
+function notificationTypeChanged() {
+  for (const id of ["setNotifyUrl", "setNotifyToken", "setNotifyUserKey"]) document.getElementById(id).value = "";
+  const same = document.getElementById("setNotifyType").value === cachedSettingsMeta.notify_type;
+  document.getElementById("notifyUrlStatus").textContent = same && cachedSettingsMeta.has_notify_url ? "(saved ✓)" : "(not set)";
+  document.getElementById("notifyTokStatus").textContent = same && cachedSettingsMeta.has_notify_token ? "(saved ✓)" : "(not set)";
+  document.getElementById("notifyUserKeyStatus").textContent = same && cachedSettingsMeta.has_notify_user_key ? "(saved ✓)" : "(not set)";
+  updateNotificationFields();
+  markUnsaved();
+}
+
+async function restartSetup() {
+  try {
+    await apiJson("/api/settings/restart", { method: "POST" });
+    settingsDirty = false;
+    location.reload();
+  } catch (e) { toast("Restart failed: " + e.message); }
+}
+
+async function persistSettings(silent = false, completeOnboarding = false) {
   const payload = {
     title: document.getElementById("setTitle").value || "Playbook Studio",
     theme: document.getElementById("setTheme").value,
     density: document.getElementById("setDensity").value,
     accent: document.getElementById("setAccent").value,
     mode: document.getElementById("sideMode").value,
-    onboarding_completed: completeOnboarding,
     ansible_user: document.getElementById("setAnsibleUser").value || "root",
     ansible_port: Number(document.getElementById("setAnsiblePort").value) || 22,
     ai_flavor: document.getElementById("setAiFlavor").value,
@@ -2374,33 +2599,34 @@ async function persistSettings(silent = false, completeOnboarding = true) {
     semaphore_host: document.getElementById("setSemHost").value,
     gitea_host: document.getElementById("setGiteaHost").value,
     notify_type: document.getElementById("setNotifyType").value,
-    notify_url: document.getElementById("setNotifyUrl").value,
     behind_cloudflare: document.getElementById("setCloudflare").checked,
     ntp_server: document.getElementById("setNtp").value,
     apt_cache_host: document.getElementById("setAptCache").value,
+    show_next_steps: document.getElementById("setShowNextSteps").checked,
   };
+  if (completeOnboarding) payload.onboarding_completed = true;
   const aiK = document.getElementById("setAiKey").value; if (aiK) payload.ai_api_key = aiK;
   const gitT = document.getElementById("setGitToken").value; if (gitT) payload.git_token = gitT;
   const semT = document.getElementById("setSemToken").value; if (semT) payload.semaphore_token = semT;
   const notT = document.getElementById("setNotifyToken").value; if (notT) payload.notify_token = notT;
+  const notifyUrl = document.getElementById("setNotifyUrl").value; if (notifyUrl) payload.notify_url = notifyUrl;
+  const notifyUser = document.getElementById("setNotifyUserKey").value; if (notifyUser) payload.notify_user_key = notifyUser;
 
   try {
     await apiJson("/api/settings", { method: "POST", body: JSON.stringify(payload) });
-    document.getElementById("unsavedPill").classList.add("hidden");
     const fresh = await apiJson("/api/settings");
-    document.getElementById("aiKeyStatus").textContent = fresh.has_ai_api_key ? "(saved ✓)" : "(not set)";
-    document.getElementById("gitTokStatus").textContent = fresh.has_git_token ? "(saved ✓)" : "(not set)";
-    document.getElementById("semTokStatus").textContent = fresh.has_semaphore_token ? "(saved ✓)" : "(not set)";
-    document.getElementById("notifyTokStatus").textContent = fresh.has_notify_token ? "(saved ✓)" : "(not set)";
-    refreshSettingsChecks(fresh);
+    loadSettingsToUi(fresh, currentView !== "wizard");
     checkServicesHealth(false);
     if (!silent) toast("Settings saved.");
+    return true;
   } catch (e) {
-    if (!silent) toast("Save failed: " + e.message);
+    toast("Save failed: " + e.message);
+    return false;
   }
 }
 
 async function testAiConnection() {
+  if (settingsDirty) { toast("Save or cancel your settings before testing."); return; }
   const btn = document.getElementById("testAiBtn");
   const badge = document.getElementById("aiTestStatusBadge");
   btn.disabled = true;
@@ -2409,7 +2635,6 @@ async function testAiConnection() {
   badge.textContent = "Connecting...";
   badge.classList.remove("hidden");
 
-  await persistSettings(true);
   try {
     const res = await apiJson("/api/ai/test", { method: "POST" });
     badge.className = "badge b-ok";
@@ -2426,7 +2651,7 @@ async function testAiConnection() {
 }
 
 async function testSemaphoreConnection() {
-  await persistSettings(true);
+  if (settingsDirty) { toast("Save or cancel your settings before testing."); return; }
   try {
     const res = await apiJson("/api/semaphore/test", { method: "POST" });
     checkServicesHealth(false);
@@ -2438,7 +2663,7 @@ async function testSemaphoreConnection() {
 }
 
 async function testGiteaConnection() {
-  await persistSettings(true);
+  if (settingsDirty) { toast("Save or cancel your settings before testing."); return; }
   try {
     const res = await apiJson("/api/git/test", { method: "POST" });
     checkServicesHealth(false);
@@ -2450,7 +2675,7 @@ async function testGiteaConnection() {
 }
 
 async function ensureGiteaRepoFromUi() {
-  await persistSettings(true, false);
+  if (settingsDirty) { toast("Save or cancel your settings before configuring the repository."); return; }
   const inlineName = document.getElementById("setGitRepoName")?.value.trim();
   const existingUrl = document.getElementById("setGitRepoUrl")?.value.trim() || "";
   const repoName = inlineName || existingUrl.split("/").pop()?.replace(/\.git$/i, "") || document.getElementById("wizGitRepoName")?.value.trim() || "ansible-playbooks";
@@ -2484,7 +2709,13 @@ async function applyAppearance(autoSave = false) {
           accent: "#e09132"
         })
       });
-    } catch {}
+      Object.assign(cachedSettingsMeta, {
+        title: document.getElementById("setTitle").value || "Playbook Studio",
+        theme: document.getElementById("setTheme").value,
+        density: document.getElementById("setDensity").value,
+        accent: "#e09132"
+      });
+    } catch (e) { toast("Appearance save failed: " + e.message); }
   }
 }
 
@@ -2492,7 +2723,10 @@ async function applyCustomAccent(autoSave = false) {
   const c = document.getElementById("setAccent").value;
   document.documentElement.style.setProperty("--accent", c);
   if (autoSave) {
-    try { await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ accent: c }) }); } catch {}
+    try {
+      await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ accent: c }) });
+      cachedSettingsMeta.accent = c;
+    } catch (e) { toast("Accent save failed: " + e.message); }
   }
 }
 

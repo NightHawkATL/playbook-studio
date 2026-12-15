@@ -48,6 +48,7 @@ The interface features an industrial 3-zone layout: an Apprise-style session man
 ```
 
 - **Step 1 (Idea & Targets)**: Describe your playbook goal in plain English. The studio parses mentioned hostnames, suggests inventory groups, and auto-generates a clean filename.
+- Choose an inventory group or add one, and expand the host list to add, edit, or remove hosts. Starter ideas are available when the description is empty.
 - **Step 2 (Specific Requirements)**: AI-driven toggles let you configure reachability probes, non-interactive APT parameters, firmware/kernel detection, and Cloudflare-safe headers without writing manual boilerplate.
 
 <p align="center">
@@ -61,6 +62,9 @@ The interface features an industrial 3-zone layout: an Apprise-style session man
 </p>
 
 - **Step 4 (Review, Lint & Push)**: Inspect the generated playbook, verify compliance against production guardrails, and commit directly to your Git repository or download the `.yml` file.
+- Stop a pending AI generation from the builder or header. Studio cancels its request, although the AI provider may continue processing it. Next-step guidance can be disabled for the two guided/manual modes in Settings.
+
+Semaphore task-template creation is not yet automated: create the inventory, variable group, and task template in Semaphore, and review them before running.
 
 <p align="center">
   <img src="images/review.png" alt="Step 4 - Review and Export" width="85%">
@@ -80,6 +84,8 @@ The right-hand pane provides tabbed access to the playbook YAML and generated in
 ### 4. Getting Started Wizard, Guided Tour & Host/AI Discovery
 Fresh installs open automatically to the 6-section Getting Started Wizard (`1. Automation Mode & Initial Admin Credentials` → `2. Semaphore UI` → `3. Gitea/GitHub` → `4. Playbook Storage & CLI Inventory` → `5. Multi-VLAN Scanner` → `6. Deploy & Provisioning Window`), accompanied by a non-blocking step-by-step guided tour. Includes an HTTP-fingerprinted network scanner that identifies Proxmox VE, TrueNAS SCALE, Docker hosts, and verified local AI servers (Ollama, LiteLLM, Open WebUI, LocalAI).
 
+After setup, Getting Started shows a completion screen instead of editable setup fields. **Restart Setup** clears local settings, stored tokens and the managed SSH key, but preserves saved playbooks. It does not delete services, repositories, external credentials, or installed authorized keys. Recover the managed key before restarting if it is still needed. Settings changes can be saved or cancelled; navigating away with unsaved changes prompts for confirmation.
+
 <p align="center">
   <img src="images/getting-started.png" alt="Getting Started Wizard" width="90%">
 </p>
@@ -88,6 +94,10 @@ Fresh installs open automatically to the 6-section Getting Started Wizard (`1. A
 
 ### 5. BYO-AI Settings, Token/Key Recovery & Service Health
 Connect your own AI backend (Open WebUI, Ollama, LiteLLM, Google Gemini, or Anthropic Claude) with encrypted local secret storage and an inline **Open WebUI Key Steps** guide. Manage your app-encrypted **Default Ansible SSH Key** (`Generate / Verify`, `Copy Public Key`, `Recover Private Key`), recover stored Git/Semaphore tokens, run **Auto-Configure** or **Setup / Verify Repo**, and monitor live **Semaphore** & **Gitea** health pills from the topbar with one-click recovery diagnostics.
+
+The recovery API exposes stored tokens and managed keys to anyone who can access it; restrict access to the application. In Settings, **Import from Gitea** lets you select YAML playbooks from the configured repository and branch without modifying remote files or overwriting local paths. **Review Playbooks & Tags** assigns local-only tags, which can be filtered in the sidebar. Tags do not change Git tags or Gitea metadata.
+
+Notification settings include Gotify, ntfy, Apprise, Pushbullet, and Pushover. URLs and credentials are encrypted at rest; changing provider clears the previous provider's saved notification configuration. These choices provide context for AI-generated playbooks, not a built-in notification sender: inspect generated code and configure the required variables and secrets before use. Pushbullet and Pushover delivery has not been verified end to end.
 
 <p align="center">
   <img src="images/settings.png" alt="Settings Page" width="90%">
