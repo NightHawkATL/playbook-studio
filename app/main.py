@@ -101,6 +101,10 @@ def _load_settings_raw() -> Dict[str, Any]:
         "mode": "hold-hands",
         "onboarding_completed": False,
         "tutorial_seen": False,
+        "auto_update_semaphore": False,
+        "auto_update_gitea": False,
+        "auto_update_schedule": "weekly",
+        "deploy_meta": {},
         "ansible_user": "ansible",
         "ansible_port": 22,
         "ansible_ssh_public_key": "",
@@ -298,6 +302,16 @@ class DeployStackIn(BaseModel):
     app_admin_email: Optional[str] = None
 
 
+class UpdateServiceIn(BaseModel):
+    app: str  # semaphore | gitea
+    method: Optional[str] = None  # lxc | docker | truenas
+    ssh_host: Optional[str] = None
+    ssh_port: int = 22
+    ssh_user: Optional[str] = None
+    ssh_password: Optional[str] = None
+    remote_dir: Optional[str] = None
+
+
 # -------------------- Routes --------------------
 
 @app.get("/")
@@ -344,6 +358,263 @@ async def services_health():
     sem_res = await _probe_http_service(sem_url, ["/api/ping", "/"]) if sem_url else {"status": "unconfigured"}
     git_res = await _probe_http_service(git_url, ["/api/v1/version", "/"]) if git_url else {"status": "unconfigured"}
     return {"semaphore": sem_res, "gitea": git_res}
+
+
+_UPDATE_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+def _parse_semver(ver: str) -> tuple[int, ...]:
+    nums = re.findall(r"\d+", ver or "")
+    return tuple(int(n) for n in nums[:4]) if nums else (0,)
+
+
+def _is_newer_version(latest: str, current: str) -> bool:
+    if not latest or not current:
+        return False
+    lt = _parse_semver(latest)
+    ct = _parse_semver(current)
+    maxlen = max(len(lt), len(ct))
+    lt += (0,) * (maxlen - len(lt))
+    ct += (0,) * (maxlen - len(ct))
+    return lt > ct
+
+
+async def _fetch_latest_github_release(repo: str) -> tuple[Optional[str], Optional[str]]:
+    headers = {"User-Agent": "ansible-playbook-studio/1.0", "Accept": "application/vnd.github+json"}
+    try:
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+            r = await client.get(f"https://api.github.com/repos/{repo}/releases/latest", headers=headers)
+            if r.status_code == 200:
+                d = r.json()
+                tag = (d.get("tag_name") or "").lstrip("v")
+                return tag or None, d.get("html_url")
+    except Exception:
+        pass
+    return None, None
+
+
+@app.get("/api/services/updates")
+async def services_updates(force: bool = Query(False)):
+    now = time.time()
+    today_str = time.strftime("%Y-%m-%d", time.localtime(now))
+    s = _load_settings_raw()
+    cached_date = s.get("last_update_check_date")
+    cached_data = s.get("last_update_check_data")
+    if not force and cached_date == today_str and isinstance(cached_data, dict):
+        return cached_data
+    sem_url = (s.get("semaphore_url") or "").strip().rstrip("/")
+    if not sem_url and s.get("semaphore_host"):
+        sem_url = f"http://{s['semaphore_host'].strip()}:3000"
+    sem_tok = (s.get("semaphore_token") or "").strip()
+
+    git_url = (s.get("gitea_url") or "").strip().rstrip("/")
+    if not git_url and s.get("git_repo_url"):
+        parsed = urlparse(s["git_repo_url"].strip())
+        if parsed.scheme and parsed.netloc:
+            git_url = f"{parsed.scheme}://{parsed.netloc}"
+    if not git_url and s.get("gitea_host"):
+        git_url = f"http://{s['gitea_host'].strip()}:3001"
+
+    async def check_sem() -> Dict[str, Any]:
+        if not sem_url:
+            return {"configured": False, "update_available": False}
+        cur = None
+        try:
+            headers = {"User-Agent": "ansible-playbook-studio/1.0"}
+            if sem_tok:
+                headers["Authorization"] = f"Bearer {sem_tok}"
+            async with httpx.AsyncClient(timeout=5.0, verify=False) as client:
+                r = await client.get(f"{sem_url}/api/info", headers=headers)
+                if r.status_code == 200:
+                    cur = (r.json().get("version") or "").lstrip("v") or None
+        except Exception:
+            pass
+        latest, rel_url = await _fetch_latest_github_release("semaphoreui/semaphore")
+        return {
+            "configured": True,
+            "url": sem_url,
+            "current_version": cur,
+            "latest_version": latest,
+            "update_available": _is_newer_version(latest or "", cur or ""),
+            "release_url": rel_url,
+        }
+
+    async def check_git() -> Dict[str, Any]:
+        if not git_url:
+            return {"configured": False, "update_available": False}
+        cur = None
+        try:
+            async with httpx.AsyncClient(timeout=5.0, verify=False) as client:
+                r = await client.get(f"{git_url}/api/v1/version", headers={"User-Agent": "ansible-playbook-studio/1.0"})
+                if r.status_code == 200:
+                    cur = (r.json().get("version") or "").lstrip("v") or None
+        except Exception:
+            pass
+        latest, rel_url = await _fetch_latest_github_release("go-gitea/gitea")
+        return {
+            "configured": True,
+            "url": git_url,
+            "current_version": cur,
+            "latest_version": latest,
+            "update_available": _is_newer_version(latest or "", cur or ""),
+            "release_url": rel_url,
+        }
+
+    sem_info, git_info = await asyncio.gather(check_sem(), check_git())
+    data = {"semaphore": sem_info, "gitea": git_info, "checked_at": int(now), "checked_date": today_str}
+    _UPDATE_CACHE["ts"] = now
+    _UPDATE_CACHE["data"] = data
+    save_settings({"last_update_check_date": today_str, "last_update_check_data": data})
+    return data
+
+
+async def _run_service_update(body: UpdateServiceIn) -> Dict[str, Any]:
+    if body.app not in ("semaphore", "gitea"):
+        raise HTTPException(400, "app must be 'semaphore' or 'gitea'")
+
+    s = _load_settings_raw()
+    meta = (s.get("deploy_meta") or {}).get(body.app) or {}
+    method = body.method or meta.get("method") or "lxc"
+    web_port = meta.get("web_port") or (3000 if body.app == "semaphore" else 3001)
+    logs: List[str] = []
+
+    # Determine SSH target: prefer direct LXC IP with app-managed ansible key if no custom host/password given
+    priv_key = (s.get("ansible_ssh_private_key") or "").strip()
+    target_host = (body.ssh_host or "").strip()
+    ssh_user = (body.ssh_user or "").strip()
+    ssh_port = body.ssh_port or meta.get("ssh_port") or 22
+
+    use_direct_lxc_ansible = False
+    if method == "lxc" and not target_host and not body.ssh_password:
+        lxc_ip = meta.get("ip") or s.get("semaphore_host" if body.app == "semaphore" else "gitea_host") or ""
+        if lxc_ip and priv_key:
+            target_host = lxc_ip.strip()
+            ssh_user = ssh_user or "ansible"
+            use_direct_lxc_ansible = True
+
+    if not target_host:
+        target_host = meta.get("host") or meta.get("pve_host") or s.get("semaphore_host" if body.app == "semaphore" else "gitea_host") or ""
+    if not ssh_user:
+        ssh_user = meta.get("ssh_user") or ("truenas_admin" if method == "truenas" else "root")
+    if not target_host:
+        return {"success": False, "logs": ["[FAIL] No target host IP configured for update. Enter SSH Host or re-deploy."]}
+
+    tmp_key_dir = None
+    try:
+        ssh_prefix = [
+            "ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10", "-p", str(ssh_port),
+        ]
+        if body.ssh_password:
+            ssh_prefix = ["sshpass", "-p", body.ssh_password] + ssh_prefix
+        elif priv_key:
+            tmp_key_dir = tempfile.mkdtemp(prefix="ps-upd-")
+            key_file = os.path.join(tmp_key_dir, "id_ed25519")
+            Path(key_file).write_text(priv_key + "\n")
+            os.chmod(key_file, 0o600)
+            ssh_prefix += ["-i", key_file, "-o", "BatchMode=yes"]
+        ssh_prefix.append(f"{ssh_user}@{target_host}")
+
+        async def run_remote(cmd_str: str) -> tuple[int, str]:
+            proc = await asyncio.create_subprocess_exec(
+                *(ssh_prefix + [cmd_str]),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await proc.communicate()
+            return proc.returncode, (stdout + b"\n" + stderr).decode("utf-8", "replace").strip()
+
+        logs.append(f"[1/3] Connecting to {ssh_user}@{target_host}:{ssh_port} ({method})...")
+        sudo = "" if ssh_user == "root" else "sudo "
+
+        if method == "lxc" and (use_direct_lxc_ansible or not meta.get("ctid") or target_host == meta.get("ip")):
+            if body.app == "semaphore":
+                upd_script = f"""set -e
+ARCH=$(dpkg --print-architecture)
+DEB_URL=$(curl -fsSL https://api.github.com/repos/semaphoreui/semaphore/releases/latest | grep -oE "https://[^\\\"]+_linux_${{ARCH}}\\.deb" | head -n1)
+[ -n "$DEB_URL" ] || {{ echo "Could not resolve Semaphore .deb URL"; exit 1; }}
+curl -fsSL "$DEB_URL" -o /tmp/semaphore-upd.deb
+{sudo}dpkg -i /tmp/semaphore-upd.deb || {sudo}apt-get install -f -y
+rm -f /tmp/semaphore-upd.deb
+{sudo}systemctl restart semaphore
+sleep 2
+{sudo}systemctl is-active semaphore
+"""
+            else:
+                upd_script = f"""set -e
+ARCH=$(dpkg --print-architecture)
+VER=$(curl -fsSL https://api.github.com/repos/go-gitea/gitea/releases/latest | grep -oE '"tag_name":[[:space:]]*"v[^"]+"' | head -n1 | sed -E 's/.*"v([^"]+)".*/\\1/')
+[ -n "$VER" ] || {{ echo "Could not resolve latest Gitea version"; exit 1; }}
+curl -fsSL "https://dl.gitea.com/gitea/${{VER}}/gitea-${{VER}}-linux-${{ARCH}}" -o /tmp/gitea-upd
+chmod +x /tmp/gitea-upd
+{sudo}systemctl stop gitea
+{sudo}mv /tmp/gitea-upd /usr/local/bin/gitea
+{sudo}systemctl start gitea
+sleep 2
+{sudo}systemctl is-active gitea
+"""
+            b64_u = base64.b64encode(upd_script.encode("utf-8")).decode("ascii")
+            rc, out = await run_remote(f"echo '{b64_u}' | base64 -d | bash")
+        elif method == "lxc" and meta.get("ctid"):
+            ctid = int(meta["ctid"])
+            if body.app == "semaphore":
+                inner = "set -e; ARCH=$(dpkg --print-architecture); DEB_URL=$(curl -fsSL https://api.github.com/repos/semaphoreui/semaphore/releases/latest | grep -oE \"https://[^\\\"]+_linux_${ARCH}\\.deb\" | head -n1); curl -fsSL \"$DEB_URL\" -o /tmp/semaphore-upd.deb; dpkg -i /tmp/semaphore-upd.deb || apt-get install -f -y; rm -f /tmp/semaphore-upd.deb; systemctl restart semaphore; sleep 2; systemctl is-active semaphore"
+            else:
+                inner = "set -e; ARCH=$(dpkg --print-architecture); VER=$(curl -fsSL https://api.github.com/repos/go-gitea/gitea/releases/latest | grep -oE '\"tag_name\":[[:space:]]*\"v[^\"]+\"' | head -n1 | sed -E 's/.*\"v([^\"]+)\".*/\\1/'); curl -fsSL \"https://dl.gitea.com/gitea/${VER}/gitea-${VER}-linux-${ARCH}\" -o /tmp/gitea-upd; chmod +x /tmp/gitea-upd; systemctl stop gitea; mv /tmp/gitea-upd /usr/local/bin/gitea; systemctl start gitea; sleep 2; systemctl is-active gitea"
+            b64_u = base64.b64encode(inner.encode("utf-8")).decode("ascii")
+            rc, out = await run_remote(f"{sudo}pct exec {ctid} -- bash -c \"echo '{b64_u}' | base64 -d | bash\"")
+        else:
+            remote_dir = body.remote_dir or meta.get("dir") or f"/opt/{body.app}"
+            rc, out = await run_remote(f"cd {shlex.quote(remote_dir)} && {sudo}docker compose pull && {sudo}docker compose up -d")
+
+        if rc != 0:
+            logs.append(f"[FAIL] Update command failed (exit {rc}).")
+            if out:
+                logs.append(out)
+            return {"success": False, "logs": logs}
+
+        logs.append(f"[2/3] {body.app} updated and restarted.")
+        _UPDATE_CACHE["ts"] = 0.0
+        _UPDATE_CACHE["data"] = None
+        save_settings({"last_update_check_date": ""})
+        logs.append(f"[3/3] Update complete; version cache cleared.")
+        return {"success": True, "logs": logs}
+    finally:
+        if tmp_key_dir:
+            shutil.rmtree(tmp_key_dir, ignore_errors=True)
+
+
+@app.post("/api/services/update")
+async def update_service(body: UpdateServiceIn):
+    return await _run_service_update(body)
+
+
+async def _auto_update_loop() -> None:
+    await asyncio.sleep(30)
+    while True:
+        try:
+            s = _load_settings_raw()
+            sched = s.get("auto_update_schedule") or "weekly"
+            interval = 86400 if sched == "daily" else 604800
+            last_run = float(s.get("last_auto_update_ts") or 0)
+            now = time.time()
+            if (s.get("auto_update_semaphore") or s.get("auto_update_gitea")) and (now - last_run) >= interval:
+                upd = await services_updates(force=True)
+                ran_any = False
+                for svc, flag in (("semaphore", "auto_update_semaphore"), ("gitea", "auto_update_gitea")):
+                    if s.get(flag) and upd.get(svc, {}).get("update_available"):
+                        await _run_service_update(UpdateServiceIn(app=svc))
+                        ran_any = True
+                if ran_any:
+                    save_settings({"last_auto_update_ts": int(now)})
+        except Exception:
+            pass
+        await asyncio.sleep(3600)
+
+
+@app.on_event("startup")
+async def _start_background_tasks() -> None:
+    asyncio.create_task(_auto_update_loop())
 
 
 @app.get("/api/settings")
@@ -1380,7 +1651,7 @@ Group=semaphore
 Environment="ANSIBLE_SSH_ARGS=-o ServerAliveInterval=30 -o ServerAliveCountMax=3"
 Environment="ANSIBLE_FORKS=15"
 ExecStart=/usr/bin/semaphore server --config /etc/semaphore/config.json
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]
@@ -1535,8 +1806,18 @@ journalctl -u {body.app} -n 50 --no-pager
     await log(f"[6/6] {body.app}.service active! Web UI listening on {url} (CTID {ctid}, Notes updated).")
 
     repo_url = None
+    cur_meta = dict(_load_settings_raw().get("deploy_meta") or {})
+    cur_meta[body.app] = {
+        "method": "lxc",
+        "pve_host": body.host,
+        "ssh_port": body.ssh_port,
+        "ssh_user": body.ssh_user,
+        "ctid": ctid,
+        "ip": lxc_ip,
+        "web_port": body.web_port,
+    }
     if body.app == "semaphore":
-        save_settings({"semaphore_url": url, "semaphore_host": lxc_ip})
+        save_settings({"semaphore_url": url, "semaphore_host": lxc_ip, "deploy_meta": cur_meta})
         if body.auto_configure:
             await _bootstrap_semaphore(
                 url,
@@ -1545,7 +1826,7 @@ journalctl -u {body.app} -n 50 --no-pager
                 admin_pass=(body.app_admin_password or "").strip() or "admin",
             )
     elif body.app == "gitea":
-        save_settings({"gitea_url": url, "gitea_host": lxc_ip})
+        save_settings({"gitea_url": url, "gitea_host": lxc_ip, "deploy_meta": cur_meta})
         if body.auto_configure:
             repo_url = await _bootstrap_gitea(
                 url,
@@ -1704,8 +1985,17 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
     # Auto-record into Settings
     sudo = "" if body.ssh_user == "root" else "sudo "
     repo_url = None
+    cur_meta = dict(_load_settings_raw().get("deploy_meta") or {})
+    cur_meta[body.app] = {
+        "method": body.method,
+        "host": body.host,
+        "ssh_port": body.ssh_port,
+        "ssh_user": body.ssh_user,
+        "dir": remote_dir,
+        "web_port": body.web_port,
+    }
     if body.app == "semaphore":
-        save_settings({"semaphore_url": url, "semaphore_host": body.host})
+        save_settings({"semaphore_url": url, "semaphore_host": body.host, "deploy_meta": cur_meta})
         if body.auto_configure:
             await _bootstrap_semaphore(
                 url,
@@ -1714,7 +2004,7 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
                 admin_pass=(body.app_admin_password or "").strip() or "admin",
             )
     elif body.app == "gitea":
-        save_settings({"gitea_url": url, "gitea_host": body.host})
+        save_settings({"gitea_url": url, "gitea_host": body.host, "deploy_meta": cur_meta})
         if body.auto_configure:
             repo_url = await _bootstrap_gitea(
                 url,

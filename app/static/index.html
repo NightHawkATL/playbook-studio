@@ -216,8 +216,9 @@
       <span id="brandTitle">Playbook Studio</span>
     </button>
     <div style="display:flex;align-items:center;gap:8px;">
-      <button class="pill" id="topSemHealth" onclick="openServiceHealthModal('semaphore')" title="Click for Semaphore health &amp; recovery options" style="cursor:pointer;background:transparent;">Sem: <strong id="topSemHealthVal">—</strong></button>
-      <button class="pill" id="topGitHealth" onclick="openServiceHealthModal('gitea')" title="Click for Gitea health &amp; recovery options" style="cursor:pointer;background:transparent;">Gitea: <strong id="topGitHealthVal">—</strong></button>
+      <button class="pill" id="topSemHealth" onclick="openServiceHealthModal('semaphore')" title="Click for Semaphore health, updates &amp; recovery" style="cursor:pointer;background:transparent;">Sem: <strong id="topSemHealthVal">—</strong><span class="badge b-warn hidden" id="topSemUpdateBadge" style="margin-left:5px;padding:1px 5px;font-size:10px;">↑ Update</span></button>
+      <button class="pill" id="topGitHealth" onclick="openServiceHealthModal('gitea')" title="Click for Gitea health, updates &amp; recovery" style="cursor:pointer;background:transparent;">Gitea: <strong id="topGitHealthVal">—</strong><span class="badge b-warn hidden" id="topGitUpdateBadge" style="margin-left:5px;padding:1px 5px;font-size:10px;">↑ Update</span></button>
+      <button class="btn btn-sm" id="btnTopCheckUpdates" onclick="checkServicesUpdates(true)" title="Check GitHub for newer Semaphore &amp; Gitea releases now" style="padding:3px 8px;font-size:11px;">Check Updates</button>
       <span class="pill">Mode: <strong id="topModeLabel">Hold my hands</strong></span>
       <span class="pill">AI: <strong id="topAiLabel">OpenAI-Compatible</strong></span>
       <span class="pill hidden" id="unsavedPill" style="border-color:var(--warn);color:var(--warn);">Unsaved Settings</span>
@@ -1544,6 +1545,7 @@ function syncHostsFromWizard() {
 
 const deployedStacks = { semaphore: null, gitea: null };
 let lastHealthData = null;
+let lastUpdatesData = null;
 let activeHealthService = "semaphore";
 
 function closeServiceHealthModal() {
@@ -1554,8 +1556,49 @@ function openServiceHealthModal(svc) {
   activeHealthService = svc;
   const label = svc === "semaphore" ? "Semaphore UI" : "Gitea";
   const info = lastHealthData?.[svc];
-  document.getElementById("svcHealthTitle").textContent = `${label} — Health & Recovery`;
+  const upd = lastUpdatesData?.[svc];
+  document.getElementById("svcHealthTitle").textContent = `${label} — Health, Updates & Recovery`;
   const body = document.getElementById("svcHealthBody");
+
+  const autoEnabled = svc === "semaphore" ? !!cachedSettingsMeta.auto_update_semaphore : !!cachedSettingsMeta.auto_update_gitea;
+  const autoSched = cachedSettingsMeta.auto_update_schedule || "weekly";
+  const curVer = upd?.current_version ? `v${upd.current_version}` : "unknown";
+  const latVer = upd?.latest_version ? `v${upd.latest_version}` : "unknown";
+  const updBadge = upd?.update_available
+    ? `<span class="badge b-warn">Update Available (${esc(curVer)} → ${esc(latVer)})</span>`
+    : (upd?.configured ? `<span class="badge b-ok">Up to Date (${esc(curVer)})</span>` : `<span class="badge">Not checked</span>`);
+
+  const updateSection = (info && info.status !== "unconfigured") ? `
+    <div style="margin-top:4px;padding-top:10px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+        <strong>Software Version &amp; Updates</strong>
+        ${updBadge}
+      </div>
+      <div class="muted" style="font-size:12px;">Installed: <code>${esc(curVer)}</code> · Latest Release: <code>${esc(latVer)}</code></div>
+      <div class="row">
+        <div class="field">
+          <label>Auto-Update Schedule</label>
+          <select id="svcAutoUpdateMode" onchange="saveServiceAutoUpdate('${svc}')">
+            <option value="off" ${!autoEnabled ? "selected" : ""}>Off (Manual only)</option>
+            <option value="daily" ${autoEnabled && autoSched === "daily" ? "selected" : ""}>Daily (automatic)</option>
+            <option value="weekly" ${autoEnabled && autoSched === "weekly" ? "selected" : ""}>Weekly (automatic)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>SSH Override (optional, if not using LXC key)</label>
+          <input class="input" id="svcUpdateSshHost" placeholder="Auto-detected from deploy" />
+        </div>
+      </div>
+      <div class="row">
+        <div class="field"><label>SSH User (optional)</label><input class="input" id="svcUpdateSshUser" placeholder="ansible / root" /></div>
+        <div class="field"><label>SSH Password (optional)</label><input class="input" type="password" id="svcUpdateSshPass" placeholder="Blank = use app SSH key" /></div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-sm" onclick="checkServicesUpdates(true).then(() => openServiceHealthModal('${svc}'))">Check for Updates</button>
+        <button class="btn btn-sm btn-primary" id="btnSvcUpdateNow" onclick="triggerServiceUpdate('${svc}')">Update ${label} Now</button>
+      </div>
+      <pre class="mini hidden" id="svcUpdateLog" style="max-height:150px;overflow:auto;"></pre>
+    </div>` : "";
 
   if (!info || info.status === "unconfigured") {
     body.innerHTML = `
@@ -1570,7 +1613,8 @@ function openServiceHealthModal(svc) {
     body.innerHTML = `
       <div><span class="badge b-ok">Healthy (HTTP ${esc(String(info.http_code || 200))})</span></div>
       <div class="muted">Endpoint: <code>${esc(info.url)}</code></div>
-      <div class="muted">Service is reachable and responding normally.</div>`;
+      <div class="muted">LXCs are configured with <code>onboot=1</code> &amp; <code>Restart=always</code>; Docker containers use <code>restart: unless-stopped</code>.</div>
+      ${updateSection}`;
   } else {
     const svcName = svc === "semaphore" ? "semaphore" : "gitea";
     const dirName = `/opt/${svcName}`;
@@ -1593,9 +1637,68 @@ pct exec &lt;CTID&gt; -- journalctl -u ${svcName} -n 30 --no-pager
 <strong>Docker Host (from target host):</strong>
 docker ps -a | grep ${svcName}
 cd ${dirName} &amp;&amp; docker compose logs --tail 30
-cd ${dirName} &amp;&amp; docker compose up -d</pre>`;
+cd ${dirName} &amp;&amp; docker compose up -d</pre>
+      ${updateSection}`;
   }
   document.getElementById("serviceHealthModal").classList.remove("hidden");
+}
+
+async function checkServicesUpdates(force = false) {
+  try {
+    const res = await apiJson("/api/services/updates" + (force ? "?force=true" : ""));
+    lastUpdatesData = res;
+    document.getElementById("topSemUpdateBadge")?.classList.toggle("hidden", !(res.semaphore && res.semaphore.update_available));
+    document.getElementById("topGitUpdateBadge")?.classList.toggle("hidden", !(res.gitea && res.gitea.update_available));
+    if (force) toast("Update check complete.");
+  } catch (e) {
+    if (force) toast("Update check error: " + e.message);
+  }
+}
+
+async function saveServiceAutoUpdate(svc) {
+  const val = document.getElementById("svcAutoUpdateMode")?.value || "off";
+  const key = svc === "semaphore" ? "auto_update_semaphore" : "auto_update_gitea";
+  const payload = { [key]: val !== "off" };
+  if (val !== "off") payload.auto_update_schedule = val;
+  try {
+    await apiJson("/api/settings", { method: "POST", body: JSON.stringify(payload) });
+    cachedSettingsMeta[key] = payload[key];
+    if (payload.auto_update_schedule) cachedSettingsMeta.auto_update_schedule = payload.auto_update_schedule;
+    toast(`Auto-update for ${svc} set to ${val}.`);
+  } catch (e) {
+    toast("Save failed: " + e.message);
+  }
+}
+
+async function triggerServiceUpdate(svc) {
+  const btn = document.getElementById("btnSvcUpdateNow");
+  const logEl = document.getElementById("svcUpdateLog");
+  if (btn) { btn.disabled = true; btn.textContent = "Updating..."; }
+  if (logEl) { logEl.classList.remove("hidden"); logEl.textContent = `Starting ${svc} update...`; }
+  try {
+    const res = await apiJson("/api/services/update", {
+      method: "POST",
+      body: JSON.stringify({
+        app: svc,
+        ssh_host: document.getElementById("svcUpdateSshHost")?.value.trim() || null,
+        ssh_user: document.getElementById("svcUpdateSshUser")?.value.trim() || null,
+        ssh_password: document.getElementById("svcUpdateSshPass")?.value || null,
+      })
+    });
+    if (logEl) logEl.textContent = (res.logs || []).join("\n");
+    if (res.success) {
+      toast(`${svc} updated successfully!`);
+      await checkServicesHealth(false);
+      await checkServicesUpdates(true);
+    } else {
+      toast(`${svc} update failed. See log.`);
+    }
+  } catch (e) {
+    if (logEl) logEl.textContent = "Error: " + e.message;
+    toast("Update error: " + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = `Update ${svc === "semaphore" ? "Semaphore UI" : "Gitea"} Now`; }
+  }
 }
 
 async function checkServicesHealth(manual = false) {
@@ -1631,6 +1734,7 @@ async function checkServicesHealth(manual = false) {
     };
     applyState(semPill, semVal, res.semaphore);
     applyState(gitPill, gitVal, res.gitea);
+    checkServicesUpdates(manual);
     if (manual) toast("Service health refreshed.");
   } catch (e) {
     if (manual) toast("Health check error: " + e.message);
