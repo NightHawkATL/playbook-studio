@@ -275,6 +275,10 @@
             <button class="btn btn-sm" onclick="closeActivePlaybook()" title="Close open playbook">Close ×</button>
           </div>
 
+          <div id="notificationSetupAlert" role="status" style="padding:10px 12px;border-bottom:1px solid var(--warn);background:var(--card);">
+            Notifications are not configured in Studio. If this playbook needs alerts, set up a provider and configure its variables before running.
+            <button class="btn btn-sm" onclick="openNotificationSettings()">Notification Settings</button>
+          </div>
           <div class="scroll-area" id="stepContent"></div>
 
           <div class="chat-dock">
@@ -536,7 +540,7 @@
               </div>
             </div>
 
-            <div class="card">
+            <div class="card" id="notificationSettings">
               <div class="card-title">Notifications &amp; Environment</div>
               <div class="row">
                 <div class="field">
@@ -555,6 +559,16 @@
               <div class="field" id="notifyTokenField"><label><span id="notifyTokenLabel">Notification Token</span> <span class="muted" id="notifyTokStatus"></span></label><input class="input" type="password" id="setNotifyToken" oninput="markUnsaved()" /></div>
               <div class="field hidden" id="notifyUserKeyField"><label>Pushover User Key <span class="muted" id="notifyUserKeyStatus"></span></label><input class="input" type="password" id="setNotifyUserKey" oninput="markUnsaved()" /></div>
               <div class="muted">These settings provide context for AI-generated playbooks; review and configure their notification variables before running. Changing providers clears the previous provider's saved URL and credentials.</div>
+              <details>
+                <summary>Need a notification service? View setup guides</summary>
+                <div class="muted" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
+                  <div><a href="https://gotify.net/docs/install" target="_blank" rel="noopener noreferrer">Gotify installation</a> — self-hosted server.</div>
+                  <div><a href="https://docs.ntfy.sh/install/" target="_blank" rel="noopener noreferrer">ntfy installation</a> — self-host or use <a href="https://ntfy.sh/" target="_blank" rel="noopener noreferrer">ntfy.sh</a>.</div>
+                  <div><a href="https://appriseit.com/getting-started/" target="_blank" rel="noopener noreferrer">Apprise setup</a> — notification integration for supported services; requires a destination service.</div>
+                  <div><a href="https://www.pushbullet.com/" target="_blank" rel="noopener noreferrer">Pushbullet</a> and <a href="https://docs.pushbullet.com/" target="_blank" rel="noopener noreferrer">API setup</a> — hosted service.</div>
+                  <div><a href="https://pushover.net/" target="_blank" rel="noopener noreferrer">Pushover</a> and <a href="https://pushover.net/api" target="_blank" rel="noopener noreferrer">API setup</a> — hosted service.</div>
+                </div>
+              </details>
               <label class="check-row">
                 <input type="checkbox" id="setCloudflare" onchange="markUnsaved()" />
                 <span>Services sit behind Cloudflare Tunnel</span>
@@ -933,6 +947,7 @@ function loadSettingsToUi(s, restoreWizard = true) {
   document.getElementById("notifyUserKeyStatus").textContent = s.has_notify_user_key ? "(saved ✓)" : "(not set)";
   updateNotificationFields();
   refreshSettingsChecks(s);
+  updateNotificationSetupAlert(s);
   applyAppearance(false);
   if (s.accent && s.accent !== "#e09132") applyCustomAccent(false);
   syncMode(s.mode || "hold-hands", false);
@@ -2551,6 +2566,24 @@ function onAiFlavorChange(dirty = true) {
 function markUnsaved() {
   settingsDirty = true;
   document.getElementById("unsavedPill").classList.remove("hidden");
+}
+
+function updateNotificationSetupAlert(settings) {
+  const configured = {
+    gotify: settings.has_notify_url && settings.has_notify_token,
+    ntfy: settings.has_notify_url,
+    apprise: settings.has_notify_url,
+    pushbullet: settings.has_notify_token,
+    pushover: settings.has_notify_token && settings.has_notify_user_key,
+  };
+  document.getElementById("notificationSetupAlert").classList.toggle("hidden", !!configured[settings.notify_type]);
+}
+
+function openNotificationSettings() {
+  if (switchView("settings")) {
+    document.getElementById("notificationSettings").scrollIntoView({ behavior: "smooth", block: "start" });
+    document.getElementById("setNotifyType").focus({ preventScroll: true });
+  }
 }
 
 function updateNotificationFields() {
