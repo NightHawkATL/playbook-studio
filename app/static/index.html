@@ -953,6 +953,7 @@ function loadSettingsToUi(s, restoreWizard = true) {
     if (parsedName) repoNameEl.value = parsedName;
   }
   document.getElementById("setNotifyType").value = s.notify_type || "gotify";
+  document.getElementById("setNotifyUrl").value = s.notify_url || "";
   document.getElementById("setCloudflare").checked = !!s.behind_cloudflare;
   document.getElementById("setNtp").value = s.ntp_server || "pool.ntp.org";
   document.getElementById("setAptCache").value = s.apt_cache_host || "";
@@ -2616,6 +2617,7 @@ function updateNotificationFields() {
 function notificationTypeChanged() {
   for (const id of ["setNotifyUrl", "setNotifyToken", "setNotifyUserKey"]) document.getElementById(id).value = "";
   const same = document.getElementById("setNotifyType").value === cachedSettingsMeta.notify_type;
+  if (same) document.getElementById("setNotifyUrl").value = cachedSettingsMeta.notify_url || "";
   document.getElementById("notifyUrlStatus").textContent = same && cachedSettingsMeta.has_notify_url ? "(saved ✓)" : "(not set)";
   document.getElementById("notifyTokStatus").textContent = same && cachedSettingsMeta.has_notify_token ? "(saved ✓)" : "(not set)";
   document.getElementById("notifyUserKeyStatus").textContent = same && cachedSettingsMeta.has_notify_user_key ? "(saved ✓)" : "(not set)";

@@ -643,6 +643,7 @@ async def _start_background_tasks() -> None:
 def get_settings():
     raw = _load_settings_raw()
     out = {k: v for k, v in raw.items() if k not in SECRET_FIELDS}
+    out["notify_url"] = raw["notify_url"]
     for sf in SECRET_FIELDS:
         out[f"has_{sf}"] = bool(raw.get(sf))
     return out
