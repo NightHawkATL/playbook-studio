@@ -1,0 +1,38 @@
+# Local configuration and application data
+.env
+.env.*
+!.env.example
+/data/
+.secret.key
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.pem
+*.key
+*.p12
+*.pfx
+.ssh/
+id_rsa
+id_ed25519
+*.log
+*.log.*
+
+# Python environments and generated files
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local editor and operating system files
+.idea/
+.vscode/settings.json
+.vscode/launch.json
+.DS_Store
