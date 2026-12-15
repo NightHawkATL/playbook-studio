@@ -55,7 +55,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                          ("settings", json.dumps({"notify_type": "apprise", "notify_url": "test://secret"})))
         main._init_db()
         self.assertEqual(main._load_settings_raw()["notify_url"], "test://secret")
-        self.assertNotIn("notify_url", main.get_settings())
+        self.assertEqual(main.get_settings()["notify_url"], "test://secret")
         with main._db() as conn:
             values = [row["v"] for row in conn.execute("SELECT v FROM kv")]
         self.assertTrue(all("test://secret" not in value for value in values))
@@ -71,11 +71,12 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_settings_and_restart_http_routes(self):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
-            response = await client.post("/api/settings", json={"onboarding_completed": True, "notify_url": "test://secret"})
+            response = await client.post("/api/settings", json={"onboarding_completed": True, "notify_url": "test://secret", "notify_token": "private-token"})
             self.assertEqual(response.status_code, 200)
             settings = (await client.get("/api/settings")).json()
             self.assertTrue(settings["has_notify_url"])
-            self.assertNotIn("notify_url", settings)
+            self.assertEqual(settings["notify_url"], "test://secret")
+            self.assertNotIn("notify_token", settings)
             self.assertEqual((await client.post("/api/settings/restart")).status_code, 200)
             self.assertFalse((await client.get("/api/settings")).json()["onboarding_completed"])
 

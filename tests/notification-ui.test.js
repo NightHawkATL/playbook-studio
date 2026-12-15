@@ -8,7 +8,13 @@ const html = fs.readFileSync(path.join(__dirname, "../app/static/index.html"), "
 const script = html.split("<script>")[1].split("</script>")[0].replace(/initApp\(\);\s*$/, "");
 const elements = {};
 const element = id => elements[id] ||= {
-  classList: { toggle(_name, hidden) { this.hidden = hidden; } },
+  value: "",
+  style: {},
+  classList: {
+    toggle(_name, hidden) { this.hidden = hidden; },
+    add() {},
+    remove() {},
+  },
 };
 const context = vm.createContext({
   document: { getElementById: element },
@@ -44,4 +50,26 @@ test("notification settings link opens and focuses the provider field", () => {
   context.openNotificationSettings();
   assert.equal(destination, "settings");
   assert.ok(scrolled && focused);
+});
+
+test("saved notification URL reappears after loading and switching providers back", () => {
+  vm.runInContext(`
+    onAiFlavorChange = () => {};
+    applyAppearance = () => {};
+    syncMode = () => {};
+    refreshSettingsChecks = s => { if (s) cachedSettingsMeta = s; };
+  `, context);
+  const settings = { notify_type: "gotify", notify_url: "https://example.test", has_notify_url: true };
+  context.loadSettingsToUi(settings);
+  assert.equal(element("setNotifyUrl").value, settings.notify_url);
+
+  element("setNotifyType").value = "ntfy";
+  context.notificationTypeChanged();
+  assert.equal(element("setNotifyUrl").value, "");
+
+  element("setNotifyType").value = "gotify";
+  context.notificationTypeChanged();
+  assert.equal(element("setNotifyUrl").value, settings.notify_url);
+  context.loadSettingsToUi(settings);
+  assert.equal(element("setNotifyUrl").value, settings.notify_url);
 });
