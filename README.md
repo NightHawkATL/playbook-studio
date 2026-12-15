@@ -16,6 +16,10 @@
 > [!WARNING]
 > **Heavy Alpha Notice:** This initial release is in **heavy alpha**. Features, UI workflows, configuration schemas, and API endpoints are actively evolving—expect rough edges and breaking changes. Test generated playbooks and stack deployments in a non-production environment first.
 
+The tracked `.env` supplies a timezone for `dep-compose.yaml`; keep it limited to non-sensitive test configuration because changes to tracked files are not ignored. Other local `.env.*` files (except `.env.example`), application data, databases, private keys, and Python caches are ignored by Git. Environment files and those generated or sensitive files are excluded from Docker build contexts. Never put secrets in the tracked `.env` or `.env.example`.
+
+Ignore rules do not remove previously tracked files from Git history or make tracked files private. Anyone who can clone a repository or its mirror can access its tracked history; use private repositories for private content. If credentials were ever committed, revoke or rotate them and separately address the affected history and mirrors.
+
 <p align="center">
   <img src="images/main.png" alt="Playbook Studio Main Workbench" width="100%">
 </p>
