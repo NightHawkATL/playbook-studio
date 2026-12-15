@@ -99,6 +99,8 @@ The recovery API exposes stored tokens and managed keys to anyone who can access
 
 Notification settings include Gotify, ntfy, Apprise, Pushbullet, and Pushover. URLs and credentials are encrypted at rest; changing provider clears the previous provider's saved notification configuration. These choices provide context for AI-generated playbooks, not a built-in notification sender: inspect generated code and configure the required variables and secrets before use. Pushbullet and Pushover delivery has not been verified end to end.
 
+The playbook builder shows a reminder when the selected notification provider lacks required saved settings. The reminder does not test delivery. Notification Settings links to each provider's setup documentation, including self-hosted options.
+
 <p align="center">
   <img src="images/settings.png" alt="Settings Page" width="90%">
 </p>
