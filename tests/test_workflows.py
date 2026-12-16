@@ -70,6 +70,211 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(main._load_settings_raw()["notify_token"], "")
         self.assertEqual(main._load_settings_raw()["notify_user_key"], "")
 
+    def test_ai_keys_are_isolated_by_provider_and_compatible_endpoint(self):
+        main.save_settings({"ai_flavor": "OpenAI-Compatible", "ai_url": "http://first.test:3000", "ai_api_key": "first-key"})
+        main.save_settings({"ai_flavor": "Google Gemini", "ai_api_key": "gemini-key"})
+        main.save_settings({"ai_flavor": "Anthropic Claude", "ai_api_key": "claude-key"})
+        main.save_settings({"ai_flavor": "OpenAI-Compatible", "ai_url": "http://second.test/v1"})
+        self.assertEqual(main._load_settings_raw()["ai_api_key"], "")
+        self.assertFalse(main.get_settings()["has_ai_api_key"])
+        main.save_settings({"ai_api_key": "second-key"})
+        for settings, expected in [
+            ({"ai_flavor": "Google Gemini"}, "gemini-key"),
+            ({"ai_flavor": "Anthropic Claude"}, "claude-key"),
+            ({"ai_flavor": "OpenAI-Compatible", "ai_url": "http://first.test:3000/api/"}, "first-key"),
+            ({"ai_url": "http://second.test/v1"}, "second-key"),
+        ]:
+            main.save_settings(settings)
+            self.assertEqual(main._load_settings_raw()["ai_api_key"], expected)
+            self.assertNotIn("ai_api_key", main.get_settings())
+        with main._db() as conn:
+            stored = [row["v"] for row in conn.execute("SELECT v FROM kv")]
+        self.assertTrue(all("first-key" not in value and "gemini-key" not in value for value in stored))
+        main.restart_setup()
+        with main._db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM kv WHERE k LIKE 'secret:ai_api_key:%'").fetchone()[0], 0)
+
+    def test_legacy_ai_key_migrates_to_current_service(self):
+        with main._db() as conn:
+            conn.execute("INSERT INTO kv (k, v) VALUES (?, ?)", ("settings", json.dumps({"ai_flavor": "Google Gemini"})))
+            conn.execute("INSERT INTO kv (k, v) VALUES (?, ?)", ("secret:ai_api_key", main.FERNET.encrypt(b"legacy-key").decode()))
+        main.save_settings({"ai_flavor": "Anthropic Claude"})
+        self.assertEqual(main._load_settings_raw()["ai_api_key"], "")
+        main.save_settings({"ai_flavor": "Google Gemini"})
+        self.assertEqual(main._load_settings_raw()["ai_api_key"], "legacy-key")
+        with main._db() as conn:
+            self.assertIsNone(conn.execute("SELECT v FROM kv WHERE k='secret:ai_api_key'").fetchone())
+
+    async def test_gemini_model_list_and_streamed_generation(self):
+        main.save_settings({"ai_flavor": "Google Gemini", "ai_api_key": "gemini-test-key"})
+        calls = []
+
+        async def items(values):
+            for value in values:
+                yield value
+
+        class FakeGemini:
+            def __init__(self, **kwargs):
+                self.aio = self
+                self.models = self
+                self.kwargs = kwargs
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            async def list(self):
+                return items([
+                    main.genai_types.Model(name="models/gemini-test", display_name="Test model", description="Test description", supported_actions=["generateContent"]),
+                    main.genai_types.Model(name="models/embed", supported_actions=["embedContent"]),
+                ])
+
+            async def generate_content_stream(self, **kwargs):
+                calls.append(kwargs)
+                return items([
+                    main.genai_types.GenerateContentResponse(candidates=[main.genai_types.Candidate(content=main.genai_types.Content(parts=[main.genai_types.Part(text="Hel")]))]),
+                    main.genai_types.GenerateContentResponse(candidates=[main.genai_types.Candidate(content=main.genai_types.Content(parts=[main.genai_types.Part(text="lo")]), finish_reason="STOP")]),
+                ])
+
+        with patch.object(main.genai, "Client", FakeGemini):
+            self.assertEqual(await main.list_ai_models(), {"models": [{"id": "gemini-test", "displayName": "Test model", "description": "Test description"}]})
+            result = await main._call_ai({**main._load_settings_raw(), "ai_model": "models/gemini-test"}, "system", [
+                {"role": "assistant", "content": "previous"}, {"role": "user", "content": "prompt"},
+            ])
+        self.assertEqual(result, "Hello")
+        self.assertEqual(calls[0]["model"], "gemini-test")
+        self.assertEqual([content.role for content in calls[0]["contents"]], ["model", "user"])
+        self.assertEqual(calls[0]["config"].system_instruction, "system")
+
+    async def test_gemini_sdk_model_pagination_and_stream_wire_format(self):
+        requests = []
+
+        def respond(request):
+            requests.append(request)
+            if request.url.path.endswith(":streamGenerateContent"):
+                return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=(
+                    'data: {"candidates":[{"content":{"parts":[{"text":"Hello"}],"role":"model"}}]}\n\n'
+                    'data: {"candidates":[{"finishReason":"STOP"}]}\n\n'
+                ))
+            if request.url.params.get("pageToken"):
+                return httpx.Response(200, json={"models": [{"name": "models/embed", "supportedGenerationMethods": ["embedContent"]}]})
+            return httpx.Response(200, json={
+                "models": [{"name": "models/gemini-test", "displayName": "Test", "supportedGenerationMethods": ["generateContent"]}],
+                "nextPageToken": "next",
+            })
+
+        real_client = main.genai.Client
+
+        def client(**kwargs):
+            return real_client(api_key=kwargs["api_key"], http_options=main.genai_types.HttpOptions(
+                api_version="v1beta", timeout=120000, async_client_args={"transport": httpx.MockTransport(respond)},
+            ))
+
+        main.save_settings({"ai_flavor": "Google Gemini", "ai_api_key": "test-key"})
+        with patch.object(main.genai, "Client", client):
+            self.assertEqual((await main.list_ai_models())["models"], [{"id": "gemini-test", "displayName": "Test", "description": ""}])
+            self.assertEqual(await main._call_gemini("test-key", "models/gemini-test", "system", [{"role": "user", "content": "prompt"}]), "Hello")
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(requests[1].url.params.get("pageToken"), "next")
+        self.assertEqual(requests[2].headers["x-goog-api-key"], "test-key")
+
+    async def test_gemini_stream_rejects_blocked_truncated_and_quota_responses(self):
+        async def items(value):
+            if isinstance(value, Exception):
+                raise value
+            yield value
+
+        class FakeGemini:
+            def __init__(self, **kwargs):
+                self.aio = self
+                self.models = self
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            async def generate_content_stream(self, **kwargs):
+                return items(response)
+
+        cases = [
+            (main.genai_types.GenerateContentResponse(candidates=[main.genai_types.Candidate(finish_reason="SAFETY")]), 502, "SAFETY"),
+            (main.genai_types.GenerateContentResponse(candidates=[main.genai_types.Candidate(finish_reason="MAX_TOKENS")]), 502, "truncated"),
+            (main.genai_types.GenerateContentResponse(prompt_feedback=main.genai_types.GenerateContentResponsePromptFeedback(block_reason="SAFETY")), 502, "blocked"),
+            (main.genai_errors.ClientError(429, {"error": {"message": "secret provider detail"}}), 429, "quota"),
+        ]
+        with patch.object(main.genai, "Client", FakeGemini):
+            for response, code, message in cases:
+                with self.subTest(message=message), self.assertRaises(HTTPException) as error:
+                    await main._call_gemini("test-key", "gemini-test", "system", [{"role": "user", "content": "prompt"}])
+                self.assertEqual(error.exception.status_code, code)
+                self.assertIn(message, error.exception.detail)
+                self.assertNotIn("secret provider detail", error.exception.detail)
+
+    async def test_http_model_discovery_and_anthropic_pagination(self):
+        requests = []
+
+        class FakeClient:
+            def __init__(self, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            async def get(self, url, **kwargs):
+                requests.append((url, kwargs))
+                if "anthropic" in url:
+                    if not kwargs["params"]:
+                        return httpx.Response(200, json={"data": [{"id": "claude-1", "display_name": "Claude One"}], "has_more": True, "last_id": "claude-1"})
+                    return httpx.Response(200, json={"data": [{"id": "claude-2", "display_name": "Claude Two"}], "has_more": False})
+                return httpx.Response(200, json={"data": [{"id": "local-model", "name": "Local model"}]})
+
+        with patch.object(main.httpx, "AsyncClient", FakeClient):
+            main.save_settings({"ai_flavor": "Anthropic Claude", "ai_api_key": "claude-key"})
+            result = await main.list_ai_models()
+            self.assertEqual([model["id"] for model in result["models"]], ["claude-1", "claude-2"])
+            self.assertEqual(requests[1][1]["params"], {"after_id": "claude-1"})
+            main.save_settings({"ai_flavor": "OpenAI-Compatible", "ai_url": "http://local.test:3000", "ai_api_key": "local-key"})
+            result = await main.list_ai_models()
+        self.assertEqual(result["models"], [{"id": "local-model", "displayName": "Local model", "description": ""}])
+        self.assertEqual(requests[-1][0], "http://local.test:3000/api/models")
+        self.assertEqual(requests[-1][1]["headers"]["Authorization"], "Bearer local-key")
+
+    async def test_model_discovery_reports_errors_without_provider_details(self):
+        main.save_settings({"ai_flavor": "Google Gemini", "ai_url": "http://ollama.test"})
+        with self.assertRaises(HTTPException) as error:
+            await main.list_ai_models()
+        self.assertEqual(error.exception.status_code, 400)
+        with self.assertRaises(HTTPException) as error:
+            await main._call_ai(main._load_settings_raw(), "system", [])
+        self.assertEqual(error.exception.status_code, 400)
+
+        main.save_settings({"ai_flavor": "OpenAI-Compatible", "ai_url": "http://example.test/v1", "ai_api_key": "test-key"})
+
+        class FakeClient:
+            def __init__(self, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            async def get(self, *args, **kwargs):
+                return httpx.Response(429, text="private provider details")
+
+        with patch.object(main.httpx, "AsyncClient", FakeClient), self.assertRaises(HTTPException) as error:
+            await main.list_ai_models()
+        self.assertEqual(error.exception.status_code, 429)
+        self.assertNotIn("private provider details", error.exception.detail)
+
     async def test_settings_and_restart_http_routes(self):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
             response = await client.post("/api/settings", json={"onboarding_completed": True, "notify_url": "test://secret", "notify_token": "private-token"})

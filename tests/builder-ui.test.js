@@ -50,6 +50,18 @@ test("filename and path edits stay synchronized without losing the directory", (
   assert.equal(element("step1Path").value, "new-folder/final.yml");
 });
 
+test("selecting a discovered AI service does not carry an unsaved key to it", () => {
+  vm.runInContext(`
+    renderPreviewOnly = () => {};
+    toast = () => {};
+  `, context);
+  element("setAiFlavor").value = "Google Gemini";
+  element("setAiUrl").value = "https://old.example/v1";
+  element("setAiKey").value = "unsaved-key";
+  context.setDiscoveredAi("http://new.example:3000/api");
+  assert.equal(element("setAiKey").value, "");
+});
+
 test("generation displays a persistent error for missing YAML and updates the preview on success", async () => {
   vm.runInContext(`
     draftSession = { id: "two", yaml: "starter", idea: "test", target: "all", path: "test.yml", specifics: {}, chat: [] };
