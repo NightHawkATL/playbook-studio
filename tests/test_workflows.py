@@ -169,16 +169,19 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
 
         def client(**kwargs):
             return real_client(api_key=kwargs["api_key"], http_options=main.genai_types.HttpOptions(
-                api_version="v1beta", timeout=120000, async_client_args={"transport": httpx.MockTransport(respond)},
+                api_version="v1beta", timeout=kwargs["http_options"].timeout, async_client_args={"transport": httpx.MockTransport(respond)},
             ))
 
-        main.save_settings({"ai_flavor": "Google Gemini", "ai_api_key": "test-key"})
+        main.save_settings({"ai_flavor": "Google Gemini", "ai_api_key": "test-key", "ai_response_timeout": 300})
         with patch.object(main.genai, "Client", client):
             self.assertEqual((await main.list_ai_models())["models"], [{"id": "gemini-test", "displayName": "Test", "description": ""}])
-            self.assertEqual(await main._call_gemini("test-key", "models/gemini-test", "system", [{"role": "user", "content": "prompt"}]), "Hello")
+            settings = {**main._load_settings_raw(), "ai_model": "models/gemini-test"}
+            self.assertEqual(await main._call_ai(settings, "system", [{"role": "user", "content": "prompt"}]), "Hello")
         self.assertEqual(len(requests), 3)
         self.assertEqual(requests[1].url.params.get("pageToken"), "next")
         self.assertEqual(requests[2].headers["x-goog-api-key"], "test-key")
+        self.assertEqual(requests[2].extensions["timeout"]["read"], 300)
+        self.assertEqual(requests[2].extensions["timeout"]["connect"], 300)
 
     async def test_gemini_stream_rejects_blocked_truncated_and_quota_responses(self):
         async def items(value):
@@ -395,6 +398,41 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 await main.generate_playbook(main.AiGenerateIn(idea="test", target="all", path="test.yml"), Connected())
         self.assertEqual(error.exception.status_code, 504)
         self.assertIn("timed out", error.exception.detail)
+        self.assertIn("timeout in Settings", error.exception.detail)
+
+    async def test_ai_response_timeout_settings_and_provider_request(self):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            self.assertEqual((await client.get("/api/settings")).json()["ai_response_timeout"], 120)
+            self.assertEqual((await client.post("/api/settings", json={"ai_response_timeout": 300})).status_code, 200)
+            self.assertEqual((await client.get("/api/settings")).json()["ai_response_timeout"], 300)
+            for value in (0, -1, 1.5, True, "300", None, 9007199254740992):
+                with self.subTest(value=value):
+                    self.assertEqual((await client.post("/api/settings", json={"ai_response_timeout": value})).status_code, 400)
+                    self.assertEqual((await client.get("/api/settings")).json()["ai_response_timeout"], 300)
+
+        timeouts = []
+
+        class FakeClient:
+            def __init__(self, *, timeout):
+                timeouts.append(timeout)
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            async def post(self, url, **kwargs):
+                return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+        settings = {"ai_url": "http://example.test/api", "ai_api_key": "test-key"}
+        with patch.object(main.httpx, "AsyncClient", FakeClient):
+            await main._call_ai(settings, "system", [])
+            await main._call_ai({**settings, "ai_response_timeout": main.get_settings()["ai_response_timeout"]}, "system", [])
+        self.assertEqual([timeout.read for timeout in timeouts], [120, 300])
+        self.assertEqual(timeouts[1].connect, 120)
+        self.assertEqual(timeouts[1].write, 120)
+        self.assertEqual(timeouts[1].pool, 120)
 
     async def test_generation_recovers_unescaped_yaml_quotes_without_changing_yaml(self):
         class Connected:

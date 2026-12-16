@@ -115,3 +115,29 @@ test("changing an AI URL clears an unsaved key before saving", () => {
   assert.equal(element("setAiKey").value, "");
   assert.equal(element("aiKeyStatus").textContent, "(save to check)");
 });
+
+test("AI response timeout loads, saves, and rejects invalid input", async () => {
+  vm.runInContext(`
+    checkServicesHealth = () => {};
+    toast = message => { document.getElementById("testToast").textContent = message; };
+  `, context);
+  context.loadSettingsToUi({});
+  assert.equal(element("setAiResponseTimeout").value, 120);
+  context.loadSettingsToUi({ ai_response_timeout: 300 });
+  assert.equal(element("setAiResponseTimeout").value, 300);
+  let saved;
+  context.apiJson = async (_url, options) => {
+    if (options?.method === "POST") saved = JSON.parse(options.body);
+    return { ai_response_timeout: 300 };
+  };
+  element("setAiResponseTimeout").value = "300";
+  assert.equal(await context.persistSettings(), true);
+  assert.equal(saved.ai_response_timeout, 300);
+  for (const invalid of ["", "0", "-1", "1.5", "9007199254740992"]) {
+    element("setAiResponseTimeout").value = invalid;
+    saved = undefined;
+    assert.equal(await context.persistSettings(), false);
+    assert.equal(saved, undefined);
+    assert.match(element("testToast").textContent, /positive whole number/);
+  }
+});

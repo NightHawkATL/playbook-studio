@@ -537,6 +537,12 @@
               </div>
             </div>
 
+            <div class="field">
+              <label>AI Response Timeout (seconds)</label>
+              <input class="input" type="number" id="setAiResponseTimeout" min="1" step="1" value="120" oninput="markUnsaved()" />
+              <div class="muted">Maximum wait for response data. Default: 120 seconds; Gemini also applies this to connection and other HTTP phases.</div>
+            </div>
+
             <pre class="mini" id="openWebUiHelp" style="color:var(--muted);border-left:3px solid var(--accent);">
 <strong>Local AI Setup Guide (Open WebUI vs. Ollama):</strong>
 • <strong>Open WebUI (<code>http://&lt;ip&gt;:3000/api</code>):</strong> Requires an <code>sk-...</code> API key (click <strong>Open WebUI Key Steps</strong> above).
@@ -999,6 +1005,7 @@ function loadSettingsToUi(s, restoreWizard = true) {
   onAiFlavorChange(false);
   if (s.ai_model) document.getElementById("setAiModel").value = s.ai_model;
   if (s.ai_url) document.getElementById("setAiUrl").value = s.ai_url;
+  document.getElementById("setAiResponseTimeout").value = s.ai_response_timeout ?? 120;
   document.getElementById("setGuardrails").checked = s.inject_guardrails !== false;
   document.getElementById("setGitRepoUrl").value = s.git_repo_url || "";
   document.getElementById("setGitBranch").value = s.git_branch || "main";
@@ -2918,6 +2925,12 @@ async function restartSetup() {
 }
 
 async function persistSettings(silent = false, completeOnboarding = false) {
+  const timeoutInput = document.getElementById("setAiResponseTimeout").value.trim();
+  const aiResponseTimeout = Number(timeoutInput);
+  if (!timeoutInput || !Number.isSafeInteger(aiResponseTimeout) || aiResponseTimeout < 1) {
+    toast("AI response timeout must be a positive whole number of seconds.");
+    return false;
+  }
   const payload = {
     title: document.getElementById("setTitle").value || "Playbook Studio",
     theme: document.getElementById("setTheme").value,
@@ -2929,6 +2942,7 @@ async function persistSettings(silent = false, completeOnboarding = false) {
     ai_flavor: document.getElementById("setAiFlavor").value,
     ai_model: document.getElementById("setAiModel").value,
     ai_url: document.getElementById("setAiUrl").value,
+    ai_response_timeout: aiResponseTimeout,
     inject_guardrails: document.getElementById("setGuardrails").checked,
     git_repo_url: document.getElementById("setGitRepoUrl").value,
     git_branch: document.getElementById("setGitBranch").value || "main",
