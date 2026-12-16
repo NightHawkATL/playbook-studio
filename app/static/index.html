@@ -888,7 +888,12 @@ async function apiJson(url, opts = {}) {
     ...opts,
   });
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+  if (!r.ok) {
+    const detail = data.detail;
+    const error = new Error(typeof detail === "string" ? detail : (detail?.message || `HTTP ${r.status}`));
+    if (typeof detail?.ai_response === "string") error.aiResponse = detail.ai_response;
+    throw error;
+  }
   return data;
 }
 
@@ -1319,6 +1324,11 @@ function renderStep() {
         <label class="check-row"><input type="checkbox" ${sp.behindCloudflare ? "checked" : ""} onchange="toggleSpec('behindCloudflare', this.checked)" /> Endpoint behind Cloudflare Tunnel <span class="tip" title="Adds custom User-Agent header so Cloudflare does not block Python requests with 403.">?</span></label>
         <label class="check-row"><input type="checkbox" ${sp.summaryNotify ? "checked" : ""} onchange="toggleSpec('summaryNotify', this.checked)" /> Send single combined notification summary <span class="tip" title="Posts one combined summary card from localhost instead of one alert per host.">?</span></label>
         <div id="generationError" role="alert" class="hidden" style="color:var(--err);margin:10px 0;"></div>
+        <details id="generationResponseBox" class="hidden">
+          <summary>Show AI response</summary>
+          <div class="muted">This response may contain sensitive details. Redact them before sharing.</div>
+          <pre class="mini" id="generationResponse" style="white-space:pre-wrap;max-height:300px;overflow:auto;"></pre>
+        </details>
         <div style="display:flex;justify-content:space-between;">
           <button class="btn" onclick="setStep(1)">← Back</button>
           <div><button class="btn btn-danger hidden" id="stopGenerationBtn" onclick="stopGeneration()">Stop</button>
@@ -1381,8 +1391,13 @@ async function generatePlaybookAi() {
   const stop = document.getElementById("stopGenerationBtn");
   const topStop = document.getElementById("topStopGenerationBtn");
   const error = document.getElementById("generationError");
+  const responseBox = document.getElementById("generationResponseBox");
+  const responseText = document.getElementById("generationResponse");
   error.classList.add("hidden");
   error.textContent = "";
+  responseBox.classList.add("hidden");
+  responseBox.open = false;
+  responseText.textContent = "";
   btn.disabled = true;
   btn.textContent = "Generating...";
   stop.classList.remove("hidden");
@@ -1408,6 +1423,10 @@ async function generatePlaybookAi() {
     const message = e.name === "AbortError" ? "AI generation stopped." : "AI generation failed: " + e.message;
     error.textContent = message;
     error.classList.remove("hidden");
+    if (typeof e.aiResponse === "string") {
+      responseText.textContent = e.aiResponse;
+      responseBox.classList.remove("hidden");
+    }
     toast(message);
   } finally {
     generationController = null;

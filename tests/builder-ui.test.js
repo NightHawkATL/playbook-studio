@@ -23,6 +23,7 @@ const context = vm.createContext({
   window: { addEventListener() {} },
 });
 vm.runInContext(script, context);
+const realApiJson = context.apiJson;
 
 test("filename and path edits stay synchronized without losing the directory", () => {
   vm.runInContext(`
@@ -88,4 +89,28 @@ test("the stop button cancels an active generation", async () => {
   await generation;
   assert.equal(element("generationError").textContent, "AI generation stopped.");
   assert.equal(vm.runInContext("draftSession.yaml", context), "starter");
+});
+
+test("malformed AI response is collapsed, rendered as text, and cleared on retry", async () => {
+  vm.runInContext(`
+    draftSession = { id: "four", yaml: "starter", idea: "test", target: "all", path: "test.yml", specifics: {}, chat: [] };
+    activeId = "four";
+  `, context);
+  context.apiJson = realApiJson;
+  context.fetch = async () => ({
+    ok: false,
+    status: 502,
+    json: async () => ({ detail: { message: "Invalid JSON", ai_response: '<img src=x onerror="bad()">' } }),
+  });
+  await context.generatePlaybookAi();
+  assert.match(element("generationError").textContent, /Invalid JSON/);
+  assert.equal(element("generationResponseBox").classList.hidden, false);
+  assert.equal(element("generationResponseBox").open, false);
+  assert.equal(element("generationResponse").textContent, '<img src=x onerror="bad()">');
+
+  context.fetch = async () => ({ ok: false, status: 504, json: async () => ({ detail: "Timed out" }) });
+  await context.generatePlaybookAi();
+  assert.equal(element("generationResponseBox").classList.hidden, true);
+  assert.equal(element("generationResponse").textContent, "");
+  assert.match(element("generationError").textContent, /Timed out/);
 });

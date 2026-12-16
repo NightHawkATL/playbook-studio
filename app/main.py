@@ -1074,8 +1074,10 @@ Escape newlines inside JSON strings as \\n."""
     except json.JSONDecodeError as exc:
         raise HTTPException(
             502,
-            f"AI response was not valid JSON: {exc.msg} (line {exc.lineno}, column {exc.colno}). "
-            "The position is in the model response; its contents are not shown.",
+            {
+                "message": f"AI response was not valid JSON: {exc.msg} (line {exc.lineno}, column {exc.colno}).",
+                "ai_response": txt,
+            },
         ) from exc
     except AttributeError as exc:
         raise HTTPException(502, "AI response was not valid JSON. Try again or use a model that follows the requested JSON format.") from exc

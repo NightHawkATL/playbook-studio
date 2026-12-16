@@ -271,7 +271,7 @@ Navigate to **Settings** &rarr; **BYO-AI Provider**:
 - **Model Name**: Exact model tag loaded in your instance (e.g., `qwen2.5-coder:7b`, `codestral:latest`)
 - **API Key**: In Open WebUI, navigate to **Settings** &rarr; **Account** &rarr; **API Keys** &rarr; **Create new secret key** (`sk-...`). Ensure *Enable API Key* is activated in Admin Settings.
 - Playbook Studio requests text completions without supplying tools. Open WebUI's own model settings may still affect its behavior. Generation requests JSON containing playbook YAML and accepts literal newlines in JSON strings; errors remain visible while the builder step is open. Local models that exceed the 120-second request inactivity timeout or do not follow the requested format may need different settings or a different model.
-- JSON parsing errors include the error and its position in the model response, but not the response contents.
+- For JSON parsing errors, the builder shows the error and its position and offers a collapsed **Show AI response** control. The failed response is sent to the browser but is not saved or logged by the app; it may contain sensitive details, so redact it before sharing.
 
 ### Direct Ollama
 - **AI Flavor**: `OpenAI-Compatible`
