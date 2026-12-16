@@ -58,7 +58,7 @@
   }
   .pill strong { color: var(--text); font-weight: 600; }
 
-  .body { display: grid; grid-template-columns: 270px 1fr; min-height: 0; }
+  .body { display: grid; grid-template-columns: 270px minmax(0, 1fr); min-height: 0; }
   .sidebar {
     background: var(--panel); border-right: 1px solid var(--border);
     display: flex; flex-direction: column; min-height: 0; padding: 12px; gap: 10px;
@@ -105,15 +105,18 @@
   .sidebar-footer .field label { font-size: 11px; color: var(--muted); font-weight: 600; }
 
   .main { display: flex; flex-direction: column; min-height: 0; overflow: hidden; position: relative; }
-  .studio-grid { display: grid; grid-template-columns: 1.05fr 0.95fr; flex: 1; min-height: 0; }
-  .left-pane { display: flex; flex-direction: column; border-right: 1px solid var(--border); min-height: 0; }
-  .right-pane { display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
+  .studio-grid { display: grid; grid-template-columns: minmax(340px, 0.78fr) minmax(0, 1.22fr); flex: 1; min-height: 0; }
+  .left-pane { display: flex; flex-direction: column; border-right: 1px solid var(--border); min-width: 0; min-height: 0; }
+  .right-pane { display: grid; grid-template-columns: minmax(280px, 1.1fr) minmax(250px, 0.9fr); min-width: 0; min-height: 0; background: var(--panel); }
+  .editor-pane, .lint-workspace { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .lint-workspace { border-left: 1px solid var(--border); }
 
   .stepper {
     display: flex; justify-content: space-between; align-items: center;
     border-bottom: 1px solid var(--border); background: var(--panel); padding: 0 12px;
   }
-  .step-tabs { display: flex; gap: 4px; }
+  .stepper > .btn { flex-shrink: 0; white-space: nowrap; }
+  .step-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
   .step-tab {
     padding: 10px 12px; font-size: 12px; font-weight: 600; color: var(--muted);
     border-bottom: 2px solid transparent; cursor: pointer; background: none; border-top: 0; border-left: 0; border-right: 0;
@@ -155,18 +158,26 @@
   .chat-bar { display: flex; gap: 8px; padding: 8px var(--pad); border-top: 1px solid var(--border); }
 
   .pane-tabs {
-    display: flex; justify-content: space-between; align-items: center;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px; min-width: 0;
     padding: 6px 12px; border-bottom: 1px solid var(--border);
   }
+  .pane-tabs > div { flex-shrink: 0; }
+  .pane-tabs button { white-space: nowrap; }
+  #activePathLabel { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .code-box {
-    flex: 1; width: 100%; border: 0; resize: none; padding: 12px;
+    flex: 1; min-height: 0; width: 100%; border: 0; resize: none; padding: 12px;
     background: var(--input); color: var(--text); font-family: var(--mono); font-size: 12px; line-height: 1.5; outline: none;
   }
   .lint-panel {
-    border-top: 1px solid var(--border); padding: 10px 12px; max-height: 145px; overflow-y: auto;
+    flex: 1; min-height: 0; padding: 10px 12px; overflow-y: auto;
     display: flex; flex-direction: column; gap: 6px; background: var(--panel);
   }
-  .lint-item { font-size: 11.5px; display: flex; gap: 8px; align-items: flex-start; font-family: var(--mono); line-height: 1.4; }
+  .lint-item { font-size: 11.5px; display: flex; gap: 8px; align-items: flex-start; font-family: var(--mono); line-height: 1.4; overflow-wrap: anywhere; }
+  .lint-actions { border-top: 1px solid var(--border); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .lint-actions details { color: var(--muted); font-size: 12px; max-height: 120px; overflow-y: auto; overflow-wrap: anywhere; }
+  .lint-actions summary { cursor: pointer; color: var(--text); font-weight: 600; }
+  .lint-status { color: var(--muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+  .lint-status[data-state="error"] { color: var(--err); }
   .badge { padding: 1px 6px; border-radius: 3px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; flex-shrink: 0; }
   .b-ok { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok); }
   .b-warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
@@ -205,7 +216,16 @@
 
   .page-wrap { flex: 1; overflow-y: auto; padding: 20px 0; }
   .view-page { width: 84%; max-width: 1360px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  @media (max-width: 1200px) {
+    .right-pane { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(230px, 1fr) minmax(190px, 0.8fr); }
+    .lint-workspace { border-left: 0; border-top: 1px solid var(--border); }
+  }
   @media (max-width: 1100px) { .view-page { width: 94%; max-width: 94%; } }
+  @media (max-width: 850px) {
+    .studio-grid { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
+    .left-pane { min-height: 450px; border-right: 0; }
+    .right-pane { min-height: 650px; }
+  }
 
   .hidden { display: none !important; }
   pre.mini { margin: 0; padding: 10px; background: var(--input); border: 1px solid var(--border); border-radius: 4px; font-family: var(--mono); font-size: 11.5px; overflow-x: auto; white-space: pre-wrap; }
@@ -309,29 +329,35 @@
         </div>
 
         <div class="right-pane">
-          <div class="pane-tabs">
-            <div style="display:flex;gap:6px;">
-              <button class="btn btn-sm btn-primary" id="tabYaml" onclick="setRightTab('yaml')">Playbook YAML</button>
-              <button class="btn btn-sm" id="tabSetup" onclick="setRightTab('setup')">Inventory / Vars</button>
+          <div class="editor-pane">
+            <div class="pane-tabs">
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-sm btn-primary" id="tabYaml" onclick="setRightTab('yaml')">Playbook YAML</button>
+                <button class="btn btn-sm" id="tabSetup" onclick="setRightTab('setup')">Inventory / Vars</button>
+              </div>
+              <span class="muted" id="activePathLabel"></span>
             </div>
-            <span class="muted" id="activePathLabel"></span>
+            <textarea class="code-box" id="yamlEditor" spellcheck="false" oninput="onYamlEdit()"></textarea>
+            <div class="export-bar">
+              <button class="btn btn-sm btn-primary" onclick="copyYaml()">Copy</button>
+              <button class="btn btn-sm" onclick="downloadYaml()">Download .yml</button>
+              <button class="btn btn-sm" onclick="pushToGit()">Push to Git</button>
+              <button class="btn btn-sm" onclick="saveCurrentSession(true)">Save Session</button>
+            </div>
           </div>
-          <textarea class="code-box" id="yamlEditor" spellcheck="false" oninput="onYamlEdit()"></textarea>
-          <div class="lint-panel" id="lintPanel"></div>
-          <div style="padding:6px 10px;">
-            <button class="btn btn-sm" id="refineLintBtn" onclick="refineLintFindings()">Refine Lint Findings</button>
-            <details ontoggle="if(this.open)loadLintLessons()">
-              <summary>Remembered lint rules</summary>
-              <div class="muted" id="lintLessons">Loading…</div>
-              <button class="btn btn-sm" id="clearLintLessonsBtn" onclick="clearLintLessons()">Clear Remembered Rules</button>
-            </details>
-          </div>
-          <div class="export-bar">
-            <button class="btn btn-sm btn-primary" onclick="copyYaml()">Copy</button>
-            <button class="btn btn-sm" onclick="downloadYaml()">Download .yml</button>
-            <button class="btn btn-sm" onclick="pushToGit()">Push to Git</button>
-            <button class="btn btn-sm" onclick="saveCurrentSession(true)">Save Session</button>
-          </div>
+          <section class="lint-workspace" aria-labelledby="lintHeading">
+            <div class="pane-tabs"><strong id="lintHeading">Lint &amp; Refinement</strong></div>
+            <div class="lint-panel" id="lintPanel"></div>
+            <div class="lint-actions">
+              <button class="btn btn-sm" id="refineLintBtn" onclick="refineLintFindings()">Refine Lint Findings</button>
+              <div class="lint-status" id="lintRefineStatus" role="status" aria-live="polite">Ready to refine all current findings.</div>
+              <details ontoggle="if(this.open)loadLintLessons()">
+                <summary>Remembered lint rules</summary>
+                <div class="muted" id="lintLessons">Loading…</div>
+                <button class="btn btn-sm" id="clearLintLessonsBtn" onclick="clearLintLessons()">Clear Remembered Rules</button>
+              </details>
+            </div>
+          </section>
         </div>
       </div>
 
@@ -1003,6 +1029,7 @@ function closeActivePlaybook() {
   if (!confirmLeaveSettings()) return;
   draftSession = null;
   activeId = null;
+  setLintRefineStatus("Ready to refine all current findings.");
   renderSessions();
   switchView("blank");
 }
@@ -1135,6 +1162,7 @@ function selectSession(id) {
   if (!confirmLeaveSettings()) return;
   draftSession = null;
   activeId = id;
+  setLintRefineStatus("Ready to refine all current findings.");
   switchView("studio");
   renderSessions();
   renderStep();
@@ -1144,6 +1172,7 @@ function selectSession(id) {
 
 function newPlaybook() {
   if (!confirmLeaveSettings()) return;
+  setLintRefineStatus("Ready to refine all current findings.");
   const id = "pb-" + Date.now();
   draftSession = {
     id,
@@ -1563,6 +1592,10 @@ async function sendChat() {
     });
     if (typeof res.yaml !== "string" || !res.yaml.trim()) throw new Error("AI response did not contain playbook YAML.");
     if (activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed; refinement was not applied."); return; }
+    if (!window.confirm("AI refinement is ready. Update the playbook YAML?")) {
+      s.chat.push({ role: "ai", text: "Refinement was not applied." });
+      return;
+    }
     s.yaml = res.yaml;
     renderRightPane();
     s.chat.push({ role: "ai", text: res.reply || "Updated playbook." });
@@ -1580,47 +1613,87 @@ function setRefining(busy) {
   document.getElementById("refineLintBtn").disabled = busy;
 }
 
+function setLintRefineStatus(message, state = "") {
+  const status = document.getElementById("lintRefineStatus");
+  status.textContent = message;
+  status.dataset.state = state;
+}
+
 async function refineLintFindings() {
   const s = activeSession();
   if (!s || document.getElementById("refineLintBtn").disabled) return;
   if (generationController) { toast("Wait for generation to finish."); return; }
   const yaml = s.yaml;
+  const btn = document.getElementById("refineLintBtn");
   setRefining(true);
+  btn.textContent = "Refining…";
+  btn.ariaBusy = "true";
+  setLintRefineStatus("Checking findings and waiting for the AI. This may take a few minutes.", "busy");
   try {
     const res = await apiJson("/api/ai/refine-lint", {
       method: "POST",
       body: JSON.stringify({ yaml }),
     });
-    if (activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed; refinement was not applied."); return; }
+    if (activeSession() !== s || s.yaml !== yaml) {
+      setLintRefineStatus("Playbook changed; refinement was not applied.", "error");
+      toast("Playbook changed; refinement was not applied.");
+      return;
+    }
+    setLintRefineStatus("AI refinement is ready. Confirm whether to update the playbook YAML.");
+    if (!window.confirm("AI refinement is ready. Update the playbook YAML?")) {
+      setLintRefineStatus("Refinement not applied. The playbook and remembered rules are unchanged.");
+      return;
+    }
     s.yaml = res.yaml;
     s.chat.push({ role: "user", text: "Refine current lint findings." });
     s.chat.push({ role: "ai", text: res.reply || "Updated playbook from lint findings." });
     renderRightPane();
+    renderLintFindings(res.lint);
     renderChat();
-    if (!await saveCurrentSession(false, s)) return;
-    if (activeSession() !== s || s.yaml !== res.yaml) { toast("Playbook changed; no lint rules were remembered."); return; }
+    const remaining = res.lint.filter(f => f.level === "warn" || f.level === "err").length;
+    const result = yaml === res.yaml ? "AI returned the playbook unchanged." : "Refinement applied.";
+    const summary = `${result} ${remaining} lint finding(s) remain.`;
+    if (!await saveCurrentSession(false, s)) {
+      setLintRefineStatus(summary + " The session could not be saved.", "error");
+      return;
+    }
+    if (activeSession() !== s || s.yaml !== res.yaml) {
+      setLintRefineStatus("Playbook changed; no lint rules were remembered.", "error");
+      toast("Playbook changed; no lint rules were remembered.");
+      return;
+    }
     if (res.resolved_rules.length && window.confirm("Remember these resolved lint rules for future AI prompts?\n\n" + res.resolved_rules.join("\n") + "\n\nOnly rule identifiers will be stored.")) {
       try {
         await apiJson("/api/ai/lint-lessons", { method: "POST", body: JSON.stringify({ rules: res.resolved_rules }) });
         await loadLintLessons();
+        setLintRefineStatus(summary + " Approved rules remembered.");
         toast("Lint rules remembered for future prompts.");
       } catch (e) {
+        setLintRefineStatus(summary + " Rules could not be remembered: " + e.message, "error");
         toast("Playbook refined, but rules could not be remembered: " + e.message);
       }
     } else if (!res.rules_verified) {
+      setLintRefineStatus(summary + " Resolved rules could not be verified; nothing was remembered.");
       toast("Refined, but resolved rules could not be verified; nothing was remembered.");
+    } else if (res.resolved_rules.length) {
+      setLintRefineStatus(summary + " No rules remembered; approval was declined.");
+    } else {
+      setLintRefineStatus(summary + " No supported rules were verified as cleared; nothing was remembered.");
     }
   } catch (e) {
+    setLintRefineStatus("Lint refinement failed: " + e.message, "error");
     toast("Lint refinement failed: " + e.message);
   } finally {
     setRefining(false);
+    btn.textContent = "Refine Lint Findings";
+    btn.ariaBusy = "false";
   }
 }
 
 async function loadLintLessons() {
   try {
     const { rules } = await apiJson("/api/ai/lint-lessons");
-    document.getElementById("lintLessons").textContent = rules.length ? rules.join(", ") : "No rules remembered.";
+    document.getElementById("lintLessons").textContent = rules.length ? rules.join(", ") : "No approved rules yet. Rules can be remembered after a verified refinement.";
     document.getElementById("clearLintLessonsBtn").disabled = !rules.length;
   } catch (e) {
     document.getElementById("lintLessons").textContent = "Could not load remembered rules: " + e.message;
