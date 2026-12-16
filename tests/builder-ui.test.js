@@ -10,6 +10,7 @@ const elements = {};
 const element = id => elements[id] ||= {
   value: "",
   textContent: "",
+  dataset: {},
   classList: {
     hidden: false,
     add(name) { if (name === "hidden") this.hidden = true; },
@@ -127,20 +128,23 @@ test("lint refinement asks before saving resolved rules", async () => {
   const calls = [];
   context.apiJson = async (url, opts) => {
     calls.push({ url, body: opts?.body ? JSON.parse(opts.body) : null });
-    if (url === "/api/ai/refine-lint") return { yaml: "new", reply: "Fixed", rules_verified: true, resolved_rules: ["custom:injected-facts"] };
+    if (url === "/api/ai/refine-lint") return { yaml: "new", reply: "Fixed", lint: [{ level: "ok", message: "Passed" }], rules_verified: true, resolved_rules: ["custom:injected-facts"] };
     return { rules: ["custom:injected-facts"] };
   };
-  context.window.confirm = () => false;
+  let answers = [true, false];
+  context.window.confirm = () => answers.shift();
   await context.refineLintFindings();
   assert.equal(vm.runInContext("draftSession.yaml", context), "new");
   assert.equal(calls.length, 1);
   assert.equal(calls[0].body.yaml, "old");
+  assert.match(element("lintRefineStatus").textContent, /approval was declined/);
 
   vm.runInContext('draftSession.yaml = "old";', context);
-  context.window.confirm = () => true;
+  answers = [true, true];
   await context.refineLintFindings();
   assert.equal(calls[2].url, "/api/ai/lint-lessons");
   assert.deepEqual(calls[2].body.rules, ["custom:injected-facts"]);
+  assert.match(element("lintRefineStatus").textContent, /Approved rules remembered/);
 });
 
 test("lint refinement does not overwrite edits made while AI is working", async () => {
@@ -173,6 +177,7 @@ test("manual refinement sends compatible prior chat roles without duplicating th
     body = JSON.parse(opts.body);
     return { yaml: "updated", reply: "Done" };
   };
+  context.window.confirm = () => true;
   await context.sendChat();
   assert.deepEqual(body.history, [{ role: "assistant", content: "Earlier reply" }]);
   assert.equal(body.message, "Fix it");
@@ -196,4 +201,60 @@ test("older lint responses do not replace findings for the current YAML", async 
   pending[0]({ findings: [{ message: "old findings" }] });
   await first;
   assert.deepEqual(rendered, ["new findings"]);
+});
+
+test("declining a refinement preserves the playbook and does not remember rules", async () => {
+  vm.runInContext(`
+    draftSession = { id: "declined", yaml: "original", chat: [] };
+    activeId = "declined";
+  `, context);
+  const calls = [];
+  context.window.confirm = () => false;
+  context.apiJson = async url => {
+    calls.push(url);
+    return { yaml: "AI result", reply: "Fixed", lint: [], rules_verified: true, resolved_rules: ["custom:injected-facts"] };
+  };
+  await context.refineLintFindings();
+  assert.equal(vm.runInContext("draftSession.yaml", context), "original");
+  assert.deepEqual(calls, ["/api/ai/refine-lint"]);
+  assert.match(element("lintRefineStatus").textContent, /not applied/);
+
+  element("chatInput").value = "Refine";
+  await context.sendChat();
+  assert.equal(vm.runInContext("draftSession.yaml", context), "original");
+});
+
+test("lint refinement shows progress and leaves errors visible", async () => {
+  vm.runInContext(`
+    draftSession = { id: "progress", yaml: "original", chat: [] };
+    activeId = "progress";
+  `, context);
+  let reject;
+  context.apiJson = () => new Promise((_resolve, fail) => { reject = fail; });
+  const pending = context.refineLintFindings();
+  assert.equal(element("refineLintBtn").disabled, true);
+  assert.match(element("lintRefineStatus").textContent, /waiting for the AI/);
+  reject(new Error("Provider timed out"));
+  await pending;
+  assert.equal(element("refineLintBtn").disabled, false);
+  assert.match(element("lintRefineStatus").textContent, /Provider timed out/);
+  assert.equal(element("lintRefineStatus").dataset.state, "error");
+});
+
+test("refinement explains when no rules can be remembered", async () => {
+  vm.runInContext(`
+    draftSession = { id: "no-lessons", yaml: "original", chat: [] };
+    activeId = "no-lessons";
+  `, context);
+  let confirmations = 0;
+  context.window.confirm = () => { confirmations++; return true; };
+  context.apiJson = async () => ({
+    yaml: "updated", reply: "Reviewed",
+    lint: [{ level: "warn", message: "Warning remains" }],
+    rules_verified: true, resolved_rules: [],
+  });
+  await context.refineLintFindings();
+  assert.equal(confirmations, 1);
+  assert.match(element("lintRefineStatus").textContent, /1 lint finding\(s\) remain/);
+  assert.match(element("lintRefineStatus").textContent, /nothing was remembered/);
 });

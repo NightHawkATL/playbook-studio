@@ -80,7 +80,7 @@ Semaphore task-template creation is not yet automated: create the inventory, var
 ### 3. Real-Time Editor & Guardrail Linter
 The right-hand pane provides tabbed access to the playbook YAML and generated inventory definitions. A live background linter checks for syntax errors, deprecations, and custom production guardrails as you type.
 
-Use **Refine Lint Findings** to send the current playbook and its lint findings to the configured AI provider. Review the updated YAML and remaining findings; an AI fix is not guaranteed. When complete lint checks show that identifiable rules were cleared, you can approve remembering their identifiers for future AI prompts. This does not retrain the model or guarantee compliance. No playbook text is saved as a lesson. Use **Remembered lint rules** to view or clear them; restarting setup clears them too.
+Use **Refine Lint Findings** in the separate lint panel to send the current playbook and its lint findings to the configured AI provider. Studio shows progress and asks before updating the YAML. Review the resulting YAML and remaining findings; an AI fix is not guaranteed. When complete lint checks show that identifiable rules were cleared, you can approve remembering their identifiers for future AI prompts. This does not retrain the model or guarantee compliance. No playbook text is saved as a lesson. Use **Remembered lint rules** to view or clear them; restarting setup clears them too. Manual chat refinement also asks before updating YAML.
 
 <p align="center">
   <img src="images/playbook-yaml.png" alt="Playbook YAML Editor" width="75%">
