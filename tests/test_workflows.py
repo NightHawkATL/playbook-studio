@@ -190,6 +190,43 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(error.exception.status_code, 504)
         self.assertIn("timed out", error.exception.detail)
 
+    async def test_generation_recovers_unescaped_yaml_quotes_without_changing_yaml(self):
+        class Connected:
+            async def is_disconnected(self):
+                return False
+
+        playbook = '---\n- name: Setup\n  hosts: all\n  vars:\n    apt_cache: ""\n  tasks:\n    - name: Example\n      failed_when: "\'error\' not in result.msg"\n'
+        response = '```json\n{\n  "yaml": "' + playbook + '  ",\n  "prerequisites": "Review",\n  "summary": "Done"\n}\n```'
+        with patch.object(main, "_call_ai", AsyncMock(return_value=response)):
+            result = await main.generate_playbook(main.AiGenerateIn(idea="test", target="all", path="test.yml"), Connected())
+        self.assertEqual(result["yaml"], playbook + "  ")
+        self.assertEqual(result["prerequisites"], "Review")
+        self.assertEqual(result["summary"], "Done")
+
+        invalid_yaml = '---\n- hosts: all\n  vars:\n    apt_cache: ""\n  tasks:\n    - name: Notify\n      message: {{ inventory_hostname }}\n'
+        response = '{"yaml": "' + invalid_yaml + '",\n"prerequisites": "Review",\n"summary": "Done"}'
+        with patch.object(main, "_call_ai", AsyncMock(return_value=response)):
+            result = await main.generate_playbook(main.AiGenerateIn(idea="test", target="all", path="test.yml"), Connected())
+        self.assertEqual(result["yaml"], invalid_yaml)
+        self.assertTrue(any(finding["rule"] == "yaml-syntax" for finding in result["lint"]))
+
+    async def test_generation_rejects_ambiguous_malformed_responses(self):
+        class Connected:
+            async def is_disconnected(self):
+                return False
+
+        responses = [
+            '{"yaml": "---\n  key: ""\n  value: \\\\n\n",\n"prerequisites": "Review",\n"summary": "Done"}',
+            '{"yaml": "---\n  key: ""\n",\n"prerequisites": "Review",\n"summary": invalid}',
+            '{"yaml": "---\n  key: ""\n",\n"prerequisites": "fake"\n",\n"prerequisites": "Review",\n"summary": "Done"}',
+        ]
+        for response in responses:
+            with self.subTest(response=response), patch.object(main, "_call_ai", AsyncMock(return_value=response)):
+                with self.assertRaises(HTTPException) as error:
+                    await main.generate_playbook(main.AiGenerateIn(idea="test", target="all", path="test.yml"), Connected())
+                self.assertEqual(error.exception.status_code, 502)
+                self.assertEqual(error.exception.detail["ai_response"], response)
+
     async def test_generation_returns_json_error_and_response_for_inspection(self):
         response = '{"yaml": "private-model-output",\n"summary": }'
         with patch.object(main, "_call_ai", AsyncMock(return_value=response)):
