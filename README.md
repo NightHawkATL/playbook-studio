@@ -52,6 +52,7 @@ The interface features an industrial 3-zone layout: an Apprise-style session man
 ```
 
 - **Step 1 (Idea & Targets)**: Describe your playbook goal in plain English. The studio parses mentioned hostnames, suggests inventory groups, and auto-generates a clean filename.
+- Editing the filename updates the filename in the repository path; editing the path updates the filename field.
 - Choose an inventory group or add one, and expand the host list to add, edit, or remove hosts. Starter ideas are available when the description is empty.
 - **Step 2 (Specific Requirements)**: AI-driven toggles let you configure reachability probes, non-interactive APT parameters, firmware/kernel detection, and Cloudflare-safe headers without writing manual boilerplate.
 
@@ -269,6 +270,7 @@ Navigate to **Settings** &rarr; **BYO-AI Provider**:
 - **API Base URL**: `http://<OPEN-WEBUI-IP>:3000/api`
 - **Model Name**: Exact model tag loaded in your instance (e.g., `qwen2.5-coder:7b`, `codestral:latest`)
 - **API Key**: In Open WebUI, navigate to **Settings** &rarr; **Account** &rarr; **API Keys** &rarr; **Create new secret key** (`sk-...`). Ensure *Enable API Key* is activated in Admin Settings.
+- Playbook Studio requests text completions without supplying tools. Open WebUI's own model settings may still affect its behavior. Generation requests JSON containing playbook YAML and accepts literal newlines in JSON strings; errors remain visible while the builder step is open. Local models that exceed the 120-second request inactivity timeout or do not follow the requested format may need different settings or a different model.
 
 ### Direct Ollama
 - **AI Flavor**: `OpenAI-Compatible`
