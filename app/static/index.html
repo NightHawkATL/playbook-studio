@@ -318,6 +318,14 @@
           </div>
           <textarea class="code-box" id="yamlEditor" spellcheck="false" oninput="onYamlEdit()"></textarea>
           <div class="lint-panel" id="lintPanel"></div>
+          <div style="padding:6px 10px;">
+            <button class="btn btn-sm" id="refineLintBtn" onclick="refineLintFindings()">Refine Lint Findings</button>
+            <details ontoggle="if(this.open)loadLintLessons()">
+              <summary>Remembered lint rules</summary>
+              <div class="muted" id="lintLessons">Loading…</div>
+              <button class="btn btn-sm" id="clearLintLessonsBtn" onclick="clearLintLessons()">Clear Remembered Rules</button>
+            </details>
+          </div>
           <div class="export-bar">
             <button class="btn btn-sm btn-primary" onclick="copyYaml()">Copy</button>
             <button class="btn btn-sm" onclick="downloadYaml()">Download .yml</button>
@@ -782,9 +790,11 @@
   <div class="modal" style="max-width:560px;width:92%;">
     <div class="card-title">How to Get an Open WebUI API Key</div>
     <div style="font-size:13px;line-height:1.55;display:flex;flex-direction:column;gap:8px;">
-      <div><strong>1. Enable API Keys (Admin, one-time):</strong> In Open WebUI, open <strong>Admin Panel → Settings → General</strong> and ensure <strong>Enable API Key</strong> is turned <strong>ON</strong> (Save).</div>
-      <div><strong>2. Create Your Secret Key:</strong> Click your <strong>User Avatar</strong> (bottom-left) → <strong>Settings → Account → API Keys → Create new secret key</strong>.</div>
-      <div><strong>3. Copy &amp; Paste:</strong> Copy the generated key (starts with <code>sk-...</code>) and paste it into <strong>API Key / Token</strong> here.</div>
+      <div><strong>1. Enable API Keys (Admin):</strong> In Open WebUI's admin <strong>Settings → Authentication</strong>, turn <strong>API Keys</strong> on and save.</div>
+      <div><strong>2. Grant permission if needed:</strong> For a non-admin account, an administrator must enable the <strong>API Keys</strong> feature permission for its group under <strong>Settings → Groups</strong>.</div>
+      <div><strong>3. Find or create a key:</strong> Click your profile icon → <strong>Settings → Profile</strong>, then click <strong>Show</strong> beside <strong>Secrets</strong>. Use a previously saved key, or select <strong>Create new secret key</strong> and copy it when shown. Later, only a partial hint is visible.</div>
+      <div><strong>4. Connect:</strong> Paste the <code>sk-...</code> key into <strong>API Key / Token</strong> here and save. Creating a new key replaces any existing key for that account and may break other integrations.</div>
+      <div><a href="https://docs.openwebui.com/features/authentication-access/api-keys/" target="_blank" rel="noopener noreferrer">Open WebUI API key documentation</a></div>
       <div class="muted"><em>Note:</em> Direct <strong>Ollama</strong> (<code>:11434/v1</code>) does not use user accounts and works with just <code>ollama</code> as the key, whereas <strong>Open WebUI</strong> (<code>:3000/api</code>) requires an <code>sk-...</code> API key.</div>
     </div>
     <div style="display:flex;justify-content:flex-end;margin-top:10px;">
@@ -861,6 +871,7 @@ let rightTab = "yaml";
 let currentView = "blank";
 let pendingDeleteId = null;
 let lintTimer = null;
+let lintRequestId = 0;
 let settingsDirty = false;
 let onboardingCompleted = false;
 let historyReady = false;
@@ -1384,6 +1395,7 @@ async function saveAndNextStep1() {
 async function generatePlaybookAi() {
   const s = activeSession();
   if (!s || generationController) return;
+  if (document.getElementById("refineBtn").disabled) { toast("Wait for the current refinement to finish."); return; }
   const controller = new AbortController();
   generationController = controller;
   generationSessionId = s.id;
@@ -1504,10 +1516,14 @@ function onYamlEdit() {
 }
 
 async function lintYamlServer(yaml) {
+  const session = activeSession();
+  const requestId = ++lintRequestId;
   try {
     const res = await apiJson("/api/lint", { method: "POST", body: JSON.stringify({ yaml }) });
+    if (requestId !== lintRequestId || activeSession() !== session || session?.yaml !== yaml) return;
     renderLintFindings(res.findings || []);
   } catch {
+    if (requestId !== lintRequestId || activeSession() !== session || session?.yaml !== yaml) return;
     renderLintFindings([{ level: "warn", message: "Backend linter offline — start FastAPI server for full ansible-lint." }]);
   }
 }
@@ -1528,28 +1544,98 @@ function renderChat() {
 
 async function sendChat() {
   const s = activeSession();
-  if (!s) return;
+  if (!s || document.getElementById("refineBtn").disabled) return;
+  if (generationController) { toast("Wait for generation to finish."); return; }
   const inp = document.getElementById("chatInput");
   const txt = inp.value.trim();
   if (!txt) return;
+  const yaml = s.yaml;
+  const history = s.chat.filter(m => m.role === "user" || m.role === "ai")
+    .map(m => ({ role: m.role === "ai" ? "assistant" : "user", content: m.text }));
   s.chat.push({ role: "user", text: txt });
   inp.value = "";
   renderChat();
-  const btn = document.getElementById("refineBtn");
-  btn.disabled = true;
+  setRefining(true);
   try {
     const res = await apiJson("/api/ai/chat", {
       method: "POST",
-      body: JSON.stringify({ yaml: s.yaml, history: s.chat, message: txt })
+      body: JSON.stringify({ yaml, history, message: txt })
     });
-    if (res.yaml) { s.yaml = res.yaml; renderRightPane(); }
+    if (typeof res.yaml !== "string" || !res.yaml.trim()) throw new Error("AI response did not contain playbook YAML.");
+    if (activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed; refinement was not applied."); return; }
+    s.yaml = res.yaml;
+    renderRightPane();
     s.chat.push({ role: "ai", text: res.reply || "Updated playbook." });
-    await saveCurrentSession(false);
+    await saveCurrentSession(false, s);
   } catch (e) {
     s.chat.push({ role: "ai", text: "Error: " + e.message });
   } finally {
-    btn.disabled = false;
+    setRefining(false);
     renderChat();
+  }
+}
+
+function setRefining(busy) {
+  document.getElementById("refineBtn").disabled = busy;
+  document.getElementById("refineLintBtn").disabled = busy;
+}
+
+async function refineLintFindings() {
+  const s = activeSession();
+  if (!s || document.getElementById("refineLintBtn").disabled) return;
+  if (generationController) { toast("Wait for generation to finish."); return; }
+  const yaml = s.yaml;
+  setRefining(true);
+  try {
+    const res = await apiJson("/api/ai/refine-lint", {
+      method: "POST",
+      body: JSON.stringify({ yaml }),
+    });
+    if (activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed; refinement was not applied."); return; }
+    s.yaml = res.yaml;
+    s.chat.push({ role: "user", text: "Refine current lint findings." });
+    s.chat.push({ role: "ai", text: res.reply || "Updated playbook from lint findings." });
+    renderRightPane();
+    renderChat();
+    if (!await saveCurrentSession(false, s)) return;
+    if (activeSession() !== s || s.yaml !== res.yaml) { toast("Playbook changed; no lint rules were remembered."); return; }
+    if (res.resolved_rules.length && window.confirm("Remember these resolved lint rules for future AI prompts?\n\n" + res.resolved_rules.join("\n") + "\n\nOnly rule identifiers will be stored.")) {
+      try {
+        await apiJson("/api/ai/lint-lessons", { method: "POST", body: JSON.stringify({ rules: res.resolved_rules }) });
+        await loadLintLessons();
+        toast("Lint rules remembered for future prompts.");
+      } catch (e) {
+        toast("Playbook refined, but rules could not be remembered: " + e.message);
+      }
+    } else if (!res.rules_verified) {
+      toast("Refined, but resolved rules could not be verified; nothing was remembered.");
+    }
+  } catch (e) {
+    toast("Lint refinement failed: " + e.message);
+  } finally {
+    setRefining(false);
+  }
+}
+
+async function loadLintLessons() {
+  try {
+    const { rules } = await apiJson("/api/ai/lint-lessons");
+    document.getElementById("lintLessons").textContent = rules.length ? rules.join(", ") : "No rules remembered.";
+    document.getElementById("clearLintLessonsBtn").disabled = !rules.length;
+  } catch (e) {
+    document.getElementById("lintLessons").textContent = "Could not load remembered rules: " + e.message;
+    document.getElementById("clearLintLessonsBtn").disabled = true;
+  }
+}
+
+async function clearLintLessons() {
+  if (!window.confirm("Clear all remembered lint rules?")) return;
+  try {
+    await apiJson("/api/ai/lint-lessons", { method: "DELETE" });
+    await loadLintLessons();
+    toast("Remembered lint rules cleared.");
+  } catch (e) {
+    toast("Could not clear remembered lint rules: " + e.message);
   }
 }
 

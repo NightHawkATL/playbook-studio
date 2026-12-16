@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -14,7 +15,7 @@ os.environ["PS_DATA_DIR"] = _initial_data.name
 
 from fastapi import HTTPException
 
-from app import main
+from app import linter, main
 
 
 def tearDownModule():
@@ -270,6 +271,82 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         for request in requests:
             self.assertNotIn("tools", request)
             self.assertNotIn("tool_choice", request)
+
+    async def test_lint_refinement_proposes_only_verified_resolved_rules(self):
+        before = [
+            {"level": "warn", "rule": "injected-facts", "message": "Deprecated fact"},
+            {"level": "warn", "rule": "ansible-lint", "message": "Line 4: fqcn[action-core] Use FQCN"},
+            {"level": "warn", "rule": "ansible-lint", "message": "Line 8: var-naming[pattern][/] Rename variable"},
+        ]
+        after = [{"level": "warn", "rule": "ansible-lint", "message": "Line 4: fqcn[action-core] Use FQCN"}]
+        response = '{"yaml": "---\\n- hosts: all\\n  tasks: []\\n", "reply": "Fixed"}'
+        call = AsyncMock(return_value=response)
+        with patch.object(main, "lint_playbook_with_status", side_effect=[(before, True), (after, True)]), patch.object(main, "_call_ai", call):
+            result = await main.refine_lint(main.LintIn(yaml="original"))
+        self.assertEqual(result["resolved_rules"], ["ansible-lint:var-naming[pattern]", "custom:injected-facts"])
+        self.assertTrue(result["rules_verified"])
+        self.assertEqual(main.get_lint_lessons()["rules"], [])
+        self.assertIn("Deprecated fact", call.call_args.args[2][0]["content"])
+        self.assertIn("original", call.call_args.args[2][0]["content"])
+
+        with patch.object(main, "lint_playbook_with_status", side_effect=[(before, True), (after, False)]), patch.object(main, "_call_ai", AsyncMock(return_value=response)):
+            result = await main.refine_lint(main.LintIn(yaml="original"))
+        self.assertEqual(result["resolved_rules"], [])
+        self.assertFalse(result["rules_verified"])
+
+    async def test_approved_lint_rules_persist_in_prompts_and_can_be_cleared(self):
+        rules = ["custom:injected-facts", "ansible-lint:fqcn[action-core]"]
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            response = await client.post("/api/ai/lint-lessons", json={"rules": rules})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual((await client.get("/api/ai/lint-lessons")).json()["rules"], sorted(rules))
+            self.assertEqual((await client.post("/api/ai/lint-lessons", json={"rules": ["custom:private-content"]})).status_code, 400)
+            with main._db() as conn:
+                stored = conn.execute("SELECT v FROM kv WHERE k='lint_lessons'").fetchone()["v"]
+            self.assertEqual(json.loads(stored), sorted(rules))
+
+            class Connected:
+                async def is_disconnected(self):
+                    return False
+
+            call = AsyncMock(return_value=json.dumps({"yaml": "- hosts: all\n  tasks: []\n"}))
+            with patch.object(main, "_call_ai", call):
+                await main.generate_playbook(main.AiGenerateIn(idea="test", target="all", path="test.yml"), Connected())
+            self.assertIn("ansible-lint:fqcn[action-core]", call.call_args.args[1])
+            self.assertIn("custom:injected-facts", call.call_args.args[1])
+            self.assertIn("Use ansible_facts instead", call.call_args.args[1])
+            self.assertEqual((await client.delete("/api/ai/lint-lessons")).json()["rules"], [])
+            self.assertNotIn("custom:injected-facts", main._ai_guardrails(main._load_settings_raw()))
+
+    def test_incomplete_lint_checks_do_not_report_success(self):
+        playbook = "- hosts: all\n  tasks: []\n"
+        with patch.object(linter.shutil, "which", return_value=None):
+            findings, complete = linter.lint_playbook_with_status(playbook)
+        self.assertFalse(complete)
+        self.assertTrue(any(f["rule"] == "linter-unavailable" for f in findings))
+
+        def result(args, **kwargs):
+            return SimpleNamespace(returncode=2, stdout=f"{args[-1]}:4: fqcn[action-core] Use FQCN\n", stderr="")
+
+        with patch.object(linter.shutil, "which", return_value="/usr/bin/ansible-lint"), patch.object(linter.subprocess, "run", side_effect=result):
+            findings, complete = linter.lint_playbook_with_status(playbook)
+        self.assertTrue(complete)
+        self.assertIn("ansible-lint:fqcn[action-core]", main._lint_rule_ids(findings))
+
+    def test_setup_restart_clears_remembered_lint_rules(self):
+        main.save_lint_lessons(main.LintLessonsIn(rules=["custom:injected-facts"]))
+        main.restart_setup()
+        self.assertEqual(main.get_lint_lessons()["rules"], [])
+
+    async def test_lint_refinement_accepts_unescaped_yaml_quotes(self):
+        before = [{"level": "warn", "rule": "injected-facts", "message": "Deprecated fact"}]
+        after = [{"level": "ok", "rule": "passed", "message": "Passed"}]
+        yaml = '---\n- hosts: all\n  vars:\n    example: ""\n'
+        response = '{"yaml": "' + yaml + '",\n"reply": "Fixed"}'
+        with patch.object(main, "lint_playbook_with_status", side_effect=[(before, True), (after, True)]), patch.object(main, "_call_ai", AsyncMock(return_value=response)):
+            result = await main.refine_lint(main.LintIn(yaml="original"))
+        self.assertEqual(result["yaml"], yaml)
+        self.assertEqual(result["resolved_rules"], ["custom:injected-facts"])
 
 
 if __name__ == "__main__":

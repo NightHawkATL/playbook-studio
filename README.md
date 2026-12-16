@@ -80,6 +80,8 @@ Semaphore task-template creation is not yet automated: create the inventory, var
 ### 3. Real-Time Editor & Guardrail Linter
 The right-hand pane provides tabbed access to the playbook YAML and generated inventory definitions. A live background linter checks for syntax errors, deprecations, and custom production guardrails as you type.
 
+Use **Refine Lint Findings** to send the current playbook and its lint findings to the configured AI provider. Review the updated YAML and remaining findings; an AI fix is not guaranteed. When complete lint checks show that identifiable rules were cleared, you can approve remembering their identifiers for future AI prompts. This does not retrain the model or guarantee compliance. No playbook text is saved as a lesson. Use **Remembered lint rules** to view or clear them; restarting setup clears them too.
+
 <p align="center">
   <img src="images/playbook-yaml.png" alt="Playbook YAML Editor" width="75%">
 </p>
@@ -269,7 +271,7 @@ Navigate to **Settings** &rarr; **BYO-AI Provider**:
 - **AI Flavor**: `OpenAI-Compatible`
 - **API Base URL**: `http://<OPEN-WEBUI-IP>:3000/api`
 - **Model Name**: Exact model tag loaded in your instance (e.g., `qwen2.5-coder:7b`, `codestral:latest`)
-- **API Key**: In Open WebUI, navigate to **Settings** &rarr; **Account** &rarr; **API Keys** &rarr; **Create new secret key** (`sk-...`). Ensure *Enable API Key* is activated in Admin Settings.
+- **API Key**: An administrator must enable **API Keys** under admin **Settings** &rarr; **Authentication** and save. Non-admin users also need the **API Keys** feature permission for their group under **Settings** &rarr; **Groups**. Open your profile icon &rarr; **Settings** &rarr; **Profile**, click **Show** beside **Secrets**, and use your saved key or create and copy a new `sk-...` secret key. Creating a new key replaces the account's existing key and may break other integrations. See the [Open WebUI API key documentation](https://docs.openwebui.com/features/authentication-access/api-keys/).
 - Playbook Studio requests text completions without supplying tools. Open WebUI's own model settings may still affect its behavior. Generation requests JSON containing playbook YAML and accepts literal newlines in JSON strings; errors remain visible while the builder step is open. Local models that exceed the 120-second request inactivity timeout or do not follow the requested format may need different settings or a different model.
 - The builder can also recover a narrow malformed response pattern where a model returns multiline YAML with unescaped quotes; the YAML itself is not corrected. Always review and lint generated playbooks before use.
 - For JSON parsing errors, the builder shows the error and its position and offers a collapsed **Show AI response** control. The failed response is sent to the browser but is not saved or logged by the app; it may contain sensitive details, so redact it before sharing.
