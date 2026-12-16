@@ -163,13 +163,40 @@ def _parse_git_repo(repo_url: str) -> Dict[str, str]:
     return {"base": base, "owner": owner, "repo": repo, "is_github": str(is_github)}
 
 
-def _extract_json(text: str) -> Any:
+def _clean_ai_response(text: str) -> str:
     cleaned = text.strip()
     m = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned)
     if m:
         cleaned = m.group(1).strip()
+    return cleaned
+
+
+def _extract_json(text: str) -> Any:
     # Local models sometimes put literal newlines inside JSON string values.
-    return json.loads(cleaned, strict=False)
+    return json.loads(_clean_ai_response(text), strict=False)
+
+
+def _extract_playbook_response(text: str) -> Any:
+    try:
+        return _extract_json(text)
+    except json.JSONDecodeError as original:
+        cleaned = _clean_ai_response(text)
+        start = re.match(r'\s*\{\s*"yaml"\s*:\s*"', cleaned)
+        ends = list(re.finditer(r'(?m)^[ \t]*(")[ \t]*,[ \t]*\r?\n[ \t]*"prerequisites"[ \t]*:', cleaned))
+        if not start or len(ends) != 1 or ends[0].start(1) <= start.end():
+            raise
+        end = ends[0].start(1)
+        raw_yaml = cleaned[start.end():end]
+        if "\n" not in raw_yaml or "\\" in raw_yaml:
+            raise
+        repaired = cleaned[:start.end()] + json.dumps(raw_yaml)[1:-1] + cleaned[end:]
+        try:
+            result = json.loads(repaired, strict=False)
+        except json.JSONDecodeError:
+            raise original from None
+        if not isinstance(result, dict) or not all(isinstance(result.get(key), str) for key in ("yaml", "prerequisites", "summary")):
+            raise original
+        return result
 
 
 async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[Dict[str, str]]) -> str:
@@ -1070,7 +1097,7 @@ Escape newlines inside JSON strings as \\n."""
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
     try:
-        res = _extract_json(txt)
+        res = _extract_playbook_response(txt)
     except json.JSONDecodeError as exc:
         raise HTTPException(
             502,
