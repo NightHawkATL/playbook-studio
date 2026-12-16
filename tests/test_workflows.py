@@ -5,7 +5,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -152,6 +152,75 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 await main.generate_playbook(main.AiGenerateIn(idea="test", target="all", path="test.yml"), Disconnected())
         self.assertEqual(error.exception.status_code, 499)
         self.assertTrue(cancelled.is_set())
+
+    async def test_generation_requires_a_nonempty_yaml_response(self):
+        class Connected:
+            async def is_disconnected(self):
+                return False
+
+        body = main.AiGenerateIn(idea="test", target="all", path="test.yml")
+        for reply in ['{}', '{"yaml": ""}', '{"yaml": null}', 'not json']:
+            with self.subTest(reply=reply), patch.object(main, "_call_ai", AsyncMock(return_value=reply)):
+                with self.assertRaises(HTTPException) as error:
+                    await main.generate_playbook(body, Connected())
+                self.assertEqual(error.exception.status_code, 502)
+                self.assertIn("AI response", error.exception.detail)
+
+        reply = json.dumps({"yaml": "- hosts: all\n  tasks: []\n", "summary": "Done"})
+        with patch.object(main, "_call_ai", AsyncMock(return_value=reply)):
+            result = await main.generate_playbook(body, Connected())
+        self.assertEqual(result["yaml"], "- hosts: all\n  tasks: []\n")
+        self.assertIn("lint", result)
+
+        reply = '```json\n{"yaml": "- hosts: all\n  tasks: []\n", "summary": "Done"}\n```'
+        with patch.object(main, "_call_ai", AsyncMock(return_value=reply)):
+            result = await main.generate_playbook(body, Connected())
+        self.assertEqual(result["yaml"], "- hosts: all\n  tasks: []\n")
+        self.assertEqual(result["summary"], "Done")
+
+    async def test_generation_reports_provider_timeout(self):
+        class Connected:
+            async def is_disconnected(self):
+                return False
+
+        with patch.object(main, "_call_ai", AsyncMock(side_effect=httpx.ReadTimeout("timeout"))):
+            with self.assertRaises(HTTPException) as error:
+                await main.generate_playbook(main.AiGenerateIn(idea="test", target="all", path="test.yml"), Connected())
+        self.assertEqual(error.exception.status_code, 504)
+        self.assertIn("timed out", error.exception.detail)
+
+    async def test_openai_request_uses_no_tools_and_reports_empty_or_truncated_output(self):
+        responses = [
+            {"choices": [{"message": {"content": "text"}, "finish_reason": "stop"}]},
+            {"choices": [{"message": {"content": None, "tool_calls": []}, "finish_reason": "tool_calls"}]},
+            {"choices": [{"message": {"content": "partial"}, "finish_reason": "length"}]},
+        ]
+        requests = []
+
+        class FakeClient:
+            def __init__(self, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            async def post(self, url, **kwargs):
+                requests.append(kwargs["json"])
+                return httpx.Response(200, json=responses.pop(0))
+
+        settings = {"ai_flavor": "OpenAI-Compatible", "ai_url": "http://example.test/api", "ai_model": "local", "ai_api_key": "test-key"}
+        with patch.object(main.httpx, "AsyncClient", FakeClient):
+            self.assertEqual(await main._call_ai(settings, "system", [{"role": "user", "content": "test"}]), "text")
+            for expected in ("no text", "truncated"):
+                with self.assertRaises(HTTPException) as error:
+                    await main._call_ai(settings, "system", [{"role": "user", "content": "test"}])
+                self.assertIn(expected, error.exception.detail)
+        for request in requests:
+            self.assertNotIn("tools", request)
+            self.assertNotIn("tool_choice", request)
 
 
 if __name__ == "__main__":

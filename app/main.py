@@ -168,7 +168,8 @@ def _extract_json(text: str) -> Any:
     m = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned)
     if m:
         cleaned = m.group(1).strip()
-    return json.loads(cleaned)
+    # Local models sometimes put literal newlines inside JSON string values.
+    return json.loads(cleaned, strict=False)
 
 
 async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[Dict[str, str]]) -> str:
@@ -224,7 +225,18 @@ async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[
         if r.status_code >= 400:
             hint = " (Check API Base URL: Open WebUI usually requires '/api', Ollama/LiteLLM requires '/v1')" if r.status_code == 405 else ""
             raise HTTPException(r.status_code, f"AI API error: {r.text}{hint}")
-        return r.json()["choices"][0]["message"]["content"]
+        response = r.json()
+        choices = response.get("choices") if isinstance(response, dict) else None
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise HTTPException(502, "AI provider returned no completion. Check the model and provider configuration.")
+        choice = choices[0]
+        if choice.get("finish_reason") == "length":
+            raise HTTPException(502, "AI response was truncated. Increase the model's output limit or simplify the request.")
+        message = choice.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str) or not content.strip():
+            raise HTTPException(502, "AI provider returned no text. Check the model and Open WebUI configuration.")
+        return content
 
 
 # -------------------- Models --------------------
@@ -1032,7 +1044,8 @@ async def generate_playbook(body: AiGenerateIn, request: Request):
 Return ONLY valid JSON with keys:
 - "yaml": complete valid Ansible playbook YAML string ending with a newline
 - "prerequisites": short checklist string for Semaphore/Ansible
-- "summary": 1-2 sentence explanation"""
+- "summary": 1-2 sentence explanation
+Escape newlines inside JSON strings as \\n."""
     user_p = (
         f"Context: ssh_user={s['ansible_user']}, ssh_port={s['ansible_port']}, notify={s['notify_type']}. "
         "Use NOTIFY_URL, NOTIFY_TOKEN and, for Pushover, NOTIFY_USER_KEY variables as appropriate; never embed their values. "
@@ -1046,13 +1059,23 @@ Return ONLY valid JSON with keys:
             await asyncio.wait({task}, timeout=0.25)
             if await request.is_disconnected():
                 raise HTTPException(499, "AI generation cancelled.")
-        txt = await task
+        try:
+            txt = await task
+        except httpx.TimeoutException as exc:
+            raise HTTPException(504, "AI provider timed out. Check the model's response time and try a smaller request.") from exc
+        except httpx.RequestError as exc:
+            raise HTTPException(502, "Could not reach the AI provider. Check its URL and connection.") from exc
     finally:
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-    res = _extract_json(txt)
-    res["lint"] = lint_playbook(res.get("yaml", ""))
+    try:
+        res = _extract_json(txt)
+    except (json.JSONDecodeError, AttributeError) as exc:
+        raise HTTPException(502, "AI response was not valid JSON. Try again or use a model that follows the requested JSON format.") from exc
+    if not isinstance(res, dict) or not isinstance(res.get("yaml"), str) or not res["yaml"].strip():
+        raise HTTPException(502, "AI response did not contain playbook YAML. Try again or use a model that follows the requested JSON format.")
+    res["lint"] = lint_playbook(res["yaml"])
     return res
 
 

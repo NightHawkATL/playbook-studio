@@ -1292,8 +1292,8 @@ function renderStep() {
           </div>
         </div>
         <div class="row">
-          <div class="field"><label>Playbook Filename (auto-generated, editable)</label><input class="input" id="step1Filename" value="${esc(s.name)}" oninput="activeSession().customFileEdited=true;updateField('name', this.value)" /></div>
-          <div class="field"><label>Repo File Path</label><input class="input" id="step1Path" value="${esc(s.path)}" oninput="updateField('path', this.value)" /></div>
+          <div class="field"><label>Playbook Filename (auto-generated, editable)</label><input class="input" id="step1Filename" value="${esc(s.name)}" oninput="updatePlaybookLocation('name', this.value)" /></div>
+          <div class="field"><label>Repo File Path</label><input class="input" id="step1Path" value="${esc(s.path)}" oninput="updatePlaybookLocation('path', this.value)" /></div>
         </div>
         <div class="field"><label>Target Inventory Group <span class="tip" title="An inventory group is a collection of hosts, not an individual device name.">?</span></label>
           <select id="inventoryGroupSelect" onchange="selectInventoryGroup(this.value)">
@@ -1318,6 +1318,7 @@ function renderStep() {
         <label class="check-row"><input type="checkbox" ${sp.autoReboot ? "checked" : ""} onchange="toggleSpec('autoReboot', this.checked)" /> Auto-reboot hosts when required (keep Proxmox hypervisors manual) <span class="tip" title="Reboots VMs/containers automatically while leaving hypervisors manual.">?</span></label>
         <label class="check-row"><input type="checkbox" ${sp.behindCloudflare ? "checked" : ""} onchange="toggleSpec('behindCloudflare', this.checked)" /> Endpoint behind Cloudflare Tunnel <span class="tip" title="Adds custom User-Agent header so Cloudflare does not block Python requests with 403.">?</span></label>
         <label class="check-row"><input type="checkbox" ${sp.summaryNotify ? "checked" : ""} onchange="toggleSpec('summaryNotify', this.checked)" /> Send single combined notification summary <span class="tip" title="Posts one combined summary card from localhost instead of one alert per host.">?</span></label>
+        <div id="generationError" role="alert" class="hidden" style="color:var(--err);margin:10px 0;"></div>
         <div style="display:flex;justify-content:space-between;">
           <button class="btn" onclick="setStep(1)">← Back</button>
           <div><button class="btn btn-danger hidden" id="stopGenerationBtn" onclick="stopGeneration()">Stop</button>
@@ -1379,6 +1380,9 @@ async function generatePlaybookAi() {
   const btn = document.getElementById("genPlaybookBtn");
   const stop = document.getElementById("stopGenerationBtn");
   const topStop = document.getElementById("topStopGenerationBtn");
+  const error = document.getElementById("generationError");
+  error.classList.add("hidden");
+  error.textContent = "";
   btn.disabled = true;
   btn.textContent = "Generating...";
   stop.classList.remove("hidden");
@@ -1393,13 +1397,18 @@ async function generatePlaybookAi() {
       })
     });
     if (controller.signal.aborted) return;
-    if (res.yaml) s.yaml = res.yaml;
+    if (typeof res.yaml !== "string" || !res.yaml.trim()) throw new Error("AI response did not contain playbook YAML.");
+    s.yaml = res.yaml;
     if (res.prerequisites) s.prerequisites = res.prerequisites;
     s.chat.push({ role: "ai", text: res.summary || "Generated playbook from Step 1 & Step 2." });
+    if (activeSession() === s) { renderRightPane(); renderChat(); }
     if (!await saveCurrentSession(false, s)) return;
-    if (activeSession() === s) { renderRightPane(); renderChat(); setStep(3); }
+    if (activeSession() === s) setStep(3);
   } catch (e) {
-    toast(e.name === "AbortError" ? "AI generation stopped." : "AI generation failed: " + e.message);
+    const message = e.name === "AbortError" ? "AI generation stopped." : "AI generation failed: " + e.message;
+    error.textContent = message;
+    error.classList.remove("hidden");
+    toast(message);
   } finally {
     generationController = null;
     generationSessionId = null;
@@ -1407,7 +1416,25 @@ async function generatePlaybookAi() {
     topStop.classList.add("hidden");
     if (btn) { btn.disabled = false; btn.textContent = "Generate Playbook & Next →"; }
   }
-  function stopGeneration() { generationController?.abort(); }
+}
+
+function stopGeneration() { generationController?.abort(); }
+
+function updatePlaybookLocation(field, value) {
+  const s = activeSession();
+  if (!s) return;
+  s.customFileEdited = true;
+  if (field === "name") {
+    s.name = value;
+    s.path = s.path.slice(0, s.path.lastIndexOf("/") + 1) + value;
+    document.getElementById("step1Path").value = s.path;
+  } else {
+    s.path = value;
+    s.name = value.slice(value.lastIndexOf("/") + 1);
+    document.getElementById("step1Filename").value = s.name;
+  }
+  document.getElementById("activePathLabel").textContent = s.path;
+  if (rightTab === "setup") renderRightPane();
 }
 
 function updateField(k, v) {
