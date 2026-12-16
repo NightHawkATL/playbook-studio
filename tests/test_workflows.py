@@ -183,7 +183,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[2].extensions["timeout"]["read"], 300)
         self.assertEqual(requests[2].extensions["timeout"]["connect"], 300)
 
-    async def test_gemini_stream_rejects_blocked_truncated_and_quota_responses(self):
+    async def test_gemini_stream_rejects_blocked_truncated_and_provider_errors(self):
         async def items(value):
             if isinstance(value, Exception):
                 raise value
@@ -208,6 +208,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             (main.genai_types.GenerateContentResponse(candidates=[main.genai_types.Candidate(finish_reason="MAX_TOKENS")]), 502, "truncated"),
             (main.genai_types.GenerateContentResponse(prompt_feedback=main.genai_types.GenerateContentResponsePromptFeedback(block_reason="SAFETY")), 502, "blocked"),
             (main.genai_errors.ClientError(429, {"error": {"message": "secret provider detail"}}), 429, "quota"),
+            (main.genai_errors.ServerError(503, {"error": {"message": "secret provider detail"}}), 503, "temporarily unavailable"),
         ]
         with patch.object(main.genai, "Client", FakeGemini):
             for response, code, message in cases:
@@ -216,6 +217,14 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(error.exception.status_code, code)
                 self.assertIn(message, error.exception.detail)
                 self.assertNotIn("secret provider detail", error.exception.detail)
+
+            main.save_settings({"ai_flavor": "Google Gemini", "ai_api_key": "test-key"})
+            response = main.genai_errors.ServerError(503, {"error": {"message": "secret provider detail"}})
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+                result = await client.post("/api/ai/generate-playbook", json={"idea": "test", "target": "all", "path": "test.yml"})
+            self.assertEqual(result.status_code, 503)
+            self.assertIn("temporarily unavailable", result.json()["detail"])
+            self.assertNotIn("secret provider detail", result.json()["detail"])
 
     async def test_http_model_discovery_and_anthropic_pagination(self):
         requests = []
