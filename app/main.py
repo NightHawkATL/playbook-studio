@@ -1071,7 +1071,13 @@ Escape newlines inside JSON strings as \\n."""
             await asyncio.gather(task, return_exceptions=True)
     try:
         res = _extract_json(txt)
-    except (json.JSONDecodeError, AttributeError) as exc:
+    except json.JSONDecodeError as exc:
+        raise HTTPException(
+            502,
+            f"AI response was not valid JSON: {exc.msg} (line {exc.lineno}, column {exc.colno}). "
+            "The position is in the model response; its contents are not shown.",
+        ) from exc
+    except AttributeError as exc:
         raise HTTPException(502, "AI response was not valid JSON. Try again or use a model that follows the requested JSON format.") from exc
     if not isinstance(res, dict) or not isinstance(res.get("yaml"), str) or not res["yaml"].strip():
         raise HTTPException(502, "AI response did not contain playbook YAML. Try again or use a model that follows the requested JSON format.")
