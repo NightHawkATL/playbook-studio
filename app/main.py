@@ -160,6 +160,7 @@ def _load_settings_raw() -> Dict[str, Any]:
         "ai_flavor": "OpenAI-Compatible",
         "ai_model": "qwen2.5-coder:7b",
         "ai_url": "http://10.0.2.17:3000/api",
+        "ai_response_timeout": 120,
         "inject_guardrails": True,
         "show_next_steps": True,
         "git_provider": "gitea",
@@ -287,7 +288,7 @@ def _gemini_api_error(exc: genai_errors.APIError) -> HTTPException:
     return HTTPException(502, f"Gemini API request failed (HTTP {exc.code}). Check the key and model settings.")
 
 
-async def _call_gemini(api_key: str, model: str, system_prompt: str, messages: List[Dict[str, str]]) -> str:
+async def _call_gemini(api_key: str, model: str, system_prompt: str, messages: List[Dict[str, str]], timeout_seconds: int = 120) -> str:
     contents = [
         genai_types.Content(
             role="model" if message["role"] == "assistant" else "user",
@@ -297,7 +298,7 @@ async def _call_gemini(api_key: str, model: str, system_prompt: str, messages: L
     ]
     chunks = []
     try:
-        async with genai.Client(vertexai=False, api_key=api_key, http_options=genai_types.HttpOptions(api_version="v1beta", timeout=120000)).aio as client:
+        async with genai.Client(vertexai=False, api_key=api_key, http_options=genai_types.HttpOptions(api_version="v1beta", timeout=timeout_seconds * 1000)).aio as client:
             stream = await client.models.generate_content_stream(
                 model=model.removeprefix("models/"),
                 contents=contents,
@@ -331,9 +332,10 @@ async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[
         raise HTTPException(400, "AI API key is not configured in Settings.")
 
     if flavor == "Google Gemini":
-        return await _call_gemini(api_key, model, system_prompt, messages)
+        return await _call_gemini(api_key, model, system_prompt, messages, settings.get("ai_response_timeout", 120))
 
-    async with httpx.AsyncClient(timeout=120.0) as client:
+    timeout = httpx.Timeout(120.0, read=settings.get("ai_response_timeout", 120))
+    async with httpx.AsyncClient(timeout=timeout) as client:
         if flavor == "Anthropic Claude":
             headers = {
                 "x-api-key": api_key,
@@ -801,6 +803,10 @@ def get_settings():
 
 @app.post("/api/settings")
 def save_settings(payload: Dict[str, Any]):
+    if "ai_response_timeout" in payload:
+        timeout = payload["ai_response_timeout"]
+        if type(timeout) is not int or not 1 <= timeout <= 9007199254740991:
+            raise HTTPException(400, "AI response timeout must be a positive whole number of seconds.")
     current = _load_settings_raw()
     merged = {k: v for k, v in current.items() if k not in SECRET_FIELDS}
     for k, v in payload.items():
@@ -1264,7 +1270,7 @@ Escape newlines inside JSON strings as \\n."""
         try:
             txt = await task
         except httpx.TimeoutException as exc:
-            raise HTTPException(504, "AI provider timed out. Check the model's response time and try a smaller request.") from exc
+            raise HTTPException(504, "AI provider timed out. Check the connection or increase the AI response timeout in Settings for slower models.") from exc
         except httpx.RequestError as exc:
             raise HTTPException(502, "Could not reach the AI provider. Check its URL and connection.") from exc
     finally:
@@ -1350,7 +1356,7 @@ Escape newlines inside JSON strings as \\n."""
         txt = await _call_ai(settings, system, [{"role": "user", "content": message}])
         res = _extract_playbook_response(txt, "reply")
     except httpx.TimeoutException as exc:
-        raise HTTPException(504, "AI provider timed out while refining lint findings.") from exc
+        raise HTTPException(504, "AI provider timed out while refining lint findings. Check the connection or increase the AI response timeout in Settings for slower models.") from exc
     except httpx.RequestError as exc:
         raise HTTPException(502, "Could not reach the AI provider.") from exc
     except json.JSONDecodeError as exc:
