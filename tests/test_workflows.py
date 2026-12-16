@@ -164,7 +164,8 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(HTTPException) as error:
                     await main.generate_playbook(body, Connected())
                 self.assertEqual(error.exception.status_code, 502)
-                self.assertIn("AI response", error.exception.detail)
+                detail = error.exception.detail
+                self.assertIn("AI response", detail["message"] if isinstance(detail, dict) else detail)
 
         reply = json.dumps({"yaml": "- hosts: all\n  tasks: []\n", "summary": "Done"})
         with patch.object(main, "_call_ai", AsyncMock(return_value=reply)):
@@ -189,14 +190,16 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(error.exception.status_code, 504)
         self.assertIn("timed out", error.exception.detail)
 
-    async def test_generation_reports_json_error_without_exposing_response(self):
+    async def test_generation_returns_json_error_and_response_for_inspection(self):
         response = '{"yaml": "private-model-output",\n"summary": }'
         with patch.object(main, "_call_ai", AsyncMock(return_value=response)):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
                 result = await client.post("/api/ai/generate-playbook", json={"idea": "test", "target": "all", "path": "test.yml"})
         self.assertEqual(result.status_code, 502)
-        self.assertIn("Expecting value (line 2, column 12)", result.json()["detail"])
-        self.assertNotIn("private-model-output", result.text)
+        detail = result.json()["detail"]
+        self.assertIn("Expecting value (line 2, column 12)", detail["message"])
+        self.assertNotIn("private-model-output", detail["message"])
+        self.assertEqual(detail["ai_response"], response)
 
     async def test_openai_request_uses_no_tools_and_reports_empty_or_truncated_output(self):
         responses = [
