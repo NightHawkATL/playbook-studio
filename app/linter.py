@@ -4,20 +4,24 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import List, Dict
+from typing import List, Dict, Tuple
 import yaml
 
 
 def lint_playbook(yaml_text: str, run_ansible_lint: bool = True) -> List[Dict[str, str]]:
+    return lint_playbook_with_status(yaml_text, run_ansible_lint)[0]
+
+
+def lint_playbook_with_status(yaml_text: str, run_ansible_lint: bool = True) -> Tuple[List[Dict[str, str]], bool]:
     findings: List[Dict[str, str]] = []
 
     if not yaml_text or not yaml_text.strip():
-        return [{"level": "err", "rule": "empty", "message": "Playbook YAML is empty."}]
+        return [{"level": "err", "rule": "empty", "message": "Playbook YAML is empty."}], False
 
     try:
         parsed = yaml.safe_load(yaml_text)
     except yaml.YAMLError as exc:
-        return [{"level": "err", "rule": "yaml-syntax", "message": f"Invalid YAML syntax: {exc}"}]
+        return [{"level": "err", "rule": "yaml-syntax", "message": f"Invalid YAML syntax: {exc}"}], False
 
     if not isinstance(parsed, list) or not all(isinstance(p, dict) for p in parsed):
         findings.append({
@@ -77,6 +81,7 @@ def lint_playbook(yaml_text: str, run_ansible_lint: bool = True) -> List[Dict[st
         })
 
     # Run ansible-lint with clean PEP8 format and filter out Python/CLI deprecation notices
+    complete = False
     if run_ansible_lint and shutil.which("ansible-lint"):
         try:
             with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=True) as tmp:
@@ -91,7 +96,9 @@ def lint_playbook(yaml_text: str, run_ansible_lint: bool = True) -> List[Dict[st
                     env=env,
                     timeout=20,
                 )
-                raw_output = proc.stdout + "\n" + proc.stderr
+                parsed_findings = 0
+                unparsed_output = False
+                raw_output = proc.stdout
                 for line in raw_output.splitlines():
                     line = line.strip()
                     if not line:
@@ -114,16 +121,25 @@ def lint_playbook(yaml_text: str, run_ansible_lint: bool = True) -> List[Dict[st
                     if m:
                         _, line_no, rest = m.groups()
                         msg = f"Line {line_no}: {rest}"
+                        parsed_findings += 1
                     else:
+                        unparsed_output = True
                         cleaned = Path(tmp.name).name
                         msg = line.replace(tmp.name, "playbook.yml").replace(cleaned, "playbook.yml")
 
                     if len(findings) < 12 and not any(f["message"] == msg for f in findings):
                         findings.append({"level": "warn", "rule": "ansible-lint", "message": msg})
-        except Exception:
-            pass
+                complete = proc.returncode == 0 or (proc.returncode == 2 and parsed_findings > 0)
+                complete = complete and not unparsed_output and len(findings) < 12 and not any(f["level"] == "err" for f in findings)
+        except (OSError, subprocess.SubprocessError) as exc:
+            findings.append({"level": "warn", "rule": "linter-unavailable", "message": f"ansible-lint could not complete: {exc}"})
+    elif run_ansible_lint:
+        findings.append({"level": "warn", "rule": "linter-unavailable", "message": "ansible-lint is not available; its checks were not run."})
+
+    if run_ansible_lint and not complete and not any(f["rule"] == "linter-unavailable" for f in findings):
+        findings.append({"level": "warn", "rule": "linter-incomplete", "message": "Lint results cannot be fully verified; resolved rules cannot be remembered."})
 
     if not findings:
         findings.append({"level": "ok", "rule": "passed", "message": "Valid YAML and all homelab guardrail checks passed."})
 
-    return findings
+    return findings, complete

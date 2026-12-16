@@ -22,7 +22,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
-from app.linter import lint_playbook
+from app.linter import lint_playbook, lint_playbook_with_status
 
 DATA_DIR = Path(os.environ.get("PS_DATA_DIR", "/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -30,6 +30,22 @@ DB_PATH = DATA_DIR / "studio.db"
 STATIC_DIR = Path(__file__).parent / "static"
 
 SECRET_FIELDS = {"ai_api_key", "git_token", "semaphore_token", "notify_url", "notify_token", "notify_user_key", "ansible_ssh_private_key"}
+CUSTOM_LINT_RULES = {"injected-facts", "dry-run-reachability", "apt-exclude-unsupported", "reboot-unreachable", "cloudflare-user-agent", "folded-multiline-alert", "proxmox-root-ssh"}
+ANSIBLE_LINT_RULES = {"args", "command-instead-of-module", "command-instead-of-shell", "deprecated-bare-vars", "deprecated-local-action", "deprecated-module", "fqcn", "jinja", "key-order", "literal-compare", "loop-var-prefix", "name", "no-changed-when", "no-free-form", "no-handler", "no-jinja-when", "no-log-password", "no-relative-paths", "no-same-owner", "no-tabs", "only-builtins", "package-latest", "partial-become", "risky-file-permissions", "risky-octal", "risky-shell-pipe", "role-name", "run-once", "schema", "syntax-check", "var-naming", "yaml"}
+LINT_RULE_GUIDANCE = {
+    "custom:injected-facts": "Use ansible_facts instead of deprecated top-level fact variables.",
+    "custom:dry-run-reachability": "Allow reachability checks to run in check mode.",
+    "custom:apt-exclude-unsupported": "Do not use the unsupported apt exclude option.",
+    "custom:reboot-unreachable": "Handle unreachable hosts explicitly when rebooting.",
+    "custom:cloudflare-user-agent": "Provide a User-Agent on HTTPS uri requests.",
+    "custom:folded-multiline-alert": "Use literal blocks for multiline notifications.",
+    "custom:proxmox-root-ssh": "Do not disable root SSH access on Proxmox nodes.",
+    "ansible-lint:fqcn": "Use fully qualified Ansible module names.",
+    "ansible-lint:var-naming": "Use valid, non-reserved Ansible variable names.",
+    "ansible-lint:deprecated-module": "Avoid deprecated Ansible modules.",
+    "ansible-lint:deprecated-local-action": "Avoid deprecated local_action syntax.",
+    "ansible-lint:deprecated-bare-vars": "Use current Ansible variable syntax.",
+}
 
 BEST_PRACTICES_SYSTEM_PROMPT = """You are an expert Ansible & Semaphore automation engineer.
 Follow these strict production rules for all generated playbooks:
@@ -176,13 +192,13 @@ def _extract_json(text: str) -> Any:
     return json.loads(_clean_ai_response(text), strict=False)
 
 
-def _extract_playbook_response(text: str) -> Any:
+def _extract_playbook_response(text: str, next_key: str = "prerequisites") -> Any:
     try:
         return _extract_json(text)
     except json.JSONDecodeError as original:
         cleaned = _clean_ai_response(text)
         start = re.match(r'\s*\{\s*"yaml"\s*:\s*"', cleaned)
-        ends = list(re.finditer(r'(?m)^[ \t]*(")[ \t]*,[ \t]*\r?\n[ \t]*"prerequisites"[ \t]*:', cleaned))
+        ends = list(re.finditer(r'(?m)^[ \t]*(")[ \t]*,[ \t]*\r?\n[ \t]*"' + re.escape(next_key) + r'"[ \t]*:', cleaned))
         if not start or len(ends) != 1 or ends[0].start(1) <= start.end():
             raise
         end = ends[0].start(1)
@@ -194,9 +210,50 @@ def _extract_playbook_response(text: str) -> Any:
             result = json.loads(repaired, strict=False)
         except json.JSONDecodeError:
             raise original from None
-        if not isinstance(result, dict) or not all(isinstance(result.get(key), str) for key in ("yaml", "prerequisites", "summary")):
+        keys = ("yaml", "prerequisites", "summary") if next_key == "prerequisites" else ("yaml", "reply")
+        if not isinstance(result, dict) or not all(isinstance(result.get(key), str) for key in keys):
             raise original
         return result
+
+
+def _valid_lint_rule(rule: str) -> bool:
+    if rule.startswith("custom:"):
+        return rule[7:] in CUSTOM_LINT_RULES
+    match = re.fullmatch(r"ansible-lint:([a-z][a-z0-9-]*)(?:\[([a-z0-9_.-]{1,48})\])?", rule)
+    return bool(match and match.group(1) in ANSIBLE_LINT_RULES)
+
+
+def _lint_rule_ids(findings: List[Dict[str, str]]) -> set[str]:
+    rules = set()
+    for finding in findings:
+        rule = finding.get("rule", "")
+        if rule in CUSTOM_LINT_RULES:
+            rules.add(f"custom:{rule}")
+        elif rule == "ansible-lint":
+            match = re.match(r"^Line \d+: ([a-z][a-z0-9-]*(?:\[[a-z0-9_.-]+\])?)(?:\s|:|\[|$)", finding.get("message", ""))
+            if match:
+                rule_id = "ansible-lint:" + match.group(1)
+                if _valid_lint_rule(rule_id):
+                    rules.add(rule_id)
+    return rules
+
+
+def _load_lint_lessons() -> List[str]:
+    with _db() as conn:
+        row = conn.execute("SELECT v FROM kv WHERE k='lint_lessons'").fetchone()
+    return json.loads(row["v"]) if row else []
+
+
+def _ai_guardrails(settings: Dict[str, Any]) -> str:
+    guard = BEST_PRACTICES_SYSTEM_PROMPT if settings.get("inject_guardrails", True) else ""
+    lessons = _load_lint_lessons()
+    if lessons:
+        guard += "\nAvoid these previously resolved lint rules when applicable:\n"
+        for rule in lessons:
+            category = rule.split("[", 1)[0]
+            guidance = LINT_RULE_GUIDANCE.get(rule) or LINT_RULE_GUIDANCE.get(category)
+            guard += f"- {rule}" + (f": {guidance}" if guidance else "") + "\n"
+    return guard
 
 
 async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[Dict[str, str]]) -> str:
@@ -286,6 +343,10 @@ class SessionIn(BaseModel):
 
 class LintIn(BaseModel):
     yaml: str
+
+
+class LintLessonsIn(BaseModel):
+    rules: List[str]
 
 
 class AiIdeaIn(BaseModel):
@@ -711,7 +772,7 @@ def save_settings(payload: Dict[str, Any]):
 @app.post("/api/settings/restart")
 def restart_setup():
     with _db() as conn:
-        conn.execute("DELETE FROM kv WHERE k='settings' OR k LIKE 'secret:%'")
+        conn.execute("DELETE FROM kv WHERE k IN ('settings', 'lint_lessons') OR k LIKE 'secret:%'")
     return {"reset": True}
 
 
@@ -1066,7 +1127,7 @@ async def generate_questions(body: AiIdeaIn):
 @app.post("/api/ai/generate-playbook")
 async def generate_playbook(body: AiGenerateIn, request: Request):
     s = _load_settings_raw()
-    guard = BEST_PRACTICES_SYSTEM_PROMPT if s.get("inject_guardrails", True) else ""
+    guard = _ai_guardrails(s)
     sys_p = f"""{guard}
 Return ONLY valid JSON with keys:
 - "yaml": complete valid Ansible playbook YAML string ending with a newline
@@ -1117,7 +1178,7 @@ Escape newlines inside JSON strings as \\n."""
 @app.post("/api/ai/chat")
 async def refine_chat(body: AiChatIn):
     s = _load_settings_raw()
-    guard = BEST_PRACTICES_SYSTEM_PROMPT if s.get("inject_guardrails", True) else ""
+    guard = _ai_guardrails(s)
     sys_p = f"""{guard}
 You are refining an existing Ansible playbook. Return ONLY valid JSON:
 {{"yaml": "<full updated playbook yaml ending with newline>", "reply": "<concise explanation of changes>"}}"""
@@ -1126,9 +1187,70 @@ You are refining an existing Ansible playbook. Return ONLY valid JSON:
         "content": f"Current YAML:\n```yaml\n{body.yaml}\n```\n\nRequest / Error log:\n{body.message}",
     }]
     txt = await _call_ai(s, sys_p, msgs)
-    res = _extract_json(txt)
+    res = _extract_playbook_response(txt, "reply")
     res["lint"] = lint_playbook(res.get("yaml", ""))
     return res
+
+
+@app.get("/api/ai/lint-lessons")
+def get_lint_lessons():
+    return {"rules": _load_lint_lessons()}
+
+
+@app.post("/api/ai/lint-lessons")
+def save_lint_lessons(body: LintLessonsIn):
+    if not body.rules or len(body.rules) > 50 or any(not _valid_lint_rule(rule) for rule in body.rules):
+        raise HTTPException(400, "Invalid lint rule identifiers.")
+    with _db() as conn:
+        row = conn.execute("SELECT v FROM kv WHERE k='lint_lessons'").fetchone()
+        existing = json.loads(row["v"]) if row else []
+        rules = sorted(set(existing + body.rules))
+        if len(rules) > 50:
+            raise HTTPException(400, "At most 50 lint rules can be remembered. Clear rules before adding more.")
+        conn.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", ("lint_lessons", json.dumps(rules)))
+    return {"rules": rules}
+
+
+@app.delete("/api/ai/lint-lessons")
+def clear_lint_lessons():
+    with _db() as conn:
+        conn.execute("DELETE FROM kv WHERE k='lint_lessons'")
+    return {"rules": []}
+
+
+@app.post("/api/ai/refine-lint")
+async def refine_lint(body: LintIn):
+    before, before_complete = lint_playbook_with_status(body.yaml)
+    actionable = [f for f in before if f["level"] in ("warn", "err") and f["rule"] not in ("linter-unavailable", "linter-incomplete")]
+    if not actionable:
+        if not before_complete:
+            raise HTTPException(400, "Lint checks are incomplete; no actionable findings are available.")
+        raise HTTPException(400, "No actionable lint findings are available for this playbook.")
+    settings = _load_settings_raw()
+    system = f"""{_ai_guardrails(settings)}
+Refine the playbook to address the supplied lint findings while preserving its intended behavior.
+Return ONLY valid JSON with keys "yaml" (the complete updated playbook) and "reply" (a concise explanation).
+Escape newlines inside JSON strings as \\n."""
+    message = f"Current YAML:\n```yaml\n{body.yaml}\n```\n\nLint findings:\n" + "\n".join(f"- {f['message']}" for f in actionable)
+    try:
+        txt = await _call_ai(settings, system, [{"role": "user", "content": message}])
+        res = _extract_playbook_response(txt, "reply")
+    except httpx.TimeoutException as exc:
+        raise HTTPException(504, "AI provider timed out while refining lint findings.") from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(502, "Could not reach the AI provider.") from exc
+    except json.JSONDecodeError as exc:
+        raise HTTPException(502, f"AI response was not valid JSON: {exc.msg} (line {exc.lineno}, column {exc.colno}).") from exc
+    if not isinstance(res, dict) or not isinstance(res.get("yaml"), str) or not res["yaml"].strip():
+        raise HTTPException(502, "AI response did not contain playbook YAML.")
+    if "reply" in res and not isinstance(res["reply"], str):
+        raise HTTPException(502, "AI response contained an invalid explanation.")
+    after, after_complete = lint_playbook_with_status(res["yaml"])
+    identifiable = all(f["rule"] != "ansible-lint" or _lint_rule_ids([f]) for f in before + after)
+    verified = before_complete and after_complete and identifiable
+    resolved = sorted(_lint_rule_ids(before) - _lint_rule_ids(after)) if verified else []
+    return {"yaml": res["yaml"], "reply": res.get("reply", ""), "lint": after,
+            "resolved_rules": resolved, "rules_verified": verified}
 
 
 @app.post("/api/lint")

@@ -114,3 +114,86 @@ test("malformed AI response is collapsed, rendered as text, and cleared on retry
   assert.equal(element("generationResponse").textContent, "");
   assert.match(element("generationError").textContent, /Timed out/);
 });
+
+test("lint refinement asks before saving resolved rules", async () => {
+  vm.runInContext(`
+    draftSession = { id: "lint", yaml: "old", chat: [] };
+    activeId = "lint";
+    renderRightPane = () => {};
+    renderChat = () => {};
+    saveCurrentSession = async () => true;
+    toast = () => {};
+  `, context);
+  const calls = [];
+  context.apiJson = async (url, opts) => {
+    calls.push({ url, body: opts?.body ? JSON.parse(opts.body) : null });
+    if (url === "/api/ai/refine-lint") return { yaml: "new", reply: "Fixed", rules_verified: true, resolved_rules: ["custom:injected-facts"] };
+    return { rules: ["custom:injected-facts"] };
+  };
+  context.window.confirm = () => false;
+  await context.refineLintFindings();
+  assert.equal(vm.runInContext("draftSession.yaml", context), "new");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.yaml, "old");
+
+  vm.runInContext('draftSession.yaml = "old";', context);
+  context.window.confirm = () => true;
+  await context.refineLintFindings();
+  assert.equal(calls[2].url, "/api/ai/lint-lessons");
+  assert.deepEqual(calls[2].body.rules, ["custom:injected-facts"]);
+});
+
+test("lint refinement does not overwrite edits made while AI is working", async () => {
+  vm.runInContext(`
+    draftSession = { id: "editing", yaml: "original", chat: [] };
+    activeId = "editing";
+  `, context);
+  let resolve;
+  const calls = [];
+  context.apiJson = url => {
+    calls.push(url);
+    return new Promise(r => { resolve = r; });
+  };
+  const pending = context.refineLintFindings();
+  vm.runInContext('draftSession.yaml = "user edit";', context);
+  resolve({ yaml: "AI result", reply: "Fixed", rules_verified: true, resolved_rules: ["custom:injected-facts"] });
+  await pending;
+  assert.equal(vm.runInContext("draftSession.yaml", context), "user edit");
+  assert.deepEqual(calls, ["/api/ai/refine-lint"]);
+});
+
+test("manual refinement sends compatible prior chat roles without duplicating the request", async () => {
+  vm.runInContext(`
+    draftSession = { id: "chat", yaml: "old", chat: [{ role: "ai", text: "Earlier reply" }] };
+    activeId = "chat";
+  `, context);
+  element("chatInput").value = "Fix it";
+  let body;
+  context.apiJson = async (_url, opts) => {
+    body = JSON.parse(opts.body);
+    return { yaml: "updated", reply: "Done" };
+  };
+  await context.sendChat();
+  assert.deepEqual(body.history, [{ role: "assistant", content: "Earlier reply" }]);
+  assert.equal(body.message, "Fix it");
+  assert.equal(vm.runInContext("draftSession.yaml", context), "updated");
+});
+
+test("older lint responses do not replace findings for the current YAML", async () => {
+  vm.runInContext(`
+    draftSession = { id: "lint-race", yaml: "old", chat: [] };
+    activeId = "lint-race";
+  `, context);
+  const pending = [];
+  const rendered = [];
+  context.renderLintFindings = findings => rendered.push(findings[0].message);
+  context.apiJson = () => new Promise(resolve => pending.push(resolve));
+  const first = context.lintYamlServer("old");
+  vm.runInContext('draftSession.yaml = "new";', context);
+  const second = context.lintYamlServer("new");
+  pending[1]({ findings: [{ message: "new findings" }] });
+  await second;
+  pending[0]({ findings: [{ message: "old findings" }] });
+  await first;
+  assert.deepEqual(rendered, ["new findings"]);
+});
