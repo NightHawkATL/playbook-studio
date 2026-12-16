@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import hashlib
 import ipaddress
 import json
 import os
@@ -20,6 +21,8 @@ import yaml
 from cryptography.fernet import Fernet
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
+from google import genai
+from google.genai import errors as genai_errors, types as genai_types
 from pydantic import BaseModel
 
 from app.linter import lint_playbook, lint_playbook_with_status
@@ -123,6 +126,21 @@ _init_db()
 app = FastAPI(title="Playbook Studio API")
 
 
+def _openai_base_url(settings: Dict[str, Any]) -> str:
+    base = (settings.get("ai_url") or "https://api.openai.com/v1").strip().rstrip("/")
+    if base.endswith(":3000"):
+        base += "/api"
+    elif base.endswith(":11434") or base.endswith(":4000"):
+        base += "/v1"
+    return base
+
+
+def _ai_secret_key(settings: Dict[str, Any]) -> str:
+    flavor = settings.get("ai_flavor", "OpenAI-Compatible")
+    service = f"{flavor}:{_openai_base_url(settings)}" if flavor == "OpenAI-Compatible" else flavor
+    return "secret:ai_api_key:" + hashlib.sha256(service.encode()).hexdigest()
+
+
 def _load_settings_raw() -> Dict[str, Any]:
     defaults = {
         "title": "Playbook Studio",
@@ -160,8 +178,13 @@ def _load_settings_raw() -> Dict[str, Any]:
         row = conn.execute("SELECT v FROM kv WHERE k='settings'").fetchone()
         if row:
             defaults.update(json.loads(row["v"]))
+        legacy = conn.execute("SELECT v FROM kv WHERE k='secret:ai_api_key'").fetchone()
+        if legacy:
+            conn.execute("INSERT OR IGNORE INTO kv (k, v) VALUES (?, ?)", (_ai_secret_key(defaults), legacy["v"]))
+            conn.execute("DELETE FROM kv WHERE k='secret:ai_api_key'")
         for sf in SECRET_FIELDS:
-            srow = conn.execute("SELECT v FROM kv WHERE k=?", (f"secret:{sf}",)).fetchone()
+            key = _ai_secret_key(defaults) if sf == "ai_api_key" else f"secret:{sf}"
+            srow = conn.execute("SELECT v FROM kv WHERE k=?", (key,)).fetchone()
             defaults[sf] = FERNET.decrypt(srow["v"].encode()).decode() if srow else ""
     return defaults
 
@@ -256,30 +279,61 @@ def _ai_guardrails(settings: Dict[str, Any]) -> str:
     return guard
 
 
+def _gemini_api_error(exc: genai_errors.APIError) -> HTTPException:
+    if exc.code == 429:
+        return HTTPException(429, "Gemini rate limit or quota exceeded. Check your quota and try again.")
+    if exc.code == 404:
+        return HTTPException(502, "Gemini model or resource was not found. Use Load Models in Settings to select an available model.")
+    return HTTPException(502, f"Gemini API request failed (HTTP {exc.code}). Check the key and model settings.")
+
+
+async def _call_gemini(api_key: str, model: str, system_prompt: str, messages: List[Dict[str, str]]) -> str:
+    contents = [
+        genai_types.Content(
+            role="model" if message["role"] == "assistant" else "user",
+            parts=[genai_types.Part(text=message["content"])],
+        )
+        for message in messages
+    ]
+    chunks = []
+    try:
+        async with genai.Client(vertexai=False, api_key=api_key, http_options=genai_types.HttpOptions(api_version="v1beta", timeout=120000)).aio as client:
+            stream = await client.models.generate_content_stream(
+                model=model.removeprefix("models/"),
+                contents=contents,
+                config=genai_types.GenerateContentConfig(system_instruction=system_prompt, temperature=0.2),
+            )
+            async for chunk in stream:
+                feedback = chunk.prompt_feedback
+                if feedback and feedback.block_reason and feedback.block_reason.value != "BLOCK_REASON_UNSPECIFIED":
+                    raise HTTPException(502, f"Gemini blocked the prompt ({feedback.block_reason.value}).")
+                for candidate in chunk.candidates or []:
+                    reason = candidate.finish_reason
+                    if reason and reason.value not in ("STOP", "FINISH_REASON_UNSPECIFIED"):
+                        if reason.value == "MAX_TOKENS":
+                            raise HTTPException(502, "Gemini response was truncated. Increase the output limit or simplify the request.")
+                        raise HTTPException(502, f"Gemini did not complete the response ({reason.value}).")
+                if chunk.text:
+                    chunks.append(chunk.text)
+    except genai_errors.APIError as exc:
+        raise _gemini_api_error(exc) from exc
+    result = "".join(chunks)
+    if not result.strip():
+        raise HTTPException(502, "Gemini returned no text. Check the model and provider configuration.")
+    return result
+
+
 async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[Dict[str, str]]) -> str:
     flavor = settings.get("ai_flavor", "OpenAI-Compatible")
     model = settings.get("ai_model", "").strip()
     api_key = settings.get("ai_api_key", "").strip()
-    if not api_key and "ollama" not in settings.get("ai_url", "").lower():
+    if not api_key and not (flavor == "OpenAI-Compatible" and "ollama" in settings.get("ai_url", "").lower()):
         raise HTTPException(400, "AI API key is not configured in Settings.")
 
-    async with httpx.AsyncClient(timeout=120.0) as client:
-        if flavor == "Google Gemini":
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-            contents = [
-                {"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
-                for m in messages
-            ]
-            payload = {
-                "systemInstruction": {"parts": [{"text": system_prompt}]},
-                "contents": contents,
-                "generationConfig": {"temperature": 0.2},
-            }
-            r = await client.post(url, json=payload)
-            if r.status_code >= 400:
-                raise HTTPException(r.status_code, f"Gemini error: {r.text}")
-            return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+    if flavor == "Google Gemini":
+        return await _call_gemini(api_key, model, system_prompt, messages)
 
+    async with httpx.AsyncClient(timeout=120.0) as client:
         if flavor == "Anthropic Claude":
             headers = {
                 "x-api-key": api_key,
@@ -297,11 +351,7 @@ async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[
                 raise HTTPException(r.status_code, f"Anthropic error: {r.text}")
             return r.json()["content"][0]["text"]
 
-        base = (settings.get("ai_url") or "https://api.openai.com/v1").rstrip("/")
-        if base.endswith(":3000"):
-            base += "/api"
-        elif base.endswith(":11434") or base.endswith(":4000"):
-            base += "/v1"
+        base = _openai_base_url(settings)
 
         headers = {"Authorization": f"Bearer {api_key or 'ollama'}", "Content-Type": "application/json"}
         full_msgs = [{"role": "system", "content": system_prompt}] + messages
@@ -752,6 +802,10 @@ def get_settings():
 @app.post("/api/settings")
 def save_settings(payload: Dict[str, Any]):
     current = _load_settings_raw()
+    merged = {k: v for k, v in current.items() if k not in SECRET_FIELDS}
+    for k, v in payload.items():
+        if k not in SECRET_FIELDS and not k.startswith("has_"):
+            merged[k] = v
     with _db() as conn:
         if "notify_type" in payload and payload["notify_type"] != current["notify_type"]:
             for key in ("notify_url", "notify_token", "notify_user_key"):
@@ -760,11 +814,8 @@ def save_settings(payload: Dict[str, Any]):
             val = payload.pop(sf, None)
             if val is not None and val != "" and val != "********":
                 enc = FERNET.encrypt(str(val).encode()).decode()
-                conn.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", (f"secret:{sf}", enc))
-        merged = {k: v for k, v in current.items() if k not in SECRET_FIELDS}
-        for k, v in payload.items():
-            if not k.startswith("has_"):
-                merged[k] = v
+                key = _ai_secret_key(merged) if sf == "ai_api_key" else f"secret:{sf}"
+                conn.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", (key, enc))
         conn.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", ("settings", json.dumps(merged)))
     return {"saved": True}
 
@@ -1106,6 +1157,69 @@ async def _bootstrap_gitea(
     except Exception as exc:
         await log(f"[WARN] Gitea auto-configure skipped: {exc}")
         return None
+
+
+@app.get("/api/ai/models")
+async def list_ai_models():
+    settings = _load_settings_raw()
+    flavor = settings.get("ai_flavor", "OpenAI-Compatible")
+    api_key = settings.get("ai_api_key", "").strip()
+    if not api_key and not (flavor == "OpenAI-Compatible" and "ollama" in settings.get("ai_url", "").lower()):
+        raise HTTPException(400, "AI API key is not configured for this service in Settings.")
+
+    models = []
+    try:
+        if flavor == "Google Gemini":
+            async with genai.Client(vertexai=False, api_key=api_key, http_options=genai_types.HttpOptions(api_version="v1beta", timeout=120000)).aio as client:
+                pager = await client.models.list()
+                async for model in pager:
+                    if "generateContent" not in (model.supported_actions or []):
+                        continue
+                    model_id = (model.name or "").removeprefix("models/")
+                    if not model_id:
+                        raise HTTPException(502, "Gemini returned a model without an ID.")
+                    models.append({"id": model_id, "displayName": model.display_name or model_id, "description": model.description or ""})
+        else:
+            is_anthropic = flavor == "Anthropic Claude"
+            url = "https://api.anthropic.com/v1/models" if is_anthropic else f"{_openai_base_url(settings)}/models"
+            headers = ({"x-api-key": api_key, "anthropic-version": "2023-06-01"} if is_anthropic
+                       else {"Authorization": f"Bearer {api_key or 'ollama'}"})
+            cursor = None
+            seen_cursors = set()
+            async with httpx.AsyncClient(timeout=120.0) as client:
+                while True:
+                    params = {"after_id": cursor} if cursor else {}
+                    response = await client.get(url, headers=headers, params=params)
+                    if response.status_code == 429:
+                        raise HTTPException(429, "AI provider rate limit or quota exceeded. Try again later.")
+                    if response.status_code >= 400:
+                        raise HTTPException(502, f"Could not list AI models (provider HTTP {response.status_code}).")
+                    try:
+                        data = response.json()
+                    except ValueError as exc:
+                        raise HTTPException(502, "AI provider returned an invalid model list.") from exc
+                    if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+                        raise HTTPException(502, "AI provider returned an invalid model list.")
+                    for item in data["data"]:
+                        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+                            raise HTTPException(502, "AI provider returned a model without an ID.")
+                        name = item.get("display_name") if is_anthropic else item.get("name")
+                        description = item.get("description")
+                        models.append({"id": item["id"], "displayName": name if isinstance(name, str) and name else item["id"],
+                                       "description": description if isinstance(description, str) else ""})
+                    if not is_anthropic or not data.get("has_more"):
+                        break
+                    cursor = data.get("last_id")
+                    if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
+                        raise HTTPException(502, "AI provider returned invalid model pagination.")
+                    seen_cursors.add(cursor)
+    except genai_errors.APIError as exc:
+        raise _gemini_api_error(exc) from exc
+    except httpx.TimeoutException as exc:
+        raise HTTPException(504, "AI provider timed out while listing models.") from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(502, "Could not reach the AI provider to list models.") from exc
+    return {"models": models}
 
 
 @app.post("/api/ai/test")

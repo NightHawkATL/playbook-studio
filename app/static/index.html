@@ -179,6 +179,9 @@
   .lint-status { color: var(--muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
   .lint-status[data-state="error"] { color: var(--err); }
   .badge { padding: 1px 6px; border-radius: 3px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; flex-shrink: 0; }
+  .ai-test-status { min-width: 0; max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; text-transform: none; flex-shrink: 1; }
+  .ai-model-field, .ai-model-select { min-width: 0; }
+  .ai-model-status { overflow-wrap: anywhere; }
   .b-ok { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok); }
   .b-warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
   .b-err { background: color-mix(in srgb, var(--err) 20%, transparent); color: var(--err); }
@@ -489,38 +492,48 @@
       <div id="view-settings" class="page-wrap hidden">
         <div class="view-page">
           <div class="card">
-            <div class="card-title">
+            <div class="card-title" style="flex-wrap:wrap;">
               <span>BYO-AI Provider (No Built-in Model)</span>
               <div style="display:flex;align-items:center;gap:8px;">
-                <span id="aiTestStatusBadge" class="badge hidden"></span>
                 <button class="btn btn-sm" id="testAiBtn" onclick="testAiConnection()">Test AI</button>
                 <button class="btn btn-sm" onclick="cancelSettings()">Cancel</button>
                 <button class="btn btn-sm btn-primary" onclick="persistSettings(false)">Save Settings</button>
               </div>
             </div>
+            <div id="aiTestStatusBadge" class="badge ai-test-status hidden" role="status"></div>
             <div class="muted">Use any external AI provider or local model server. Keys are encrypted at rest in SQLite.</div>
             <div class="row">
               <div class="field">
                 <label>AI Flavor</label>
-                <select id="setAiFlavor" onchange="onAiFlavorChange(true)">
+                <select id="setAiFlavor" onchange="onAiProviderChange()">
                   <option value="OpenAI-Compatible">OpenAI-Compatible (OpenAI / LiteLLM / Ollama / OpenRouter / Open WebUI)</option>
                   <option value="Google Gemini">Google Gemini</option>
                   <option value="Anthropic Claude">Anthropic Claude</option>
                 </select>
               </div>
-              <div class="field"><label>Model Name</label><input class="input" id="setAiModel" oninput="markUnsaved()" /></div>
+              <div class="field ai-model-field">
+                <label>Model Name</label>
+                <input class="input" id="setAiModel" oninput="markUnsaved()" />
+                <div style="display:flex;gap:6px;margin-top:6px;">
+                  <select class="input ai-model-select" id="aiModelsSelect" onchange="selectAiModel()" disabled><option value="">Select a model</option></select>
+                  <button class="btn btn-sm" id="loadAiModelsBtn" type="button" onclick="loadAiModels()">Load Models</button>
+                </div>
+                <div class="muted ai-model-status" id="aiModelsStatus">Save provider settings, then load models, or enter a model name manually.</div>
+                <div class="muted ai-model-status" id="aiModelDescription"></div>
+              </div>
             </div>
             <div class="row">
               <div class="field" id="aiBaseUrlField">
                 <label>API Base URL</label>
-                <input class="input" id="setAiUrl" placeholder="http://10.0.2.17:3000/api" oninput="markUnsaved()" />
+                <input class="input" id="setAiUrl" placeholder="http://10.0.2.17:3000/api" oninput="onAiUrlChange()" />
+                <div class="muted">Set the URL before entering a key. Changing it clears any unsaved key.</div>
               </div>
               <div class="field">
                 <label style="display:flex;justify-content:space-between;align-items:center;">
                   <span>API Key / Token <span class="muted" id="aiKeyStatus"></span></span>
                   <button type="button" class="btn btn-sm" id="openWebUiKeyGuideBtn" onclick="document.getElementById('openWebUiKeyModal').classList.remove('hidden')" style="padding:2px 8px;font-size:11px;">Open WebUI Key Steps</button>
                 </label>
-                <input class="input" type="password" id="setAiKey" placeholder="sk-... (or 'ollama' for direct Ollama)" oninput="markUnsaved()" />
+                <input class="input" type="password" id="setAiKey" placeholder="sk-... (or 'ollama' for direct Ollama)" oninput="markUnsaved(); invalidateAiModels()" />
               </div>
             </div>
 
@@ -903,6 +916,8 @@ let onboardingCompleted = false;
 let historyReady = false;
 let generationController = null;
 let generationSessionId = null;
+let aiModels = [];
+let aiModelsRequestId = 0;
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
@@ -967,6 +982,7 @@ async function initApp() {
 }
 
 function loadSettingsToUi(s, restoreWizard = true) {
+  invalidateAiModels();
   onboardingCompleted = !!s.onboarding_completed;
   document.getElementById("gettingStartedBtn").textContent = onboardingCompleted ? "Getting Started ✓ Complete" : "Getting Started";
   document.getElementById("gettingStartedBtn").style.color = onboardingCompleted ? "var(--muted)" : "";
@@ -2702,6 +2718,10 @@ function pickScannedHost(appType, ip, isPve, isTruenas, isDocker) {
 }
 
 function setDiscoveredAi(url, btnEl = null) {
+  invalidateAiModels();
+  const changingService = document.getElementById("setAiFlavor").value !== "OpenAI-Compatible" ||
+    document.getElementById("setAiUrl").value.trim().replace(/\/+$/, "") !== url.trim().replace(/\/+$/, "");
+  if (changingService) document.getElementById("setAiKey").value = "";
   document.getElementById("setAiFlavor").value = "OpenAI-Compatible";
   document.getElementById("setAiUrl").value = url;
   const isOllama = url.includes(":11434") || url.endsWith("/v1");
@@ -2721,6 +2741,7 @@ function setDiscoveredAi(url, btnEl = null) {
   }
   onAiFlavorChange(true);
   markUnsaved();
+  document.getElementById("aiKeyStatus").textContent = "(save to check)";
   renderPreviewOnly();
   toast(isOllama
     ? `Selected Ollama (${url}) — default key 'ollama' set.`
@@ -2785,6 +2806,64 @@ function onAiFlavorChange(dirty = true) {
   }
   document.getElementById("topAiLabel").textContent = f;
   if (dirty) markUnsaved();
+}
+
+function onAiProviderChange() {
+  document.getElementById("setAiKey").value = "";
+  onAiFlavorChange(true);
+  invalidateAiModels();
+}
+
+function onAiUrlChange() {
+  document.getElementById("setAiKey").value = "";
+  markUnsaved();
+  invalidateAiModels();
+}
+
+function invalidateAiModels() {
+  aiModelsRequestId++;
+  aiModels = [];
+  const select = document.getElementById("aiModelsSelect");
+  select.innerHTML = '<option value="">Select a model</option>';
+  select.disabled = true;
+  document.getElementById("aiModelDescription").textContent = "";
+  document.getElementById("aiModelsStatus").textContent = "Save provider settings, then load models, or enter a model name manually.";
+  if (settingsDirty) document.getElementById("aiKeyStatus").textContent = "(save to check)";
+}
+
+async function loadAiModels() {
+  if (settingsDirty) { toast("Save or cancel your settings before loading models."); return; }
+  invalidateAiModels();
+  const requestId = ++aiModelsRequestId;
+  const button = document.getElementById("loadAiModelsBtn");
+  const status = document.getElementById("aiModelsStatus");
+  button.disabled = true;
+  status.textContent = "Loading models...";
+  try {
+    const result = await apiJson("/api/ai/models");
+    if (requestId !== aiModelsRequestId || settingsDirty) return;
+    if (!Array.isArray(result.models)) throw new Error("Provider returned an invalid model list.");
+    aiModels = result.models;
+    const select = document.getElementById("aiModelsSelect");
+    select.innerHTML = '<option value="">Select a model</option>' + aiModels.map(model =>
+      `<option value="${esc(model.id)}">${esc(model.displayName)} (${esc(model.id)})</option>`
+    ).join("");
+    select.disabled = aiModels.length === 0;
+    status.textContent = aiModels.length ? `${aiModels.length} models available. Select one or enter a model name manually.` : "No models returned. You can enter a model name manually.";
+  } catch (e) {
+    if (requestId === aiModelsRequestId) status.textContent = "Could not load models: " + e.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function selectAiModel() {
+  const id = document.getElementById("aiModelsSelect").value;
+  const model = aiModels.find(item => item.id === id);
+  if (!model) return;
+  document.getElementById("setAiModel").value = model.id;
+  document.getElementById("aiModelDescription").textContent = model.description || "";
+  markUnsaved();
 }
 
 function markUnsaved() {
@@ -2889,19 +2968,19 @@ async function testAiConnection() {
   const badge = document.getElementById("aiTestStatusBadge");
   btn.disabled = true;
   btn.textContent = "Testing...";
-  badge.className = "badge b-warn";
+  badge.className = "badge ai-test-status b-warn";
   badge.textContent = "Connecting...";
   badge.classList.remove("hidden");
 
   try {
     const res = await apiJson("/api/ai/test", { method: "POST" });
-    badge.className = "badge b-ok";
+    badge.className = "badge ai-test-status b-ok";
     badge.textContent = "Connected: " + (res.reply || "OK");
     toast("AI connected: " + (res.reply || "OK"));
   } catch (e) {
-    badge.className = "badge b-err";
+    badge.className = "badge ai-test-status b-err";
     badge.textContent = "Failed: " + e.message;
-    toast("AI test failed: " + e.message);
+    toast("AI test failed. See details in Settings.");
   } finally {
     btn.disabled = false;
     btn.textContent = "Test AI";
