@@ -198,7 +198,7 @@ def _extract_playbook_response(text: str, next_key: str = "prerequisites") -> An
     except json.JSONDecodeError as original:
         cleaned = _clean_ai_response(text)
         start = re.match(r'\s*\{\s*"yaml"\s*:\s*"', cleaned)
-        ends = list(re.finditer(r'(?m)^[ \t]*(")[ \t]*,[ \t]*\r?\n[ \t]*"' + re.escape(next_key) + r'"[ \t]*:', cleaned))
+        ends = list(re.finditer(r'(")[ \t]*,[ \t]*\r?\n[ \t]*"' + re.escape(next_key) + r'"[ \t]*:', cleaned))
         if not start or len(ends) != 1 or ends[0].start(1) <= start.end():
             raise
         end = ends[0].start(1)

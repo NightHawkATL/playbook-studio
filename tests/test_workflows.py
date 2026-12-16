@@ -211,6 +211,21 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["yaml"], invalid_yaml)
         self.assertTrue(any(finding["rule"] == "yaml-syntax" for finding in result["lint"]))
 
+    async def test_recovers_yaml_with_closing_quote_on_final_content_line(self):
+        class Connected:
+            async def is_disconnected(self):
+                return False
+
+        playbook = '---\n- hosts: all\n  vars:\n    url: "{{ NOTIFY_URL }}"\n---'
+        response = '```json\n{\n  "yaml": "' + playbook + '",\n  "prerequisites": "Review",\n  "summary": "Done"\n}\n```'
+        with patch.object(main, "_call_ai", AsyncMock(return_value=response)):
+            result = await main.generate_playbook(main.AiGenerateIn(idea="test", target="all", path="test.yml"), Connected())
+        self.assertEqual(result["yaml"], playbook)
+        self.assertEqual(result["prerequisites"], "Review")
+
+        response = '{"yaml": "' + playbook + '",\n"reply": "Revised"}'
+        self.assertEqual(main._extract_playbook_response(response, "reply"), {"yaml": playbook, "reply": "Revised"})
+
     async def test_generation_rejects_ambiguous_malformed_responses(self):
         class Connected:
             async def is_disconnected(self):
@@ -220,6 +235,8 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             '{"yaml": "---\n  key: ""\n  value: \\\\n\n",\n"prerequisites": "Review",\n"summary": "Done"}',
             '{"yaml": "---\n  key: ""\n",\n"prerequisites": "Review",\n"summary": invalid}',
             '{"yaml": "---\n  key: ""\n",\n"prerequisites": "fake"\n",\n"prerequisites": "Review",\n"summary": "Done"}',
+            '{"yaml": "---\n  key: ""\n  note: value",\n"prerequisites": "fake"\n  other: value",\n"prerequisites": "Review",\n"summary": "Done"}',
+            '{"yaml": "---\n  key: ""\n  value: \\\\n",\n"prerequisites": "Review",\n"summary": "Done"}',
         ]
         for response in responses:
             with self.subTest(response=response), patch.object(main, "_call_ai", AsyncMock(return_value=response)):
