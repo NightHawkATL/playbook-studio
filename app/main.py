@@ -457,6 +457,11 @@ class ScanIn(BaseModel):
     cidrs: str
 
 
+class ScannedHostEditIn(BaseModel):
+    name: str = ""
+    notes: str = ""
+
+
 class SshCheckIn(BaseModel):
     host: str
     port: int = 22
@@ -844,7 +849,7 @@ def save_settings(payload: Dict[str, Any]):
 @app.post("/api/settings/restart")
 def restart_setup():
     with _db() as conn:
-        conn.execute("DELETE FROM kv WHERE k IN ('settings', 'lint_lessons', 'scanned_hosts') OR k LIKE 'secret:%'")
+        conn.execute("DELETE FROM kv WHERE k IN ('settings', 'lint_lessons', 'scanned_hosts', 'scan_cidrs') OR k LIKE 'secret:%'")
     return {"reset": True}
 
 
@@ -2102,18 +2107,23 @@ async def semaphore_setup_apply(body: SemaphoreSetupIn):
 
 
 async def _probe_host(ip_str: str, sem: asyncio.Semaphore) -> Optional[Dict[str, Any]]:
-    ports_to_check = [22, 80, 443, 2375, 2376, 8006, 8007, 11434, 4000, 3000, 8000]
-    open_ports: List[int] = []
     async with sem:
-        for p in ports_to_check:
-            try:
-                conn = asyncio.open_connection(ip_str, p)
-                _, writer = await asyncio.wait_for(conn, timeout=0.6)
-                writer.close()
-                await writer.wait_closed()
-                open_ports.append(p)
-            except Exception:
-                pass
+        return await _inspect_host(ip_str)
+
+
+async def _inspect_host(ip_str: str) -> Optional[Dict[str, Any]]:
+    ports_to_check = [22, 80, 443, 2375, 2376, 3000, 4000, 5001, 8000, 8006, 8007, 8080, 8443, 9000, 9443, 11434]
+
+    async def probe_port(port: int) -> Optional[int]:
+        try:
+            _, writer = await asyncio.wait_for(asyncio.open_connection(ip_str, port), timeout=0.6)
+            writer.close()
+            await writer.wait_closed()
+            return port
+        except (OSError, asyncio.TimeoutError):
+            return None
+
+    open_ports = [port for port in await asyncio.gather(*(probe_port(port) for port in ports_to_check)) if port is not None]
     if not open_ports:
         return None
 
@@ -2123,91 +2133,101 @@ async def _probe_host(ip_str: str, sem: asyncio.Semaphore) -> Optional[Dict[str,
     is_truenas = False
     is_docker = (2375 in open_ports or 2376 in open_ports)
 
-    async with httpx.AsyncClient(timeout=1.2, verify=False, follow_redirects=True) as client:
+    host = f"[{ip_str}]" if ":" in ip_str else ip_str
+    async with httpx.AsyncClient(timeout=1.2, verify=False, follow_redirects=False, trust_env=False) as client:
         if 8006 in open_ports:
             try:
-                r = await client.get(f"https://{ip_str}:8006/")
-                if "proxmox" in r.text.lower() or r.status_code in (200, 401):
+                r = await client.get(f"https://{host}:8006/")
+                if "proxmox" in r.text.lower():
                     is_pve = True
                     roles.append("Proxmox VE")
-            except Exception:
-                roles.append("Port 8006")
+                else:
+                    roles.append("Possible Proxmox VE (:8006)")
+            except httpx.HTTPError:
+                roles.append("Possible Proxmox VE (:8006)")
         if 8007 in open_ports:
-            roles.append("Proxmox Backup Server")
+            roles.append("Possible Proxmox Backup Server (:8007)")
         if is_docker:
-            roles.append("Docker Host")
+            roles.append("Possible Docker API (:2375/2376)")
+        for port, label in ((5001, "Dockge"), (8443, "Proxmox Datacenter Manager / HTTPS"),
+                            (9000, "Portainer"), (9443, "Portainer")):
+            if port in open_ports:
+                roles.append(f"Possible {label} (:{port})")
+        if 8080 in open_ports:
+            roles.append("Web Service (:8080)")
 
         if 443 in open_ports or 80 in open_ports:
             for scheme, p in (("https", 443), ("http", 80)):
                 if p not in open_ports:
                     continue
                 try:
-                    r = await client.get(f"{scheme}://{ip_str}/")
+                    r = await client.get(f"{scheme}://{host}/")
                     if "truenas" in r.text.lower():
                         is_truenas = True
                         roles.append("TrueNAS SCALE")
                         break
-                except Exception:
+                except httpx.HTTPError:
                     pass
 
         if 11434 in open_ports:
             try:
-                r = await client.get(f"http://{ip_str}:11434/api/tags")
+                r = await client.get(f"http://{host}:11434/api/tags")
                 if r.status_code == 200 and "models" in r.text:
                     roles.append("Ollama (AI :11434)")
-                    ai_endpoint = f"http://{ip_str}:11434/v1"
+                    ai_endpoint = f"http://{host}:11434/v1"
                 else:
                     roles.append("Web Service (:11434)")
-            except Exception:
+            except httpx.HTTPError:
                 roles.append("Port 11434")
 
         if 4000 in open_ports:
             try:
-                r = await client.get(f"http://{ip_str}:4000/openapi.json")
+                r = await client.get(f"http://{host}:4000/openapi.json")
                 if "litellm" in r.text.lower():
                     roles.append("LiteLLM (AI :4000)")
                     if not ai_endpoint:
-                        ai_endpoint = f"http://{ip_str}:4000/v1"
+                        ai_endpoint = f"http://{host}:4000/v1"
                 else:
                     roles.append("Web Service (:4000)")
-            except Exception:
+            except httpx.HTTPError:
                 roles.append("Web Service (:4000)")
 
         if 3000 in open_ports:
-            try:
-                r_ow = await client.get(f"http://{ip_str}:3000/api/config")
-                ow_txt = r_ow.text.lower()
-                if r_ow.status_code == 200 and ("open webui" in ow_txt or "default_models" in ow_txt or "webui" in ow_txt):
-                    roles.append("Open WebUI (AI :3000)")
-                    if not ai_endpoint:
-                        ai_endpoint = f"http://{ip_str}:3000/api"
-                else:
-                    r_sem = await client.get(f"http://{ip_str}:3000/api/ping")
-                    if r_sem.status_code == 200 and "pong" in r_sem.text.lower():
-                        roles.append("Semaphore UI (:3000)")
-                    else:
-                        r_git = await client.get(f"http://{ip_str}:3000/api/v1/version")
-                        if r_git.status_code == 200 and "version" in r_git.text.lower():
-                            roles.append("Gitea (:3000)")
-                        else:
-                            roles.append("Web Service (:3000)")
-            except Exception:
-                roles.append("Web Service (:3000)")
+            identified = False
+            for path, markers, label in (
+                ("/api/config", ("open webui", "default_models", "webui"), "Open WebUI (AI :3000)"),
+                ("/api/ping", ("pong",), "Semaphore UI (:3000)"),
+                ("/api/v1/version", ('"version"',), "Gitea (:3000)"),
+            ):
+                try:
+                    response = await client.get(f"http://{host}:3000{path}")
+                except httpx.HTTPError:
+                    continue
+                if response.status_code == 200 and any(marker in response.text.lower() for marker in markers):
+                    roles.append(label)
+                    if path == "/api/config" and not ai_endpoint:
+                        ai_endpoint = f"http://{host}:3000/api"
+                    identified = True
+                    break
+            if not identified:
+                roles.append("Possible Semaphore / Gitea / Dockhand (:3000)")
 
         if 8000 in open_ports and not any("AI" in r for r in roles):
             try:
-                r = await client.get(f"http://{ip_str}:8000/v1/models")
+                r = await client.get(f"http://{host}:8000/v1/models")
                 if r.status_code == 200 and '"data"' in r.text:
                     roles.append("LocalAI / vLLM (AI :8000)")
                     if not ai_endpoint:
-                        ai_endpoint = f"http://{ip_str}:8000/v1"
+                        ai_endpoint = f"http://{host}:8000/v1"
                 else:
                     roles.append("Web Service (:8000)")
-            except Exception:
+            except httpx.HTTPError:
                 roles.append("Web Service (:8000)")
 
-    if not roles and 22 in open_ports:
-        roles.append("Linux / SSH Host")
+    if 22 in open_ports:
+        roles.append("SSH (potential Ansible target)")
+    if not roles and (80 in open_ports or 443 in open_ports):
+        roles.append("Web Service (:80/443)")
 
     return {
         "ip": ip_str,
@@ -2239,20 +2259,60 @@ async def network_scan(body: ScanIn):
     if not ips:
         raise HTTPException(400, "Enter at least one subnet to scan.")
 
-    sem = asyncio.Semaphore(128)
+    sem = asyncio.Semaphore(32)
     results = await asyncio.gather(*[_probe_host(ip, sem) for ip in ips])
     found = [r for r in results if r is not None]
-    suggestions = [{"ip": r["ip"], "role": r["role"]} for r in found if 22 in r["ports"]]
     with _db() as conn:
-        conn.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", ("scanned_hosts", json.dumps(suggestions)))
+        conn.execute("BEGIN IMMEDIATE")
+        saved = {host["ip"]: host for host in _read_scanned_hosts(conn)}
+        for host in found:
+            previous = saved.get(host["ip"], {})
+            saved[host["ip"]] = {**host, "name": previous.get("name", ""), "notes": previous.get("notes", "")}
+        conn.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", ("scanned_hosts", json.dumps(list(saved.values()))))
+        conn.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", ("scan_cidrs", body.cidrs.strip()))
     return {"hosts": found, "scanned": len(ips)}
+
+
+def _read_scanned_hosts(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
+    row = conn.execute("SELECT v FROM kv WHERE k='scanned_hosts'").fetchone()
+    hosts = json.loads(row["v"]) if row else []
+    return [{**host, "ports": host.get("ports", [22]), "name": host.get("name", ""), "notes": host.get("notes", "")} for host in hosts]
 
 
 @app.get("/api/network/hosts")
 def scanned_hosts():
     with _db() as conn:
-        row = conn.execute("SELECT v FROM kv WHERE k='scanned_hosts'").fetchone()
-    return {"hosts": json.loads(row["v"]) if row else []}
+        hosts = _read_scanned_hosts(conn)
+        row = conn.execute("SELECT v FROM kv WHERE k='scan_cidrs'").fetchone()
+    return {"hosts": hosts, "cidrs": row["v"] if row else ""}
+
+
+@app.put("/api/network/hosts/{ip}")
+def edit_scanned_host(ip: str, body: ScannedHostEditIn):
+    name, notes = body.name.strip(), body.notes.strip()
+    if len(name) > 120 or len(notes) > 2000:
+        raise HTTPException(400, "Host name or notes exceed the allowed length.")
+    with _db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        hosts = _read_scanned_hosts(conn)
+        host = next((item for item in hosts if item["ip"] == ip), None)
+        if host is None:
+            raise HTTPException(404, "Saved host not found.")
+        host.update(name=name, notes=notes)
+        conn.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", ("scanned_hosts", json.dumps(hosts)))
+    return {"host": host}
+
+
+@app.delete("/api/network/hosts/{ip}")
+def remove_scanned_host(ip: str):
+    with _db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        hosts = _read_scanned_hosts(conn)
+        remaining = [host for host in hosts if host["ip"] != ip]
+        if len(remaining) == len(hosts):
+            raise HTTPException(404, "Saved host not found.")
+        conn.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", ("scanned_hosts", json.dumps(remaining)))
+    return {"ok": True}
 
 
 # -------------------- SSH Probe & Deployment Execution --------------------

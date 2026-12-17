@@ -73,7 +73,9 @@ In **Do it all for me** or **Hold my hands**, push the current YAML to Git and s
 
 Review and approve the proposed repository, inventory, variable-group and task-template changes before applying them. Existing resources are reused where possible; changes require approval. Studio preserves other variables and template variable groups, but cannot compare existing secret values. If an operation fails, some changes may already have succeeded; review again before retrying. Studio does not start a task or add schedules, and existing Semaphore schedules and integrations remain active. Review the resulting template and any triggers before running. **Tell me what to do** provides manual Semaphore steps; selecting Semaphore's **Skip — I only use Ansible CLI** in Getting Started skips the integrated handoff and Git push.
 
-In Step 1, **Show scanned SSH hosts** loads the latest saved suggestions and lets you scan subnets again, even after Getting Started is complete. A new scan replaces the saved results. Selecting a host adds it only to the current playbook; an open SSH port does not verify access or suitability. The latest SSH-host addresses and detected roles are saved locally until another scan or **Restart Setup**.
+In Settings, **Network Host Discovery** scans subnets after Getting Started and shows the saved host count. **View / Edit Hosts** displays discovered ports and roles and lets you edit names and notes or remove entries. Rescans merge discoveries with saved hosts, retain names and notes, and keep hosts not found in the latest scan; removed hosts can reappear when discovered again. The last scanned CIDRs and saved hosts remain local until **Restart Setup**. Port-based service names are possibilities, not verified identities; custom ports and firewalled services may be missed.
+
+In Step 1, **Show scanned SSH hosts** loads saved SSH suggestions and also lets you scan subnets. Selecting a host adds it only to the current playbook; an open SSH port does not verify access or suitability.
 
 <p align="center">
   <img src="images/review.png" alt="Step 4 - Review and Export" width="85%">
@@ -93,7 +95,7 @@ Use **Refine Lint Findings** in the separate lint panel to send the current play
 ---
 
 ### 4. Getting Started Wizard, Guided Tour & Host/AI Discovery
-Fresh installs open automatically to the 6-section Getting Started Wizard (`1. Automation Mode & Initial Admin Credentials` → `2. Semaphore UI` → `3. Gitea/GitHub` → `4. Playbook Storage & CLI Inventory` → `5. Multi-VLAN Scanner` → `6. Deploy & Provisioning Window`), accompanied by a non-blocking step-by-step guided tour. Includes an HTTP-fingerprinted network scanner that identifies Proxmox VE, TrueNAS SCALE, Docker hosts, and verified local AI servers (Ollama, LiteLLM, Open WebUI, LocalAI).
+Fresh installs open automatically to the 6-section Getting Started Wizard (`1. Automation Mode & Initial Admin Credentials` → `2. Semaphore UI` → `3. Gitea/GitHub` → `4. Playbook Storage & CLI Inventory` → `5. Multi-VLAN Scanner` → `6. Deploy & Provisioning Window`), accompanied by a non-blocking step-by-step guided tour. Its shared network scanner probes common ports for SSH, Proxmox, Docker, Portainer, Dockge, Dockhand, Semaphore, Gitea, web services, and local AI servers, with HTTP fingerprints where available. SSH indicates only a potential Ansible target; it does not establish that Ansible is installed.
 
 After setup, Getting Started shows a completion screen instead of editable setup fields. **Restart Setup** clears local settings, stored tokens, saved scan suggestions and the managed SSH key, but preserves saved playbooks. It does not delete services, repositories, external credentials, or installed authorized keys. Recover the managed key before restarting if it is still needed. Settings changes can be saved or cancelled; navigating away with unsaved changes prompts for confirmation.
 

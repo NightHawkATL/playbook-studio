@@ -234,6 +234,7 @@
     .left-pane { min-height: 450px; border-right: 0; }
     .right-pane { min-height: 650px; }
     .ai-settings-grid { grid-template-columns: minmax(0, 1fr); }
+    .settings-bottom { grid-template-columns: minmax(0, 1fr); }
   }
 
   .hidden { display: none !important; }
@@ -486,7 +487,7 @@
               <span>5. Multi-VLAN Host &amp; AI Discovery Scanner</span>
               <button class="btn btn-sm btn-primary" id="scanBtn" onclick="runNetworkScan()">Scan Networks</button>
             </div>
-            <div class="muted">Probes TCP 22 (SSH), 2375/2376 (Docker), 8006 (Proxmox VE), 8007 (PBS), and <strong>Local AI ports (11434 Ollama, 4000 LiteLLM, 3000 Open WebUI, 8000 LocalAI)</strong> across routed VLANs.</div>
+            <div class="muted">Probes common SSH, web, Docker, Proxmox, management UI and local AI ports across routed VLANs. Port-based service names are possibilities, not verification.</div>
             <div class="field">
               <label>Target Subnets (comma-separated CIDRs)</label>
               <input class="input" id="scanCidrs" value="10.0.1.0/24, 10.0.2.0/24" placeholder="10.0.1.0/24, 10.0.2.0/24" />
@@ -670,34 +671,59 @@
             </div>
           </div>
 
-          <div class="card">
-            <div class="card-title">Theme &amp; Personalization (Auto-Saved)</div>
-            <div class="row">
-              <div class="field"><label>Studio Title</label><input class="input" id="setTitle" value="Playbook Studio" oninput="applyAppearance(true)" /></div>
-              <div class="field">
-                <label>Theme Preset</label>
-                <select id="setTheme" onchange="applyAppearance(true)">
-                  <option value="amber">Graphite &amp; Signal Amber (Default)</option>
-                  <option value="blueprint">Blueprint Slate</option>
-                  <option value="sage">Sage Terminal</option>
-                  <option value="paper">Daylight Paper (Light)</option>
-                </select>
+          <div class="row settings-bottom">
+            <div class="card">
+              <div class="card-title">Theme &amp; Personalization (Auto-Saved)</div>
+              <div class="row">
+                <div class="field"><label>Studio Title</label><input class="input" id="setTitle" value="Playbook Studio" oninput="applyAppearance(true)" /></div>
+                <div class="field">
+                  <label>Theme Preset</label>
+                  <select id="setTheme" onchange="applyAppearance(true)">
+                    <option value="amber">Graphite &amp; Signal Amber (Default)</option>
+                    <option value="blueprint">Blueprint Slate</option>
+                    <option value="sage">Sage Terminal</option>
+                    <option value="paper">Daylight Paper (Light)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="row">
+                <div class="field"><label>Custom Accent Color</label><input class="input" type="color" id="setAccent" value="#e09132" onchange="applyCustomAccent(true)" style="height:34px;padding:2px;" /></div>
+                <div class="field">
+                  <label>Layout Density</label>
+                  <select id="setDensity" onchange="applyAppearance(true)">
+                    <option value="comfortable">Comfortable</option>
+                    <option value="compact">Compact</option>
+                  </select>
+                </div>
               </div>
             </div>
-            <div class="row">
-              <div class="field"><label>Custom Accent Color</label><input class="input" type="color" id="setAccent" value="#e09132" onchange="applyCustomAccent(true)" style="height:34px;padding:2px;" /></div>
+            <div class="card">
+              <div class="card-title">Network Host Discovery</div>
               <div class="field">
-                <label>Layout Density</label>
-                <select id="setDensity" onchange="applyAppearance(true)">
-                  <option value="comfortable">Comfortable</option>
-                  <option value="compact">Compact</option>
-                </select>
+                <label for="settingsScanCidrs">Target subnets (comma-separated CIDRs)</label>
+                <input class="input" id="settingsScanCidrs" placeholder="e.g. 192.168.1.0/24" />
               </div>
+              <div class="muted">Scans merge with saved hosts. Open ports and service guesses do not verify access or identity.</div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <button class="btn btn-sm btn-primary" id="settingsScanBtn" onclick="scanHostsFromSettings()">Scan Networks</button>
+                <button class="btn btn-sm" id="manageHostsBtn" onclick="openNetworkHosts()">View / Edit Hosts</button>
+                <span class="muted" id="settingsHostCount">Loading saved hosts...</span>
+              </div>
+              <div class="muted" id="settingsScanStatus" role="status" aria-live="polite"></div>
             </div>
           </div>
         </div>
       </div>
     </main>
+  </div>
+</div>
+
+<div id="networkHostsModal" class="modal-backdrop hidden" onkeydown="if(event.key==='Escape')closeNetworkHosts()">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="networkHostsTitle" style="max-width:760px;width:92%;max-height:80vh;">
+    <div class="card-title"><span id="networkHostsTitle">Saved Network Hosts</span><button class="btn btn-sm" id="closeNetworkHostsBtn" onclick="closeNetworkHosts()">Close</button></div>
+    <div class="muted">Names and notes are retained on rescans. Previously saved hosts remain even when not found; removed hosts can reappear on a later scan.</div>
+    <div id="networkHostsStatus" class="muted" role="status" aria-live="polite"></div>
+    <div id="networkHostsList" style="overflow:auto;"></div>
   </div>
 </div>
 
@@ -944,6 +970,10 @@ let generationSessionId = null;
 let aiModels = [];
 let aiModelsRequestId = 0;
 let scannedHostSuggestions = [];
+let savedNetworkHosts = [];
+let editingNetworkHost = null;
+let networkHostUpdateInProgress = false;
+let networkHostRevision = 0;
 let scannedHostsOpen = false;
 let hostScanCidrs = null;
 let hostScanStatus = "";
@@ -1123,6 +1153,9 @@ function switchView(v, recordHistory = true) {
     clearWizardTourHighlights();
     document.getElementById("wizardTourBar")?.classList.add("hidden");
   }
+  if (v === "settings") refreshNetworkHosts().catch(e => {
+    document.getElementById("settingsHostCount").textContent = "Could not load saved hosts: " + e.message;
+  });
   return true;
 }
 
@@ -1357,24 +1390,159 @@ function renderDetectedHostInputs() {
         <div class="field" style="margin-top:8px;">
           <label for="hostScanCidrs">Scan subnets (comma-separated CIDRs)</label>
           <input class="input" id="hostScanCidrs" value="${esc(hostScanCidrs || "")}" placeholder="e.g. 192.168.1.0/24" oninput="hostScanCidrs = this.value" ${networkScanInProgress ? "disabled" : ""} />
-          <div class="muted">A new scan replaces the saved scan results. Select hosts appropriate for this playbook; an open SSH port does not verify access.</div>
+          <div class="muted">Scans merge with saved hosts. Select hosts appropriate for this playbook; an open SSH port does not verify access.</div>
           <button class="btn btn-sm" onclick="scanHostsFromBuilder()" ${networkScanInProgress || hostScanLoading ? "disabled" : ""}>${networkScanInProgress ? "Scanning..." : "Scan networks"}</button>
           <div class="muted" role="status" aria-live="polite">${esc(hostScanStatus)}</div>
           ${scannedHostSuggestions.map((host, i) => `<div style="margin-top:4px">${esc(host.ip)} — ${esc(host.role)} <button class="btn btn-sm" onclick="addScannedHost(${i})">Add</button></div>`).join("")}
         </div>` : ""}
     </details>`;
 }
+
+async function performNetworkScan(cidrs) {
+  return apiJson("/api/network/scan", { method: "POST", body: JSON.stringify({ cidrs }) });
+}
+
+async function refreshNetworkHosts() {
+  const revision = networkHostRevision;
+  const result = await apiJson("/api/network/hosts");
+  if (!Array.isArray(result.hosts)) throw new Error("Server returned an invalid host list.");
+  if (revision !== networkHostRevision) throw new Error("Host list changed while loading; refresh it again.");
+  savedNetworkHosts = result.hosts;
+  scannedHostSuggestions = savedNetworkHosts.filter(host => (host.ports || []).includes(22));
+  if (scannedHostsOpen) hostScanStatus = `${scannedHostSuggestions.length} saved SSH host(s).`;
+  document.getElementById("settingsHostCount").textContent = `${savedNetworkHosts.length} saved host(s)`;
+  const input = document.getElementById("settingsScanCidrs");
+  if (!input.value) input.value = result.cidrs || cachedSettingsMeta.wizard_state?.scanCidrs || "";
+}
+
+async function scanHostsFromSettings() {
+  if (networkScanInProgress || hostScanLoading || networkHostUpdateInProgress) { toast("Wait for the current network operation to finish."); return; }
+  const cidrs = document.getElementById("settingsScanCidrs").value.trim();
+  const status = document.getElementById("settingsScanStatus");
+  if (!cidrs) { status.textContent = "Enter at least one subnet to scan."; return; }
+  const button = document.getElementById("settingsScanBtn");
+  networkScanInProgress = true;
+  networkHostRevision++;
+  button.disabled = true;
+  button.textContent = "Scanning...";
+  status.textContent = "Scanning networks; this may take a few minutes.";
+  renderDetectedHostInputs();
+  let scanned = false;
+  try {
+    const result = await performNetworkScan(cidrs);
+    scanned = true;
+    await refreshNetworkHosts();
+    status.textContent = `Scanned ${result.scanned} IPs; found ${result.hosts.length} host(s). ${savedNetworkHosts.length} host(s) saved in total.`;
+  } catch (e) {
+    status.textContent = (scanned ? "Scan saved, but the host list could not be refreshed: " : "Scan failed or could not be confirmed: ") + e.message;
+  } finally {
+    networkScanInProgress = false;
+    button.disabled = false;
+    button.textContent = "Scan Networks";
+    renderDetectedHostInputs();
+  }
+}
+
+async function openNetworkHosts() {
+  if (networkScanInProgress || networkHostUpdateInProgress || hostScanLoading) { toast("Wait for the current network operation to finish."); return; }
+  document.getElementById("networkHostsModal").classList.remove("hidden");
+  document.getElementById("closeNetworkHostsBtn").focus();
+  document.getElementById("networkHostsStatus").textContent = "Loading saved hosts...";
+  editingNetworkHost = null;
+  try {
+    await refreshNetworkHosts();
+    document.getElementById("networkHostsStatus").textContent = "";
+    renderNetworkHosts();
+  } catch (e) {
+    document.getElementById("networkHostsList").innerHTML = "";
+    document.getElementById("networkHostsStatus").textContent = "Could not load hosts: " + e.message;
+  }
+}
+
+function closeNetworkHosts() {
+  if (networkHostUpdateInProgress || !confirmDiscardNetworkHostEdits()) return;
+  document.getElementById("networkHostsModal").classList.add("hidden");
+  document.getElementById("manageHostsBtn").focus();
+}
+
+function confirmDiscardNetworkHostEdits() {
+  const host = savedNetworkHosts[editingNetworkHost];
+  if (!host) return true;
+  const changed = document.getElementById("networkHostName").value !== (host.name || "") ||
+    document.getElementById("networkHostNotes").value !== (host.notes || "");
+  return !changed || window.confirm("Discard unsaved host edits?");
+}
+
+function renderNetworkHosts() {
+  const list = document.getElementById("networkHostsList");
+  list.innerHTML = savedNetworkHosts.length ? savedNetworkHosts.map((host, i) => `
+    <div class="card" style="margin-bottom:8px;">
+      <div class="card-title"><span>${esc(host.name || host.ip)}${host.name ? ` (${esc(host.ip)})` : ""}</span>
+        <span><button class="btn btn-sm" onclick="editNetworkHost(${i})">Edit</button>
+        <button class="btn btn-sm" onclick="deleteNetworkHost(${i})">Remove</button></span></div>
+      <div class="muted">${esc(host.role)} · Ports: ${esc((host.ports || []).join(", ") || "unknown")}</div>
+      ${editingNetworkHost === i ? `
+        <div class="field"><label for="networkHostName">Name</label><input class="input" id="networkHostName" maxlength="120" value="${esc(host.name || "")}" /></div>
+        <div class="field"><label for="networkHostNotes">Notes</label><textarea class="input" id="networkHostNotes" maxlength="2000">${esc(host.notes || "")}</textarea></div>
+        <div><button class="btn btn-sm btn-primary" onclick="saveNetworkHost(${i})">Save</button>
+        <button class="btn btn-sm" onclick="editNetworkHost(null)">Cancel</button></div>`
+      : host.notes ? `<div style="white-space:pre-wrap;">${esc(host.notes)}</div>` : ""}
+    </div>`).join("") : '<div class="muted">No saved hosts. Scan a subnet to discover hosts.</div>';
+}
+
+function editNetworkHost(index) {
+  if (networkHostUpdateInProgress || !confirmDiscardNetworkHostEdits()) return;
+  editingNetworkHost = index;
+  renderNetworkHosts();
+}
+
+async function saveNetworkHost(index) {
+  const host = savedNetworkHosts[index];
+  if (!host || networkHostUpdateInProgress) return;
+  const body = { name: document.getElementById("networkHostName").value, notes: document.getElementById("networkHostNotes").value };
+  networkHostUpdateInProgress = true;
+  networkHostRevision++;
+  const status = document.getElementById("networkHostsStatus");
+  status.textContent = "Saving host...";
+  try {
+    const result = await apiJson(`/api/network/hosts/${encodeURIComponent(host.ip)}`, { method: "PUT", body: JSON.stringify(body) });
+    savedNetworkHosts[index] = result.host;
+    scannedHostSuggestions = savedNetworkHosts.filter(item => (item.ports || []).includes(22));
+    editingNetworkHost = null;
+    renderNetworkHosts();
+    status.textContent = "Host saved.";
+  } catch (e) { status.textContent = "Could not save host: " + e.message; }
+  finally { networkHostUpdateInProgress = false; }
+}
+
+async function deleteNetworkHost(index) {
+  const host = savedNetworkHosts[index];
+  if (!host || networkHostUpdateInProgress || !confirmDiscardNetworkHostEdits() || !window.confirm(`Remove ${host.name || host.ip} from saved hosts?`)) return;
+  networkHostUpdateInProgress = true;
+  networkHostRevision++;
+  const status = document.getElementById("networkHostsStatus");
+  status.textContent = "Removing host...";
+  try {
+    await apiJson(`/api/network/hosts/${encodeURIComponent(host.ip)}`, { method: "DELETE" });
+    savedNetworkHosts.splice(index, 1);
+    scannedHostSuggestions = savedNetworkHosts.filter(item => (item.ports || []).includes(22));
+    document.getElementById("settingsHostCount").textContent = `${savedNetworkHosts.length} saved host(s)`;
+    editingNetworkHost = null;
+    renderNetworkHosts();
+    status.textContent = "Host removed.";
+  } catch (e) { status.textContent = "Could not remove host: " + e.message; }
+  finally { networkHostUpdateInProgress = false; }
+}
+
 async function loadScannedHosts() {
-  if (hostScanLoading || networkScanInProgress) return;
+  if (hostScanLoading || networkScanInProgress || networkHostUpdateInProgress) return;
   scannedHostsOpen = true;
   if (hostScanCidrs === null) hostScanCidrs = cachedSettingsMeta.wizard_state?.scanCidrs || "";
   hostScanLoading = true;
   hostScanStatus = "Loading saved hosts...";
   renderDetectedHostInputs();
   try {
-    const result = await apiJson("/api/network/hosts");
-    if (!Array.isArray(result.hosts)) throw new Error("Server returned an invalid host list.");
-    scannedHostSuggestions = result.hosts;
+    await refreshNetworkHosts();
     hostScanStatus = scannedHostSuggestions.length
       ? `${scannedHostSuggestions.length} saved SSH host(s).`
       : "No saved SSH hosts. Enter subnets and scan networks.";
@@ -1385,7 +1553,7 @@ async function loadScannedHosts() {
   }
 }
 async function scanHostsFromBuilder() {
-  if (networkScanInProgress || hostScanLoading) return;
+  if (networkScanInProgress || hostScanLoading || networkHostUpdateInProgress) return;
   const cidrs = (hostScanCidrs || "").trim();
   if (!cidrs) {
     hostScanStatus = "Enter at least one subnet to scan.";
@@ -1393,15 +1561,14 @@ async function scanHostsFromBuilder() {
     return;
   }
   networkScanInProgress = true;
+  networkHostRevision++;
   hostScanStatus = "Scanning networks; this may take a few minutes.";
   renderDetectedHostInputs();
   let scanned = false;
   try {
-    const result = await apiJson("/api/network/scan", { method: "POST", body: JSON.stringify({ cidrs }) });
+    const result = await performNetworkScan(cidrs);
     scanned = true;
-    const saved = await apiJson("/api/network/hosts");
-    if (!Array.isArray(saved.hosts)) throw new Error("Server returned an invalid host list.");
-    scannedHostSuggestions = saved.hosts;
+    await refreshNetworkHosts();
     hostScanStatus = `Scanned ${result.scanned} IPs in ${cidrs}; ${scannedHostSuggestions.length} SSH host(s) saved.`;
   } catch (e) {
     hostScanStatus = (scanned ? "Scan saved, but could not load hosts; displayed suggestions may be stale: " : "Scan failed or could not be confirmed; saved hosts may have changed: ") + e.message;
@@ -2919,17 +3086,18 @@ async function executeStackDeploy(app, method, appendLog = false) {
 }
 
 async function runNetworkScan() {
-  if (networkScanInProgress || hostScanLoading) { toast("A network scan or host lookup is already running."); return; }
+  if (networkScanInProgress || hostScanLoading || networkHostUpdateInProgress) { toast("A network operation is already running."); return; }
   const btn = document.getElementById("scanBtn");
   const cidrs = document.getElementById("scanCidrs").value.trim();
   networkScanInProgress = true;
+  networkHostRevision++;
   renderDetectedHostInputs();
   btn.disabled = true;
   btn.textContent = "Scanning...";
   try {
-    const res = await apiJson("/api/network/scan", { method: "POST", body: JSON.stringify({ cidrs }) });
+    const res = await performNetworkScan(cidrs);
     if (scannedHostsOpen) {
-      scannedHostSuggestions = (res.hosts || []).filter(h => (h.ports || []).includes(22)).map(h => ({ ip: h.ip, role: h.role }));
+      await refreshNetworkHosts();
       hostScanStatus = `Scanned ${res.scanned} IPs in ${cidrs}; ${scannedHostSuggestions.length} SSH host(s) saved.`;
     }
     const rows = (res.hosts || []).map(h => {
@@ -2953,7 +3121,7 @@ async function runNetworkScan() {
     document.getElementById("scanResults").innerHTML = res.hosts.length
       ? `<div class="muted">Scanned ${res.scanned} IPs — found ${res.hosts.length} host(s):</div>
          <table class="scan"><thead><tr><th>IP Address</th><th>Open Ports</th><th>Detected Role</th><th>Action</th></tr></thead><tbody>${rows}</tbody></table>`
-      : `<div class="muted">Scanned ${res.scanned} IPs — no hosts responded on ports 22, 2375/2376, 8006, 8007, 11434, 4000, 3000, or 8000.</div>`;
+      : `<div class="muted">Scanned ${res.scanned} IPs — no hosts responded on the checked ports.</div>`;
   } catch (e) {
     toast("Scan error: " + e.message);
   } finally {
