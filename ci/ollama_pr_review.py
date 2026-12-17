@@ -25,6 +25,7 @@ def request_json(
     *,
     token: str | None = None,
     payload: dict[str, Any] | None = None,
+    timeout: int = 60,
 ) -> Any:
     headers = {"Accept": "application/json"}
     data = None
@@ -36,7 +37,7 @@ def request_json(
 
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
             if not raw:
                 return {}
@@ -46,6 +47,8 @@ def request_json(
         raise RuntimeError(f"HTTP {exc.code} for {url}: {body}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Request failed for {url}: {exc}") from exc
+    except TimeoutError as exc:
+        raise RuntimeError(f"Request timed out after {timeout} seconds for {url}") from exc
 
 
 def request_text(method: str, url: str, *, token: str | None = None) -> str:
@@ -61,6 +64,8 @@ def request_text(method: str, url: str, *, token: str | None = None) -> str:
         raise RuntimeError(f"HTTP {exc.code} for {url}: {body}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Request failed for {url}: {exc}") from exc
+    except TimeoutError as exc:
+        raise RuntimeError(f"Request timed out after 60 seconds for {url}") from exc
 
 
 def get_pr_diff(api_base: str, owner: str, repo: str, pr_number: str, token: str) -> str:
@@ -162,7 +167,7 @@ def ask_ollama(
         ],
         "options": {"temperature": 0.1},
     }
-    response = request_json("POST", endpoint, payload=payload)
+    response = request_json("POST", endpoint, payload=payload, timeout=600)
     message = (response or {}).get("message", {})
     content = message.get("content", "").strip()
     if not content:

@@ -13,6 +13,12 @@ class OllamaReviewTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Ollama refused"):
                 review.ask_ollama("http://ollama.test", "test-model", "owner/studio", "19", "diff")
         request.assert_called_once()
+        self.assertEqual(request.call_args.kwargs["timeout"], 600)
+
+    def test_request_timeout_identifies_the_endpoint(self):
+        with patch.object(review.urllib.request, "urlopen", side_effect=TimeoutError()):
+            with self.assertRaisesRegex(RuntimeError, "timed out after 600 seconds for http://ollama.test/api/chat"):
+                review.request_json("POST", "http://ollama.test/api/chat", timeout=600)
 
     def test_posts_review_for_pull_request_with_bounded_diff(self):
         env = {
