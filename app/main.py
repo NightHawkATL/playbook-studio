@@ -18,7 +18,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 import yaml
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from google import genai
@@ -428,6 +428,19 @@ class GitPushIn(BaseModel):
     commit_message: Optional[str] = None
 
 
+class SemaphoreSetupIn(BaseModel):
+    project_id: int
+    path: str
+    yaml: str
+    target: str
+    detected_hosts: List[Dict[str, str]] = []
+    inventory_id: Optional[int] = None
+    extra_vars: Dict[str, Any] = {}
+    environment: Dict[str, str] = {}
+    notification_secrets: List[str] = []
+    approval: Optional[str] = None
+
+
 class ImportPlaybooksIn(BaseModel):
     paths: List[str]
 
@@ -831,7 +844,7 @@ def save_settings(payload: Dict[str, Any]):
 @app.post("/api/settings/restart")
 def restart_setup():
     with _db() as conn:
-        conn.execute("DELETE FROM kv WHERE k IN ('settings', 'lint_lessons') OR k LIKE 'secret:%'")
+        conn.execute("DELETE FROM kv WHERE k IN ('settings', 'lint_lessons', 'scanned_hosts') OR k LIKE 'secret:%'")
     return {"reset": True}
 
 
@@ -1689,6 +1702,405 @@ async def test_semaphore():
         return {"ok": True, "user": r.json().get("username")}
 
 
+def _semaphore_setup_settings() -> Dict[str, Any]:
+    settings = _load_settings_raw()
+    if (settings.get("wizard_state") or {}).get("wizSemChoice") == "skip":
+        raise HTTPException(400, "Semaphore was skipped in Getting Started (CLI-only).")
+    if not settings.get("semaphore_url") or not settings.get("semaphore_token"):
+        raise HTTPException(400, "Configure the Semaphore URL and API token in Settings first.")
+    if not settings.get("git_repo_url") or not settings.get("git_token"):
+        raise HTTPException(400, "Configure the Git repository and token in Settings first.")
+    settings["git_branch"] = (settings.get("git_branch") or "").strip() or "main"
+    settings["git_repo_url"] = settings["git_repo_url"].strip()
+    return settings
+
+
+async def _semaphore_request(client: httpx.AsyncClient, method: str, url: str, **kwargs: Any) -> Any:
+    endpoint = urlparse(url)
+    target = f"{endpoint.hostname}{endpoint.path}"
+    try:
+        response = await client.request(method, url, **kwargs)
+    except httpx.RequestError as exc:
+        raise HTTPException(502, f"Could not connect to {endpoint.hostname}. Check the saved connection settings.") from exc
+    if response.status_code >= 400:
+        raise HTTPException(502, f"Request to {target} failed (HTTP {response.status_code}).")
+    if response.status_code == 204 or not response.content:
+        return None
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise HTTPException(502, "Semaphore or Git returned an invalid response.") from exc
+
+
+@app.get("/api/semaphore/setup-options")
+async def semaphore_setup_options(project_id: Optional[int] = None):
+    settings = _semaphore_setup_settings()
+    base = settings["semaphore_url"].rstrip("/")
+    headers = {"Authorization": f"Bearer {settings['semaphore_token']}"}
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        projects = await _semaphore_request(client, "GET", f"{base}/api/projects", headers=headers)
+        if not isinstance(projects, list):
+            raise HTTPException(502, "Semaphore returned an invalid project list.")
+        projects = [{"id": p["id"], "name": p["name"]} for p in projects]
+        inventories = []
+        if project_id is not None:
+            if not any(p["id"] == project_id for p in projects):
+                raise HTTPException(400, "Select an accessible Semaphore project.")
+            inventories = await _semaphore_request(
+                client, "GET", f"{base}/api/project/{project_id}/inventory", headers=headers,
+                params={"sort": "name", "order": "asc"},
+            )
+            if not isinstance(inventories, list):
+                raise HTTPException(502, "Semaphore returned an invalid inventory list.")
+            inventories = [{"id": i["id"], "name": i["name"]} for i in inventories
+                           if i.get("type") in ("static", "static-yaml", "file", "managed")]
+    return {
+        "projects": projects,
+        "inventories": inventories,
+        "saved_secrets": [name for name, field in (
+            ("NOTIFY_URL", "notify_url"), ("NOTIFY_TOKEN", "notify_token"),
+            ("NOTIFY_USER_KEY", "notify_user_key"),
+        ) if settings.get(field)],
+        "extra_vars": {name: settings[field] for name, field in (
+            ("NTP_SERVER", "ntp_server"), ("APT_CACHE_HOST", "apt_cache_host"),
+        ) if settings.get(field)},
+        "environment": {
+            "ANSIBLE_REMOTE_USER": settings.get("ansible_user") or "ansible",
+            "ANSIBLE_SSH_ARGS": "-o ServerAliveInterval=30 -o ServerAliveCountMax=3",
+            "ANSIBLE_FORKS": "15",
+        },
+    }
+
+
+async def _semaphore_setup_plan(client: httpx.AsyncClient, body: SemaphoreSetupIn, settings: Dict[str, Any]) -> Dict[str, Any]:
+    base = settings["semaphore_url"].rstrip("/")
+    headers = {"Authorization": f"Bearer {settings['semaphore_token']}"}
+    repo_url = settings["git_repo_url"].strip()
+    branch = (settings.get("git_branch") or "main").strip()
+    path = body.path.strip()
+    if not path or path.startswith("/") or any(part in ("", ".", "..") for part in path.split("/")):
+        raise HTTPException(400, "Use a repository-relative playbook path without empty, '.' or '..' segments.")
+    if not body.yaml.strip():
+        raise HTTPException(400, "The playbook YAML is empty.")
+    if body.inventory_id is None and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", body.target):
+        raise HTTPException(400, "Enter a valid inventory group name.")
+    secret_fields = {"NOTIFY_URL": "notify_url", "NOTIFY_TOKEN": "notify_token", "NOTIFY_USER_KEY": "notify_user_key"}
+    if len(set(body.notification_secrets)) != len(body.notification_secrets) or any(
+        name not in secret_fields or not settings.get(secret_fields[name]) for name in body.notification_secrets
+    ):
+        raise HTTPException(400, "One or more selected notification secrets are unavailable.")
+    if any(not isinstance(key, str) or not key for key in body.extra_vars) or any(
+        not key for key in body.environment
+    ):
+        raise HTTPException(400, "Variable names must be nonempty strings.")
+    info = _parse_git_repo(repo_url)
+    github = info["is_github"] == "True"
+    git_base = "https://api.github.com" if github else f"{info['base']}/api/v1"
+    git_headers = {"Authorization": f"{'Bearer' if github else 'token'} {settings['git_token']}", "Accept": "application/json"}
+    git_path = quote(path, safe="/")
+    git_file = await _semaphore_request(
+        client, "GET", f"{git_base}/repos/{quote(info['owner'], safe='')}/{quote(info['repo'], safe='')}/contents/{git_path}",
+        headers=git_headers, params={"ref": branch},
+    )
+    try:
+        git_yaml = base64.b64decode(git_file["content"], validate=False).decode("utf-8")
+    except (KeyError, TypeError, ValueError, UnicodeDecodeError) as exc:
+        raise HTTPException(502, "Git returned an invalid playbook file.") from exc
+    if git_yaml != body.yaml:
+        raise HTTPException(409, "The playbook differs from the configured Git branch. Push the current YAML before configuring Semaphore.")
+
+    projects = await _semaphore_request(client, "GET", f"{base}/api/projects", headers=headers)
+    if not isinstance(projects, list):
+        raise HTTPException(502, "Semaphore returned an invalid project list.")
+    project = next((p for p in projects if p.get("id") == body.project_id), None)
+    if not project:
+        raise HTTPException(400, "Select an accessible Semaphore project.")
+    root = f"{base}/api/project/{body.project_id}"
+    resources = {}
+    for kind in ("keys", "repositories", "inventory", "environment", "templates"):
+        data = await _semaphore_request(client, "GET", f"{root}/{kind}", headers=headers, params={"sort": "name", "order": "asc"})
+        if not isinstance(data, list):
+            raise HTTPException(502, f"Semaphore returned an invalid {kind} list.")
+        resources[kind] = data
+
+    def unique(items: List[Dict[str, Any]], label: str) -> Optional[Dict[str, Any]]:
+        if len(items) > 1:
+            raise HTTPException(409, f"Multiple Semaphore {label} resources match. Resolve the duplicates in Semaphore first.")
+        return items[0] if items else None
+
+    def normalized_repo_url(url: str) -> str:
+        return url.rstrip("/").removesuffix(".git")
+
+    repo = unique([r for r in resources["repositories"]
+                   if normalized_repo_url(r.get("git_url") or "") == normalized_repo_url(repo_url)], "repository")
+    git_key = None
+    git_user = None
+    if not repo:
+        git_key = unique([k for k in resources["keys"] if k.get("name") == "Gitea PAT"], "Gitea PAT key")
+        if git_key and git_key.get("type") != "login_password":
+            raise HTTPException(409, "The existing Gitea PAT key has an incompatible type.")
+        if not git_key:
+            user = await _semaphore_request(client, "GET", f"{git_base}/user", headers=git_headers)
+            git_user = user.get("login") or user.get("username")
+            if not git_user:
+                raise HTTPException(502, "Git did not return the token owner's username.")
+
+    resource_name = f"Playbook Studio: {path}"
+    inventory = None
+    ssh_key = None
+    inventory_text = ""
+    if body.inventory_id is not None:
+        inventory = next((i for i in resources["inventory"] if i.get("id") == body.inventory_id), None)
+        if not inventory or inventory.get("type") not in ("static", "static-yaml", "file", "managed"):
+            raise HTTPException(400, "Select an existing inventory in this Semaphore project.")
+    else:
+        if not body.detected_hosts:
+            raise HTTPException(400, "Select an existing inventory or enter at least one host in Step 1.")
+        host_lines = []
+        for host in body.detected_hosts:
+            name, address = host.get("name", "").strip(), host.get("ip", "").strip()
+            if not re.fullmatch(r"[A-Za-z0-9_.:-]+", name) or (address and not re.fullmatch(r"[A-Za-z0-9_.:-]+", address)):
+                raise HTTPException(400, "Each host needs a valid hostname and optional IP address.")
+            host_lines.append(name + (f" ansible_host={address}" if address else ""))
+        user = str(settings.get("ansible_user") or "ansible")
+        port = settings.get("ansible_port") or 22
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", user) or not str(port).isdigit() or not 1 <= int(port) <= 65535:
+            raise HTTPException(400, "Enter a valid Ansible user and SSH port in Settings.")
+        inventory_text = f"[all:vars]\nansible_user={user}\nansible_port={port}\n\n[{body.target}]\n" + "\n".join(host_lines) + "\n"
+        inventory = unique([i for i in resources["inventory"] if i.get("name") == resource_name], "inventory")
+        if inventory:
+            inventory = await _semaphore_request(client, "GET", f"{root}/inventory/{inventory['id']}", headers=headers)
+        ssh_key = unique([k for k in resources["keys"] if k.get("name") == "Playbook Studio Default SSH"], "default SSH key")
+        if ssh_key and ssh_key.get("type") != "ssh":
+            raise HTTPException(409, "The existing default SSH key has an incompatible type.")
+        if not ssh_key and not settings.get("ansible_ssh_private_key"):
+            raise HTTPException(400, "Generate the default Ansible SSH key in Settings or select an existing inventory.")
+
+    environment = unique([e for e in resources["environment"] if e.get("name") == resource_name], "variable group")
+    if environment:
+        environment = await _semaphore_request(client, "GET", f"{root}/environment/{environment['id']}", headers=headers)
+    template = unique([t for t in resources["templates"] if t.get("name") == resource_name], "task template")
+    if template:
+        template = await _semaphore_request(client, "GET", f"{root}/templates/{template['id']}", headers=headers)
+        if template.get("type") not in (None, "") or template.get("app") not in (None, "", "ansible"):
+            raise HTTPException(409, "A non-Ansible or build/deploy template already uses this name. Review it in Semaphore.")
+        if ("environment_ids" not in template and template.get("environment_id")
+                and (not environment or template["environment_id"] != environment.get("id"))):
+            raise HTTPException(409, "This Semaphore version exposes only one variable group for the existing template. Review it in Semaphore to avoid replacing that group.")
+
+    try:
+        old_vars = json.loads((environment or {}).get("json") or "{}")
+        old_env = json.loads((environment or {}).get("env") or "{}")
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(409, "The existing Semaphore variable group contains invalid JSON; review it in Semaphore.") from exc
+    if not isinstance(old_vars, dict) or not isinstance(old_env, dict):
+        raise HTTPException(409, "The existing Semaphore variable group must contain JSON objects.")
+    merged_vars = {**old_vars, **body.extra_vars}
+    merged_env = {**old_env, **body.environment}
+    old_secrets = (environment or {}).get("secrets") or []
+    if any((secret.get("type") == "var" and secret.get("name") in body.extra_vars)
+           or (secret.get("type") == "env" and secret.get("name") in body.environment)
+           for secret in old_secrets):
+        raise HTTPException(400, "A proposed plain variable has the same name as an existing secret. Review the variable group in Semaphore.")
+    if set(body.notification_secrets) & set(merged_vars):
+        raise HTTPException(400, "A selected secret also exists as a plain extra variable. Remove the plain value in Semaphore before continuing.")
+    secret_ops = []
+    for name in body.notification_secrets:
+        old_secret = unique([s for s in old_secrets if s.get("name") == name and s.get("type") == "var"], "secret")
+        operation: Dict[str, Any] = {
+            "name": name, "type": "var", "secret": settings[secret_fields[name]],
+            "operation": "update" if old_secret else "create",
+        }
+        if old_secret:
+            operation["id"] = old_secret["id"]
+        secret_ops.append(operation)
+    inventory_changed = bool(body.inventory_id is None and (
+        not inventory or inventory.get("type") != "static" or inventory.get("inventory") != inventory_text
+        or not ssh_key or inventory.get("ssh_key_id") != ssh_key.get("id")
+    ))
+    environment_changed = not environment or merged_vars != old_vars or merged_env != old_env or bool(secret_ops)
+    old_environment_ids = (template or {}).get("environment_ids") or (
+        [template["environment_id"]] if template and template.get("environment_id") else []
+    )
+    template_changed = not template or not repo or not inventory or not environment or any((
+        template.get("repository_id") != repo.get("id"),
+        template.get("inventory_id") != inventory.get("id"),
+        environment.get("id") not in old_environment_ids,
+        template.get("playbook") != path,
+        bool(template.get("working_directory")),
+        template.get("git_branch") not in (None, ""),
+        template.get("app") != "ansible",
+        bool(template.get("autorun")),
+    ))
+    changes = []
+    if not repo:
+        changes.append(f"Create repository for {repo_url} on branch {branch}" + (" using the existing Gitea PAT key. Its saved credentials cannot be verified; review them in Semaphore." if git_key else " and create a Git access key."))
+    elif repo.get("git_branch") != branch:
+        changes.append(f"Update shared repository {repo.get('git_url')} branch: {repo.get('git_branch') or '(empty)'} → {branch}. This affects other templates using the repository.")
+    else:
+        changes.append(f"Reuse repository {repo.get('git_url')} on branch {branch}.")
+    if body.inventory_id is not None:
+        changes.append(f"Reuse inventory: {inventory['name']} (unchanged).")
+    else:
+        if not ssh_key:
+            changes.append("Create the managed Ansible SSH key in Semaphore.")
+        if inventory and inventory_changed:
+            changes.append(f"Update inventory {resource_name}. Type: {inventory.get('type')} → static.\nCurrent:\n{inventory.get('inventory') or '(empty)'}\nProposed:\n{inventory_text}\nSSH key: {inventory.get('ssh_key_id')} → {ssh_key['id'] if ssh_key else '(new managed key)'}.")
+        elif inventory:
+            changes.append(f"Reuse inventory {resource_name} (unchanged).")
+        else:
+            changes.append(f"Create inventory {resource_name}:\n{inventory_text}")
+    changed_vars = [key for key, value in body.extra_vars.items() if old_vars.get(key) != value or key not in old_vars]
+    changed_env = [key for key, value in body.environment.items() if old_env.get(key) != value or key not in old_env]
+    env_action = "Create" if not environment else ("Update" if environment_changed else "Reuse")
+    changes.append(env_action + f" variable group {resource_name}. Extra variables: {', '.join(changed_vars) or '(none changed)'}; environment variables: {', '.join(changed_env) or '(none changed)'}. New values are shown in the editable fields; other existing values are preserved.")
+    for label, keys, before, after in (
+        ("Extra variable", changed_vars, old_vars, merged_vars),
+        ("Environment variable", changed_env, old_env, merged_env),
+    ):
+        for key in keys:
+            def display(value: Any) -> str:
+                if re.search(r"token|secret|password|credential|key|url|uri", key, re.IGNORECASE) or isinstance(value, (dict, list)):
+                    return "(hidden; review in Semaphore)"
+                return json.dumps(value, ensure_ascii=False)
+            changes.append(f"{label} {key}: {display(before[key]) if key in before else '(not set)'} → {display(after[key])}.")
+    for secret in secret_ops:
+        changes.append(f"{secret['operation'].capitalize()} secret variable {secret['name']} (value hidden).")
+    if template and template_changed:
+        changes.append(
+            f"Update task template {resource_name}: playbook {template.get('playbook') or '(empty)'} → {path}; "
+            f"repository {template.get('repository_id')} → {repo['id'] if repo else '(new)'}; "
+            f"inventory {template.get('inventory_id')} → {inventory['id'] if inventory else '(new)'}; "
+            f"variable groups {template.get('environment_ids') or [template.get('environment_id')]} → retain existing groups and add {environment['id'] if environment else '(new)'}; "
+            f"branch override {template.get('git_branch') or '(repository default)'} → (repository default); "
+            f"working directory {template.get('working_directory') or '(repository root)'} → (repository root); "
+            f"app {template.get('app') or '(empty)'} → ansible; autorun {template.get('autorun', False)} → False."
+        )
+    elif not template:
+        changes.append(f"Create task template {resource_name} for {path}; automatic execution disabled.")
+    else:
+        changes.append(f"Reuse task template {resource_name} (unchanged; automatic execution disabled).")
+    state = {
+        "project": project, "resources": resources, "repo": repo, "inventory": inventory,
+        "environment": environment, "template": template, "ssh_key": ssh_key, "git_key": git_key,
+        "git_user": git_user, "inventory_text": inventory_text, "merged_vars": merged_vars,
+        "merged_env": merged_env, "secret_ops": secret_ops, "changes": changes,
+        "inventory_changed": inventory_changed, "environment_changed": environment_changed,
+        "template_changed": template_changed,
+        "settings": {key: settings.get(key) for key in (
+            "semaphore_url", "semaphore_token", "git_repo_url", "git_branch", "git_token", "ansible_ssh_private_key",
+        )},
+    }
+    return state
+
+
+def _semaphore_plan_digest(body: SemaphoreSetupIn, plan: Dict[str, Any]) -> bytes:
+    data = {"request": body.model_dump(exclude={"approval"}), "plan": plan}
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest().encode()
+
+
+@app.post("/api/semaphore/setup-preview")
+async def semaphore_setup_preview(body: SemaphoreSetupIn):
+    settings = _semaphore_setup_settings()
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        plan = await _semaphore_setup_plan(client, body, settings)
+    return {
+        "project": plan["project"]["name"], "changes": plan["changes"],
+        "approval": FERNET.encrypt(_semaphore_plan_digest(body, plan)).decode(),
+    }
+
+
+@app.post("/api/semaphore/setup-apply")
+async def semaphore_setup_apply(body: SemaphoreSetupIn):
+    if not body.approval:
+        raise HTTPException(400, "Review the Semaphore setup before applying it.")
+    try:
+        approved = FERNET.decrypt(body.approval.encode(), ttl=600)
+    except (InvalidToken, ValueError) as exc:
+        raise HTTPException(400, "The Semaphore review expired or is invalid. Review the changes again.") from exc
+    settings = _semaphore_setup_settings()
+    base = settings["semaphore_url"].rstrip("/")
+    root = f"{base}/api/project/{body.project_id}"
+    headers = {"Authorization": f"Bearer {settings['semaphore_token']}"}
+    completed: List[str] = []
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        plan = await _semaphore_setup_plan(client, body, settings)
+        if not secrets.compare_digest(approved, _semaphore_plan_digest(body, plan)):
+            raise HTTPException(409, "Semaphore, Git, or the setup inputs changed since review. Review the changes again.")
+
+        async def write(kind: str, payload: Dict[str, Any], existing: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+            method = "PUT" if existing else "POST"
+            url = f"{root}/{kind}" + (f"/{existing['id']}" if existing else "")
+            data = await _semaphore_request(client, method, url, headers=headers, json=payload)
+            if existing:
+                return {**existing, **payload}
+            if not isinstance(data, dict) or not data.get("id"):
+                raise HTTPException(502, f"Semaphore did not return an ID for the new {kind} resource.")
+            return data
+
+        try:
+            repo = plan["repo"]
+            if not repo:
+                git_key = plan["git_key"]
+                if not git_key:
+                    git_key = await write("keys", {
+                        "name": "Gitea PAT", "type": "login_password", "project_id": body.project_id,
+                        "login_password": {"login": plan["git_user"], "password": settings["git_token"]},
+                    }, None)
+                    completed.append("Git access key created")
+                repo = await write("repositories", {
+                    "name": settings["git_repo_url"].rstrip("/").split("/")[-1].removesuffix(".git"),
+                    "project_id": body.project_id, "git_url": settings["git_repo_url"].strip(),
+                    "git_branch": settings.get("git_branch") or "main", "ssh_key_id": git_key["id"],
+                }, None)
+                completed.append("repository created")
+            elif repo.get("git_branch") != (settings.get("git_branch") or "main"):
+                repo = await write("repositories", {**repo, "git_branch": settings.get("git_branch") or "main"}, repo)
+                completed.append("repository branch updated")
+            inventory = plan["inventory"]
+            if body.inventory_id is None and plan["inventory_changed"]:
+                ssh_key = plan["ssh_key"]
+                if not ssh_key:
+                    ssh_key = await write("keys", {
+                        "name": "Playbook Studio Default SSH", "type": "ssh", "project_id": body.project_id,
+                        "ssh": {"login": "", "passphrase": "", "private_key": settings["ansible_ssh_private_key"]},
+                    }, None)
+                    completed.append("Ansible SSH key created")
+                inventory = await write("inventory", {
+                    **(inventory or {}), "name": f"Playbook Studio: {body.path.strip()}",
+                    "project_id": body.project_id, "type": "static", "inventory": plan["inventory_text"],
+                    "ssh_key_id": ssh_key["id"],
+                }, inventory)
+                completed.append("inventory configured")
+            environment = plan["environment"]
+            if plan["environment_changed"]:
+                environment = await write("environment", {
+                    **(environment or {}), "name": f"Playbook Studio: {body.path.strip()}",
+                    "project_id": body.project_id, "json": json.dumps(plan["merged_vars"]),
+                    "env": json.dumps(plan["merged_env"]), "secrets": plan["secret_ops"],
+                }, environment)
+                completed.append("variable group configured")
+            template = plan["template"]
+            if plan["template_changed"]:
+                environment_ids = (template or {}).get("environment_ids") or (
+                    [template["environment_id"]] if template and template.get("environment_id") else []
+                )
+                if environment["id"] not in environment_ids:
+                    environment_ids = [*environment_ids, environment["id"]]
+                await write("templates", {
+                    **(template or {}), "name": f"Playbook Studio: {body.path.strip()}",
+                    "project_id": body.project_id, "inventory_id": inventory["id"],
+                    "repository_id": repo["id"], "environment_id": environment["id"],
+                    "environment_ids": environment_ids, "playbook": body.path.strip(),
+                    "git_branch": None, "working_directory": None, "app": "ansible", "autorun": False,
+                }, template)
+                completed.append("task template configured")
+        except HTTPException as exc:
+            progress = ", ".join(completed) if completed else "no changes confirmed"
+            raise HTTPException(exc.status_code, f"Semaphore setup stopped ({progress}). The failed request may also have made partial changes. {exc.detail} Review again before retrying.") from exc
+    return {"ok": True, "completed": completed or ["existing resources already match"]}
+
+
 async def _probe_host(ip_str: str, sem: asyncio.Semaphore) -> Optional[Dict[str, Any]]:
     ports_to_check = [22, 80, 443, 2375, 2376, 8006, 8007, 11434, 4000, 3000, 8000]
     open_ports: List[int] = []
@@ -1827,7 +2239,17 @@ async def network_scan(body: ScanIn):
     sem = asyncio.Semaphore(128)
     results = await asyncio.gather(*[_probe_host(ip, sem) for ip in ips])
     found = [r for r in results if r is not None]
+    suggestions = [{"ip": r["ip"], "role": r["role"]} for r in found if 22 in r["ports"]]
+    with _db() as conn:
+        conn.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", ("scanned_hosts", json.dumps(suggestions)))
     return {"hosts": found, "scanned": len(ips)}
+
+
+@app.get("/api/network/hosts")
+def scanned_hosts():
+    with _db() as conn:
+        row = conn.execute("SELECT v FROM kv WHERE k='scanned_hosts'").fetchone()
+    return {"hosts": json.loads(row["v"]) if row else []}
 
 
 # -------------------- SSH Probe & Deployment Execution --------------------

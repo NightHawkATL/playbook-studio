@@ -347,7 +347,7 @@
             <div class="export-bar">
               <button class="btn btn-sm btn-primary" onclick="copyYaml()">Copy</button>
               <button class="btn btn-sm" onclick="downloadYaml()">Download .yml</button>
-              <button class="btn btn-sm" onclick="pushToGit()">Push to Git</button>
+              <button class="btn btn-sm" id="editorPushGit" onclick="pushToGit()">Push to Git</button>
               <button class="btn btn-sm" onclick="saveCurrentSession(true)">Save Session</button>
             </div>
           </div>
@@ -373,6 +373,7 @@
           <div class="card" style="border-color:var(--muted);">
             <div class="card-title">Getting Started - Complete &#10003;</div>
             <div class="muted">Setup is complete. Change connection settings in Settings, or restart setup if you need to begin again.</div>
+            <div class="muted">For each playbook, push the reviewed YAML to Git, then use Configure in Semaphore to review its project, inventory, variables, and task template. Studio does not start a task; existing Semaphore schedules and integrations are unaffected.</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button class="btn btn-danger" onclick="document.getElementById('restartSetupModal').classList.remove('hidden')">Restart Setup</button>
               <button class="btn" onclick="switchView('settings')">See Settings</button>
@@ -392,6 +393,7 @@
               </div>
             </div>
             <div class="muted">Configure where Semaphore, Gitea/GitHub, and your playbooks live. Choices carry directly into Settings.</div>
+            <div class="muted">Connect both services and verify the repository and Semaphore project in Settings. After generating and pushing a playbook, review its inventory, variables, secrets, and task template in the builder. Choose Skip for Ansible CLI-only use.</div>
             <div class="field" style="margin-top:6px;">
               <label>Automation Mode</label>
               <select id="wizMode" onchange="syncMode(this.value, true); renderPreviewOnly();">
@@ -445,6 +447,14 @@
                 </select>
               </div>
               <div id="wizGitDetails" class="field"></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-title">Connection and playbook handoff checklist</div>
+            <div class="muted" id="wizardHandoffGuide">Save configuration first, then test both connections and use Setup / Verify Repo and Auto-Configure in Settings as needed. Your first network scan can suggest SSH hosts for a playbook; you choose which hosts or existing Semaphore inventory to use. Configure each playbook after its Git push.</div>
+            <div id="wizardConnectionButtons" style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-sm" onclick="testSemaphoreConnection()">Test Semaphore</button>
+              <button class="btn btn-sm" onclick="testGiteaConnection()">Test Git</button>
             </div>
           </div>
 
@@ -926,6 +936,8 @@ let generationController = null;
 let generationSessionId = null;
 let aiModels = [];
 let aiModelsRequestId = 0;
+let scannedHostSuggestions = [];
+let semaphoreSetupApproval = null;
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
@@ -1033,6 +1045,7 @@ function loadSettingsToUi(s, restoreWizard = true) {
   document.getElementById("notifyUserKeyStatus").textContent = s.has_notify_user_key ? "(saved ✓)" : "(not set)";
   updateNotificationFields();
   refreshSettingsChecks(s);
+  document.getElementById("editorPushGit").classList.toggle("hidden", s.wizard_state?.wizSemChoice === "skip");
   updateNotificationSetupAlert(s);
   applyAppearance(false);
   if (s.accent && s.accent !== "#e09132") applyCustomAccent(false);
@@ -1327,7 +1340,30 @@ function renderDetectedHostInputs() {
           <button class="btn btn-sm" onclick="removeHost(${i})" title="Remove host">×</button>
         </div>`).join("")}
       <button class="btn btn-sm" style="margin-top:8px;" onclick="addHost()">+ Add Host</button>
+      <button class="btn btn-sm" style="margin-top:8px;" onclick="loadScannedHosts()">Show scanned SSH hosts</button>
+      ${scannedHostSuggestions.length ? `<div class="muted">Suggestions from the last network scan. Select only hosts appropriate for this playbook; an open SSH port does not verify access.</div>
+        ${scannedHostSuggestions.map((host, i) => `<div style="margin-top:4px">${esc(host.ip)} — ${esc(host.role)} <button class="btn btn-sm" onclick="addScannedHost(${i})">Add</button></div>`).join("")}` : ""}
     </details>`;
+}
+async function loadScannedHosts() {
+  try {
+    const result = await apiJson("/api/network/hosts");
+    scannedHostSuggestions = result.hosts;
+    renderDetectedHostInputs();
+    if (!scannedHostSuggestions.length) toast("No scanned SSH hosts. Run a network scan in Getting Started.");
+  } catch (e) { toast("Could not load scanned hosts: " + e.message); }
+}
+function addScannedHost(index) {
+  const host = scannedHostSuggestions[index];
+  const s = activeSession();
+  if (!host || !s) return;
+  if ((s.detected_hosts || []).some(item => item.ip === host.ip || item.name === host.ip)) {
+    toast("Host is already in this playbook.");
+    return;
+  }
+  s.detected_hosts.push({ name: host.ip, ip: host.ip });
+  renderDetectedHostInputs();
+  if (rightTab === "setup") renderRightPane();
 }
 function addHost() { activeSession().detected_hosts.push({ name: "", ip: "" }); renderDetectedHostInputs(); }
 function removeHost(idx) { activeSession().detected_hosts.splice(idx, 1); renderDetectedHostInputs(); if (rightTab === "setup") renderRightPane(); }
@@ -1343,6 +1379,7 @@ function renderStep() {
   if (!s) return;
   const el = document.getElementById("stepContent");
   const mode = document.getElementById("sideMode").value;
+  const cliOnly = cachedSettingsMeta.wizard_state?.wizSemChoice === "skip";
 
   if (activeStep === 1) {
     el.innerHTML = `
@@ -1404,17 +1441,10 @@ function renderStep() {
     const modeLabel = mode === "do-it-all" ? "Do it all for me" : (mode === "hold-hands" ? "Hold my hands" : "Tell me what to do");
     el.innerHTML = `
       <div class="card">
-        <div class="card-title">Step 3 — Ansible / Semaphore Setup <span class="badge b-warn">${esc(modeLabel)}</span></div>
-        <div class="muted">${esc(s.prerequisites || "Ensure your Variable Group, Key Store, and Inventory include the required SSH user and tokens.")}</div>
-        <pre class="mini">Variable Group (Extra Variables):
-  APT_CACHE_HOST, NTP_SERVER
-Variable Group (Secrets, when needed):
-  NOTIFY_URL, NOTIFY_TOKEN${document.getElementById("setNotifyType").value === "pushover" ? ", NOTIFY_USER_KEY" : ""}, GIT_TOKEN
-Environment Variables:
-  ANSIBLE_REMOTE_USER=${esc(document.getElementById("setAnsibleUser").value || "ansible")}
-  ANSIBLE_SSH_ARGS="-o ServerAliveInterval=30 -o ServerAliveCountMax=3"
-  ANSIBLE_FORKS=15</pre>
-        ${mode === "hold-hands" ? `<div style="display:flex;gap:8px;"><button class="btn btn-sm" onclick="testSemaphoreConnection()">Test Semaphore Connection</button></div>` : ""}
+        <div class="card-title">Step 3 — ${cliOnly ? "Ansible CLI" : "Ansible / Semaphore"} Setup <span class="badge b-warn">${esc(modeLabel)}</span></div>
+        <div class="muted">${esc(s.prerequisites || (cliOnly ? "Prepare an inventory and any variables required by the playbook." : "Ensure your Variable Group, Key Store, and Inventory include the required SSH user and tokens."))}</div>
+        <div class="muted">${cliOnly ? "Review the playbook's variable names and prepare your CLI inventory." : `Review the playbook's actual variable names and inventory. After pushing to Git, ${mode === "tell-me" ? "configure these in Semaphore manually" : "use Configure in Semaphore to review the setup"}.`}</div>
+        ${mode === "hold-hands" && !cliOnly ? `<div style="display:flex;gap:8px;"><button class="btn btn-sm" onclick="testSemaphoreConnection()">Test Semaphore Connection</button></div>` : ""}
         <div style="display:flex;justify-content:space-between;">
           <button class="btn" onclick="setStep(2)">← Back</button>
           <button class="btn btn-primary" onclick="setStep(4)">Save &amp; Next →</button>
@@ -1424,17 +1454,26 @@ Environment Variables:
     el.innerHTML = `
       <div class="card">
         <div class="card-title">Step 4 — Review, Lint &amp; Push</div>
-        <div class="muted">Inspect the YAML and Guardrail Lint panel on the right, then push to Git or download.</div>
+        <div class="muted">Inspect the YAML and Guardrail Lint panel on the right, then ${cliOnly ? "download the playbook" : "push to Git or download"}.</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-primary" onclick="pushToGit()">Push ${esc(s.path)} to Git</button>
+          ${cliOnly ? "" : `<button class="btn btn-primary" onclick="pushToGit()">Push ${esc(s.path)} to Git</button>`}
           <button class="btn" onclick="downloadYaml()">Download .yml</button>
         </div>
+        ${cliOnly ? `<div class="muted">Use your CLI inventory and review the playbook before running <code>ansible-playbook -i &lt;inventory&gt; &lt;downloaded-playbook.yml&gt;</code>.</div>` : `
         ${(mode === "do-it-all" || document.getElementById("setShowNextSteps").checked) ? `<div class="card">
           <div class="card-title">Next Steps</div>
           <div>Review and lint the YAML and inventory. Push the playbook to the configured Git branch before running it in Semaphore, or download it for the Ansible CLI.</div>
-          <div>In Semaphore, verify the project, repository, inventory, SSH key and variable group. Add any required values and secrets there, then create or review a task template and run it only when ready.</div>
+          <div>${mode === "tell-me" ? "In Semaphore, select the project, register the repository, choose an inventory and SSH key, add variables and secrets, and create a task template." : "Use the handoff below to review the project, repository, inventory, variables, and task template."} Review everything before running.</div>
           ${s.prerequisites ? `<div style="white-space:pre-wrap;">${esc(s.prerequisites)}</div>` : ""}
         </div>` : ""}
+        ${mode === "tell-me" && !document.getElementById("setShowNextSteps").checked ? `<div class="muted">In Semaphore, select the project, register the repository, choose an inventory and SSH key, add variables and secrets, and create a task template. Review it before running.</div>` : ""}
+        ${mode !== "tell-me" ? `
+          <div class="card">
+            <div class="card-title">Semaphore handoff</div>
+            <div class="muted">${mode === "hold-hands" ? "Step 1: Push to Git. Step 2: Choose a project and inventory. Step 3: Review variables and approve changes." : "After pushing, review and approve the project, inventory, variables and task template."} Studio does not start a task. Existing Semaphore schedules and integrations are unaffected.</div>
+            <button class="btn btn-primary" onclick="openSemaphoreSetup()">Configure in Semaphore</button>
+            <div id="semaphoreSetup"></div>
+          </div>` : ""}`}
         <div style="display:flex;justify-content:flex-start;">
           <button class="btn" onclick="setStep(3)">← Back</button>
         </div>
@@ -1750,9 +1789,110 @@ async function pushToGit() {
   }
 }
 
+function invalidateSemaphoreReview() {
+  semaphoreSetupApproval = null;
+  const apply = document.getElementById("semaphoreApply");
+  if (apply) apply.disabled = true;
+}
+
+async function openSemaphoreSetup() {
+  const area = document.getElementById("semaphoreSetup");
+  invalidateSemaphoreReview();
+  area.textContent = "Loading projects and saved settings...";
+  try {
+    const options = await apiJson("/api/semaphore/setup-options");
+    if (!options.projects.length) throw new Error("No accessible Semaphore project. Create one or check the API token.");
+    const defaults = options.projects.filter(p => p.name === "Homelab Automation");
+    const selected = defaults.length === 1 ? defaults[0].id : (options.projects.length === 1 ? options.projects[0].id : "");
+    area.innerHTML = `
+      <div class="field"><label>1. Semaphore project</label><select class="input" id="semProject" onchange="loadSemaphoreInventories()">
+        <option value="">Select a project</option>
+        ${options.projects.map(p => `<option value="${esc(p.id)}" ${p.id === selected ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
+      </select></div>
+      <div class="field"><label>2. Inventory for this playbook</label><select class="input" id="semInventory" onchange="invalidateSemaphoreReview()"><option value="">Create from Step 1 hosts</option></select>
+        <div class="muted">Choose an existing inventory for this playbook, or enter hosts in Step 1 to create one.</div></div>
+      <div class="field"><label>3. Extra variables (JSON object)</label><textarea class="input" id="semExtraVars" rows="4" oninput="invalidateSemaphoreReview()">${esc(JSON.stringify(options.extra_vars, null, 2))}</textarea></div>
+      <div class="field"><label>Environment variables (JSON object of strings)</label><textarea class="input" id="semEnvironment" rows="4" oninput="invalidateSemaphoreReview()">${esc(JSON.stringify(options.environment, null, 2))}</textarea></div>
+      <div class="muted">Review names against your playbook. Do not put secrets in these plain-text fields. Add other secrets directly in Semaphore.</div>
+      <div class="field"><label>Saved notification secrets (optional; values hidden)</label>
+        ${options.saved_secrets.map(name => `<label class="check-row"><input type="checkbox" class="sem-secret" value="${esc(name)}" onchange="invalidateSemaphoreReview()" /> ${esc(name)}</label>`).join("") || '<div class="muted">No saved notification secrets.</div>'}
+      </div>
+      <button class="btn btn-sm" onclick="previewSemaphoreSetup()">4. Review changes</button>
+      <pre class="mini" id="semSetupReview" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere;"></pre>
+      <button class="btn btn-primary" id="semaphoreApply" onclick="applySemaphoreSetup()" disabled>Approve &amp; Configure</button>`;
+    if (selected) await loadSemaphoreInventories();
+  } catch (e) { area.textContent = "Could not load Semaphore setup: " + e.message; }
+}
+
+async function loadSemaphoreInventories() {
+  invalidateSemaphoreReview();
+  const project = document.getElementById("semProject").value;
+  const select = document.getElementById("semInventory");
+  select.innerHTML = '<option value="">Create from Step 1 hosts</option>';
+  if (!project) return;
+  try {
+    const result = await apiJson("/api/semaphore/setup-options?project_id=" + encodeURIComponent(project));
+    if (document.getElementById("semProject").value !== project) return;
+    select.innerHTML += result.inventories.map(i => `<option value="${esc(i.id)}">${esc(i.name)}</option>`).join("");
+  } catch (e) { document.getElementById("semSetupReview").textContent = "Could not load inventories: " + e.message; }
+}
+
+function semaphoreSetupInput() {
+  const s = activeSession();
+  if (!s) throw new Error("Open a playbook first.");
+  const project = document.getElementById("semProject").value;
+  if (!project) throw new Error("Select a Semaphore project.");
+  let extraVars, environment;
+  try {
+    extraVars = JSON.parse(document.getElementById("semExtraVars").value);
+    environment = JSON.parse(document.getElementById("semEnvironment").value);
+  } catch { throw new Error("Extra variables and environment must be valid JSON objects."); }
+  if (!extraVars || Array.isArray(extraVars) || typeof extraVars !== "object" ||
+      !environment || Array.isArray(environment) || typeof environment !== "object" ||
+      Object.values(environment).some(v => typeof v !== "string")) {
+    throw new Error("Use JSON objects; environment variable values must be strings.");
+  }
+  return {
+    project_id: Number(project), path: s.path, yaml: s.yaml, target: s.target,
+    detected_hosts: s.detected_hosts || [], inventory_id: Number(document.getElementById("semInventory").value) || null,
+    extra_vars: extraVars, environment,
+    notification_secrets: [...document.querySelectorAll(".sem-secret:checked")].map(el => el.value),
+  };
+}
+
+async function previewSemaphoreSetup() {
+  invalidateSemaphoreReview();
+  const review = document.getElementById("semSetupReview");
+  review.textContent = "Checking Git and Semaphore...";
+  try {
+    const input = semaphoreSetupInput();
+    const result = await apiJson("/api/semaphore/setup-preview", { method: "POST", body: JSON.stringify(input) });
+    review.textContent = `Project: ${result.project}\n\n${result.changes.join("\n\n")}\n\nReview all changes before approving. Studio will not start a task; existing schedules and integrations remain active.`;
+    semaphoreSetupApproval = result.approval;
+    document.getElementById("semaphoreApply").disabled = false;
+  } catch (e) { review.textContent = "Could not review setup: " + e.message; }
+}
+
+async function applySemaphoreSetup() {
+  const review = document.getElementById("semSetupReview");
+  const approval = semaphoreSetupApproval;
+  invalidateSemaphoreReview();
+  if (!approval) { review.textContent = "Review the setup again before applying."; return; }
+  try {
+    const input = { ...semaphoreSetupInput(), approval };
+    const result = await apiJson("/api/semaphore/setup-apply", { method: "POST", body: JSON.stringify(input) });
+    review.textContent = "Semaphore configured: " + result.completed.join(", ") + ". Review the template before running it.";
+  } catch (e) { review.textContent = "Semaphore setup failed: " + e.message; }
+}
+
 function renderWizardOutputs() {
   const sem = document.getElementById("wizSemChoice").value;
-  const git = document.getElementById("wizGitChoice").value;
+  const git = sem === "skip" ? "skip" : document.getElementById("wizGitChoice").value;
+  document.getElementById("wizGitChoice").disabled = sem === "skip";
+  document.getElementById("wizardConnectionButtons").classList.toggle("hidden", sem === "skip");
+  document.getElementById("wizardHandoffGuide").textContent = sem === "skip"
+    ? "CLI-only: prepare an inventory and download your playbooks. The network scan can suggest SSH hosts; you choose which ones to add."
+    : "Save configuration first, then test both connections and use Setup / Verify Repo and Auto-Configure in Settings as needed. Your first network scan can suggest SSH hosts for a playbook; you choose which hosts or existing Semaphore inventory to use. Configure each playbook after its Git push.";
   const hasPb = document.getElementById("wizHasPlaybooks").checked;
   const skipBoth = (sem === "skip" && git === "skip");
 
@@ -2000,7 +2140,7 @@ function syncHostsFromWizard() {
   const semT = document.getElementById("wizSemTarget")?.value || "";
   if (sem === "existing" && semT) document.getElementById("setSemUrl").value = semT;
   else if (sem !== "skip" && sem !== "deploy-lxc" && semT) document.getElementById("setSemHost").value = semT;
-  const repoUrl = document.getElementById("wizRepoUrl")?.value;
+  const repoUrl = sem === "skip" ? "" : document.getElementById("wizRepoUrl")?.value;
   if (repoUrl) document.getElementById("setGitRepoUrl").value = repoUrl;
   renderPreviewOnly();
 }
@@ -2333,7 +2473,10 @@ async function saveWizardConfig() {
   syncHostsFromWizard();
   if (!await persistSettings(true, false)) return;
   try {
-    await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ wizard_state: collectWizardState() }) });
+    const wizardState = collectWizardState();
+    await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ wizard_state: wizardState }) });
+    cachedSettingsMeta.wizard_state = wizardState;
+    document.getElementById("editorPushGit").classList.toggle("hidden", wizardState.wizSemChoice === "skip");
   } catch (e) { toast("Wizard save failed: " + e.message); return; }
   toast("Wizard configuration (Sections 1–5) saved (passwords not stored).");
 }
@@ -2353,7 +2496,7 @@ async function deployAndContinue(semMethod, gitMethod) {
 
 function renderPreviewOnly() {
   const sem = document.getElementById("wizSemChoice").value;
-  const git = document.getElementById("wizGitChoice").value;
+  const git = sem === "skip" ? "skip" : document.getElementById("wizGitChoice").value;
   const mode = document.getElementById("wizMode")?.value || "hold-hands";
   const semT = document.getElementById("wizSemTarget")?.value || "target-host";
   const gitT = document.getElementById("wizGitTarget")?.value || "target-host";
@@ -2761,9 +2904,12 @@ async function saveWizardAndContinue() {
   syncHostsFromWizard();
   if (!await persistSettings(false, true)) return;
   try {
-    await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ wizard_state: collectWizardState() }) });
+    const wizardState = collectWizardState();
+    await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ wizard_state: wizardState }) });
+    cachedSettingsMeta.wizard_state = wizardState;
+    document.getElementById("editorPushGit").classList.toggle("hidden", wizardState.wizSemChoice === "skip");
   } catch (e) { toast("Wizard save failed: " + e.message); return; }
-  if (document.getElementById("wizMode")?.value === "do-it-all") {
+  if (document.getElementById("wizMode")?.value === "do-it-all" && document.getElementById("wizSemChoice")?.value !== "skip") {
     await autoConfigureExisting(true);
   }
   switchView("settings");
@@ -2774,7 +2920,7 @@ async function syncMode(val, persist = false) {
   document.getElementById("wizMode").value = val;
   const labels = { "do-it-all": "Do it all for me", "hold-hands": "Hold my hands", "tell-me": "Tell me what to do" };
   document.getElementById("topModeLabel").textContent = labels[val] || val;
-  if (currentView === "studio" && activeStep === 3) renderStep();
+  if (currentView === "studio" && (activeStep === 3 || activeStep === 4)) renderStep();
   if (persist) {
     try { await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ mode: val }) }); } catch {}
   }

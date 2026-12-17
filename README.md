@@ -60,16 +60,20 @@ The interface features an industrial 3-zone layout: an Apprise-style session man
   <img src="images/specifics.png" alt="Step 2 - Specific Requirements" width="85%">
 </p>
 
-- **Step 3 (Ansible / Semaphore Prerequisites)**: Generates the exact checklist needed before running the playbook—including Variable Groups (Extra vs. Secrets vs. Environment), Key Store configurations, and inventory settings. Includes an inline **Test Connection** button for connected instances.
+- **Step 3 (Ansible / Semaphore Prerequisites)**: Review the AI-generated prerequisites, variables, and inventory before running. The generated checklist may be incomplete; verify it against the playbook. Guided mode includes a connection test.
 
 <p align="center">
   <img src="images/ansible.png" alt="Step 3 - Ansible / Semaphore Setup" width="85%">
 </p>
 
 - **Step 4 (Review, Lint & Push)**: Inspect the generated playbook, verify compliance against production guardrails, and commit directly to your Git repository or download the `.yml` file.
-- Stop a pending AI generation from the builder or header. Studio cancels its request, although the AI provider may continue processing it. Next-step guidance can be disabled for the two guided/manual modes in Settings.
+- Stop a pending AI generation from the builder or header. Studio cancels its request, although the AI provider may continue processing it. Additional next-step guidance can be disabled for the two guided/manual modes in Settings.
 
-Semaphore task-template creation is not yet automated: create the inventory, variable group, and task template in Semaphore, and review them before running.
+In **Do it all for me** or **Hold my hands**, push the current YAML to Git and select **Configure in Semaphore**. Studio verifies the branch contents, suggests the default project when it can identify one, and lets you select an existing inventory or create one from Step 1 hosts. Review the extra/environment variables and optionally select saved notification secrets; their values are not displayed. The suggested variable names are not guaranteed to match the playbook. Add other secrets in Semaphore.
+
+Review and approve the proposed repository, inventory, variable-group and task-template changes before applying them. Existing resources are reused where possible; changes require approval. Studio preserves other variables and template variable groups, but cannot compare existing secret values. If an operation fails, some changes may already have succeeded; review again before retrying. Studio does not start a task or add schedules, and existing Semaphore schedules and integrations remain active. Review the resulting template and any triggers before running. **Tell me what to do** provides manual Semaphore steps; selecting Semaphore's **Skip — I only use Ansible CLI** in Getting Started skips the integrated handoff and Git push.
+
+After a network scan, Step 1 can show the latest discovered SSH hosts as suggestions. Selecting a host adds it only to the current playbook; an open SSH port does not verify access or suitability. The latest SSH-host addresses and detected roles are saved locally until another scan or **Restart Setup**.
 
 <p align="center">
   <img src="images/review.png" alt="Step 4 - Review and Export" width="85%">
@@ -91,7 +95,7 @@ Use **Refine Lint Findings** in the separate lint panel to send the current play
 ### 4. Getting Started Wizard, Guided Tour & Host/AI Discovery
 Fresh installs open automatically to the 6-section Getting Started Wizard (`1. Automation Mode & Initial Admin Credentials` → `2. Semaphore UI` → `3. Gitea/GitHub` → `4. Playbook Storage & CLI Inventory` → `5. Multi-VLAN Scanner` → `6. Deploy & Provisioning Window`), accompanied by a non-blocking step-by-step guided tour. Includes an HTTP-fingerprinted network scanner that identifies Proxmox VE, TrueNAS SCALE, Docker hosts, and verified local AI servers (Ollama, LiteLLM, Open WebUI, LocalAI).
 
-After setup, Getting Started shows a completion screen instead of editable setup fields. **Restart Setup** clears local settings, stored tokens and the managed SSH key, but preserves saved playbooks. It does not delete services, repositories, external credentials, or installed authorized keys. Recover the managed key before restarting if it is still needed. Settings changes can be saved or cancelled; navigating away with unsaved changes prompts for confirmation.
+After setup, Getting Started shows a completion screen instead of editable setup fields. **Restart Setup** clears local settings, stored tokens, saved scan suggestions and the managed SSH key, but preserves saved playbooks. It does not delete services, repositories, external credentials, or installed authorized keys. Recover the managed key before restarting if it is still needed. Settings changes can be saved or cancelled; navigating away with unsaved changes prompts for confirmation.
 
 <p align="center">
   <img src="images/getting-started.png" alt="Getting Started Wizard" width="90%">
@@ -138,9 +142,9 @@ The playbook builder shows a reminder when the selected notification provider la
   - **Google Gemini**: Direct integration with `gemini-2.5-pro` and `gemini-2.5-flash`.
   - **Anthropic Claude**: Direct integration with `claude-sonnet-4-5` and `claude-opus-4-5`.
 - **3-Tier Automation Modes**:
-  - `Do it all for me`: Fully automates repository setup, commits, and stack deployments directly.
-  - `Hold my hands`: Interactive step-by-step guidance with live connectivity testing before execution.
-  - `Tell me what to do`: Generates pure YAML and actionable manual setup instructions.
+  - `Do it all for me`: Assists with stack and repository setup and prepares Semaphore changes for approval after a Git push.
+  - `Hold my hands`: Guides the same playbook handoff step by step, with connection tests and review.
+  - `Tell me what to do`: Provides YAML and manual Semaphore setup instructions.
 - **Deterministic Homelab Guardrails**: Built-in linter enforcing hard-learned reliability patterns (strict booleans, named blocks, fact deprecation protection, and Cloudflare WAF headers).
 
 ---

@@ -18,6 +18,59 @@ from fastapi import HTTPException
 from app import linter, main
 
 
+class FakeSemaphore:
+    def __init__(self):
+        self.yaml = "- hosts: all\n  tasks: []\n"
+        self.resources = {
+            "keys": [{"id": 10, "name": "Gitea PAT", "type": "login_password"},
+                     {"id": 11, "name": "Playbook Studio Default SSH", "type": "ssh"}],
+            "repositories": [{"id": 20, "name": "repo", "git_url": "https://git.test/owner/repo.git",
+                              "git_branch": "old", "ssh_key_id": 10, "project_id": 1}],
+            "inventory": [{"id": 30, "name": "Production", "type": "static", "inventory": "[all]\nhost",
+                           "ssh_key_id": 11, "project_id": 1}],
+            "environment": [{"id": 40, "name": "Playbook Studio: playbooks/demo.yml", "project_id": 1,
+                             "json": '{"existing": "keep"}', "env": '{"OLD": "keep"}',
+                             "secrets": [{"id": 44, "name": "NOTIFY_TOKEN", "type": "var"}]}],
+            "templates": [{"id": 50, "name": "Playbook Studio: playbooks/demo.yml", "project_id": 1,
+                           "repository_id": 20, "inventory_id": 30, "environment_id": 60,
+                           "environment_ids": [60], "playbook": "old.yml", "autorun": True}],
+        }
+        self.writes = []
+        self.fail_kind = None
+
+    def __call__(self, request):
+        path = request.url.path
+        if path == "/api/v1/repos/owner/repo/contents/playbooks/demo.yml":
+            return httpx.Response(200, json={"content": base64.b64encode(self.yaml.encode()).decode()})
+        if path == "/api/v1/user":
+            return httpx.Response(200, json={"login": "owner"})
+        if path == "/api/projects":
+            return httpx.Response(200, json=[{"id": 1, "name": "Homelab Automation"}])
+        prefix = "/api/project/1/"
+        if not path.startswith(prefix):
+            return httpx.Response(404)
+        parts = path.removeprefix(prefix).split("/")
+        kind = parts[0]
+        if kind not in self.resources:
+            return httpx.Response(404)
+        if request.method == "GET":
+            if len(parts) == 1:
+                return httpx.Response(200, json=self.resources[kind])
+            item = next((i for i in self.resources[kind] if i["id"] == int(parts[1])), None)
+            return httpx.Response(200, json=item) if item else httpx.Response(404)
+        payload = json.loads(request.content)
+        self.writes.append((request.method, kind, payload))
+        if self.fail_kind == kind:
+            return httpx.Response(500)
+        if request.method == "POST":
+            payload["id"] = max([i["id"] for i in self.resources[kind]] or [100]) + 1
+            self.resources[kind].append(payload)
+            return httpx.Response(201, json=payload)
+        item = next(i for i in self.resources[kind] if i["id"] == int(parts[1]))
+        item.update(payload)
+        return httpx.Response(204)
+
+
 def tearDownModule():
     _initial_data.cleanup()
 
@@ -616,6 +669,135 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             result = await main.refine_lint(main.LintIn(yaml="original"))
         self.assertEqual(result["yaml"], yaml)
         self.assertEqual(result["resolved_rules"], ["custom:injected-facts"])
+
+    async def test_semaphore_review_and_apply_preserves_existing_resources(self):
+        main.save_settings({"semaphore_url": "https://sem.test", "semaphore_token": "sem-secret",
+                            "git_repo_url": "https://git.test/owner/repo.git", "git_token": "git-secret",
+                            "git_branch": "main", "notify_token": "notification-secret"})
+        fake = FakeSemaphore()
+        body = main.SemaphoreSetupIn(project_id=1, path="playbooks/demo.yml", yaml=fake.yaml, target="web:db",
+                                     inventory_id=30, extra_vars={"NTP_SERVER": "ntp.test"},
+                                     environment={"ANSIBLE_FORKS": "15"}, notification_secrets=["NOTIFY_TOKEN"])
+        client = httpx.AsyncClient
+        with patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: client(transport=httpx.MockTransport(fake), **kw)):
+            preview = await main.semaphore_setup_preview(body)
+            self.assertEqual(fake.writes, [])
+            self.assertNotIn("notification-secret", json.dumps(preview))
+            self.assertIn("old → main", "\n".join(preview["changes"]))
+            body.approval = preview["approval"]
+            result = await main.semaphore_setup_apply(body)
+        self.assertTrue(result["ok"])
+        self.assertFalse(any(kind == "inventory" for _, kind, _ in fake.writes))
+        env = next(payload for _, kind, payload in fake.writes if kind == "environment")
+        self.assertEqual(json.loads(env["json"]), {"existing": "keep", "NTP_SERVER": "ntp.test"})
+        self.assertEqual(json.loads(env["env"]), {"OLD": "keep", "ANSIBLE_FORKS": "15"})
+        self.assertEqual(env["secrets"], [{"id": 44, "name": "NOTIFY_TOKEN", "type": "var",
+                                           "operation": "update", "secret": "notification-secret"}])
+        template = next(payload for _, kind, payload in fake.writes if kind == "templates")
+        self.assertEqual(template["environment_ids"], [60, 40])
+        self.assertIsNone(template["git_branch"])
+        self.assertFalse(template["autorun"])
+
+    async def test_semaphore_setup_rejects_stale_review_and_unpushed_yaml(self):
+        main.save_settings({"semaphore_url": "https://sem.test", "semaphore_token": "sem-secret",
+                            "git_repo_url": "https://git.test/owner/repo.git", "git_token": "git-secret"})
+        fake = FakeSemaphore()
+        body = main.SemaphoreSetupIn(project_id=1, path="playbooks/demo.yml", yaml=fake.yaml,
+                                     target="all", inventory_id=30)
+        client = httpx.AsyncClient
+        with patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: client(transport=httpx.MockTransport(fake), **kw)):
+            preview = await main.semaphore_setup_preview(body)
+            body.approval = preview["approval"]
+            fake.resources["repositories"][0]["git_branch"] = "changed"
+            with self.assertRaises(HTTPException) as error:
+                await main.semaphore_setup_apply(body)
+            self.assertEqual(error.exception.status_code, 409)
+            self.assertEqual(fake.writes, [])
+            fake.yaml = "different"
+            with self.assertRaises(HTTPException) as error:
+                await main.semaphore_setup_preview(body)
+            self.assertEqual(error.exception.status_code, 409)
+
+    async def test_semaphore_setup_creates_inventory_and_reports_partial_failure(self):
+        main.save_settings({"semaphore_url": "https://sem.test", "semaphore_token": "sem-secret",
+                            "git_repo_url": "https://git.test/owner/repo.git", "git_token": "git-secret"})
+        fake = FakeSemaphore()
+        fake.resources["environment"] = []
+        fake.resources["templates"] = []
+        body = main.SemaphoreSetupIn(project_id=1, path="playbooks/demo.yml", yaml=fake.yaml, target="web")
+        client = httpx.AsyncClient
+        with patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: client(transport=httpx.MockTransport(fake), **kw)):
+            with self.assertRaises(HTTPException) as error:
+                await main.semaphore_setup_preview(body)
+            self.assertIn("at least one host", error.exception.detail)
+            body.detected_hosts = [{"name": "web-01", "ip": "192.0.2.1"}]
+            preview = await main.semaphore_setup_preview(body)
+            body.approval = preview["approval"]
+            fake.fail_kind = "templates"
+            with self.assertRaises(HTTPException) as error:
+                await main.semaphore_setup_apply(body)
+        self.assertIn("inventory configured", error.exception.detail)
+        self.assertIn("partial changes", error.exception.detail)
+        inventory = next(payload for _, kind, payload in fake.writes if kind == "inventory")
+        self.assertIn("[web]\nweb-01 ansible_host=192.0.2.1", inventory["inventory"])
+
+    async def test_semaphore_creates_missing_resources_and_reuses_them(self):
+        main.save_settings({"semaphore_url": "https://sem.test", "semaphore_token": "sem-secret",
+                            "git_repo_url": "https://git.test/owner/repo.git", "git_token": "git-secret",
+                            "ansible_ssh_private_key": "test-key"})
+        fake = FakeSemaphore()
+        fake.resources = {kind: [] for kind in fake.resources}
+        body = main.SemaphoreSetupIn(project_id=1, path="playbooks/demo.yml", yaml=fake.yaml,
+                                     target="web", detected_hosts=[{"name": "web-01", "ip": "192.0.2.1"}])
+        client = httpx.AsyncClient
+        with patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: client(transport=httpx.MockTransport(fake), **kw)):
+            body.approval = (await main.semaphore_setup_preview(body))["approval"]
+            await main.semaphore_setup_apply(body)
+            self.assertEqual([kind for _, kind, _ in fake.writes],
+                             ["keys", "repositories", "keys", "inventory", "environment", "templates"])
+            fake.writes.clear()
+            body.approval = (await main.semaphore_setup_preview(body))["approval"]
+            result = await main.semaphore_setup_apply(body)
+        self.assertEqual(fake.writes, [])
+        self.assertEqual(result["completed"], ["existing resources already match"])
+
+    async def test_semaphore_cli_only_and_inventory_filter(self):
+        main.save_settings({"semaphore_url": "https://sem.test", "semaphore_token": "sem-secret",
+                            "git_repo_url": "https://git.test/owner/repo.git", "git_token": "git-secret"})
+        fake = FakeSemaphore()
+        fake.resources["inventory"].append({"id": 31, "name": "Terraform", "type": "terraform-workspace"})
+        client = httpx.AsyncClient
+        with patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: client(transport=httpx.MockTransport(fake), **kw)):
+            options = await main.semaphore_setup_options(1)
+            self.assertEqual(options["inventories"], [{"id": 30, "name": "Production"}])
+            main.save_settings({"wizard_state": {"wizSemChoice": "skip"}})
+            with self.assertRaises(HTTPException) as error:
+                await main.semaphore_setup_options()
+            self.assertIn("CLI-only", error.exception.detail)
+
+    async def test_semaphore_rejects_plain_variable_colliding_with_existing_secret(self):
+        main.save_settings({"semaphore_url": "https://sem.test", "semaphore_token": "sem-secret",
+                            "git_repo_url": "https://git.test/owner/repo.git", "git_token": "git-secret"})
+        fake = FakeSemaphore()
+        body = main.SemaphoreSetupIn(project_id=1, path="playbooks/demo.yml", yaml=fake.yaml,
+                                     target="all", inventory_id=30, extra_vars={"NOTIFY_TOKEN": "plain"})
+        client = httpx.AsyncClient
+        with patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: client(transport=httpx.MockTransport(fake), **kw)):
+            with self.assertRaises(HTTPException) as error:
+                await main.semaphore_setup_preview(body)
+        self.assertIn("same name as an existing secret", error.exception.detail)
+        self.assertEqual(fake.writes, [])
+
+    async def test_scan_suggestions_persist_only_ssh_hosts_and_restart_clears_them(self):
+        hosts = [
+            {"ip": "192.0.2.1", "role": "SSH", "ports": [22]},
+            {"ip": "192.0.2.2", "role": "Web", "ports": [80]},
+        ]
+        with patch.object(main, "_probe_host", AsyncMock(side_effect=hosts)):
+            await main.network_scan(main.ScanIn(cidrs="192.0.2.0/30"))
+        self.assertEqual(main.scanned_hosts()["hosts"], [{"ip": "192.0.2.1", "role": "SSH"}])
+        main.restart_setup()
+        self.assertEqual(main.scanned_hosts()["hosts"], [])
 
 
 if __name__ == "__main__":
