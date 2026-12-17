@@ -110,7 +110,7 @@ Connect your own AI backend (Open WebUI, Ollama, LiteLLM, Google Gemini, or Anth
 
 Save the selected AI provider, endpoint and key, then use **Load Models** to choose an available model or enter its ID manually. Gemini and Anthropic have separate encrypted keys; OpenAI-compatible keys are stored separately per API base URL. Switching services restores its saved key after saving settings. An existing single AI key is assigned to the service selected when the upgraded app first loads it; verify that selection before upgrading. Restarting setup removes all saved AI keys. Gemini model discovery filters for `generateContent` support; providers may still list models unsuitable for text playbooks, and some OpenAI-compatible servers may not support model listing.
 
-The recovery API exposes stored tokens and managed keys to anyone who can access it; restrict access to the application. In Settings, **Import from Gitea** lets you select YAML playbooks from the configured repository and branch without modifying remote files or overwriting local paths. **Review Playbooks & Tags** assigns local-only tags, which can be filtered in the sidebar. Tags do not change Git tags or Gitea metadata.
+The recovery API exposes stored tokens and managed keys to the signed-in administrator; restrict access to the application and its data. In Settings, **Import from Gitea** lets you select YAML playbooks from the configured repository and branch without modifying remote files or overwriting local paths. **Review Playbooks & Tags** assigns local-only tags, which can be filtered in the sidebar. Tags do not change Git tags or Gitea metadata.
 
 Notification settings include Gotify, ntfy, Apprise, Pushbullet, and Pushover. URLs and credentials are encrypted at rest; changing provider clears the previous provider's saved notification configuration. Saved URLs are visible in Settings and returned by the settings API. Some URLs contain webhook credentials, so restrict access to the application. These choices provide context for AI-generated playbooks, not a built-in notification sender: inspect generated code and configure the required variables and secrets before use. Pushbullet and Pushover delivery has not been verified end to end.
 
@@ -190,36 +190,37 @@ The internal linter runs automatically on keystroke and before Git operations:
 
 ### Option 1: Docker Compose (Recommended)
 
-1. Clone this repository:
+The app runs as UID/GID `10001`, with a read-only container filesystem, a writable `/data` mount and temporary `/tmp`. It requires an initial local administrator password. Authentication does **not** encrypt traffic: use HTTPS through a trusted reverse proxy, set `PS_SECURE_COOKIES=true`, and restrict network access. Do not expose the HTTP port directly to untrusted networks.
+
+1. Clone this repository and prepare a private data directory:
    ```bash
    git clone https://github.com/NightHawkATL/playbook-studio.git
    cd playbook-studio
+   mkdir -p data
+   chmod 700 data
    ```
 
-2. Inspect `compose.yaml`:
-   ```yaml
-   services:
-     playbook-studio:
-       build: .
-       container_name: playbook-studio
-       restart: unless-stopped
-       ports:
-         - "8420:8420"
-       environment:
-         TZ: America/New_York
-         PORT: "8420"
-         PS_DATA_DIR: /data
-         # PS_SECRET_KEY: "" # Optional: set custom 44-character Fernet key
-       volumes:
-         - ./data:/data
-   ```
-
-3. Launch the container:
+2. For a new installation, create a password file **inside the data directory** (at least 12 characters; never commit it). It is only read to create the account; the username defaults to `admin` and can be set using `PS_ADMIN_USERNAME` before first start.
    ```bash
-   docker compose up -d --build
+   umask 077
+   read -r -s -p "Initial administrator password: " password; echo
+   printf '%s\n' "$password" > data/.bootstrap-password
+   unset password
+   sudo chown -R 10001:10001 data
    ```
+   **Upgrading:** Back up the entire existing data directory, including `.secret.key`, first. Existing root-owned data must be manually migrated to UID/GID `10001`, including the database and key, as above; review the target directory before running recursive `chown`. The application never automatically changes ownership of existing data. The bootstrap password initializes the new account without deleting existing playbooks or settings.
 
-4. Open your browser to `http://<HOST-IP>:8420`.
+3. Start the local build (substitute `PS_SECURE_COOKIES=true` when HTTPS is configured):
+   ```bash
+   PS_ADMIN_PASSWORD_FILE=/data/.bootstrap-password PS_SECURE_COOKIES=true docker compose up -d --build
+   ```
+   After confirming sign-in works, remove the bootstrap file from the host and omit `PS_ADMIN_PASSWORD_FILE` on future Compose invocations. The stored password hash is retained in `studio.db`; changing an environment variable or password file later does not change the account. `PS_ADMIN_PASSWORD` can instead supply a password, but environment variables may be visible through container inspection; prefer a protected file.
+
+4. Open the HTTPS address of your reverse proxy and sign in. The public `/api/health` endpoint is available without a session. Sessions expire after 12 hours. Failed logins are limited per client address; a reverse proxy may cause clients to share a limit.
+
+For a published image, replace `build: .` in your Compose file with `image: <dockerhub-user>/playbook-studio:v0.1.0` once that tag exists. Keep the same data mount and security settings. For a later release, change the image tag, run `docker compose pull` and `docker compose up -d` on the host. Back up data before upgrades; Studio does not update its own container.
+
+To reset the password, run `docker compose exec -it playbook-studio python -m app.auth reset`. This prompts locally and revokes existing sessions without deleting application data.
 
 ---
 
@@ -234,17 +235,20 @@ sudo bash install-lxc.sh
 ```
 
 This sets up a dedicated system user, creates an isolated Python virtual environment, installs system dependencies (`git`, `curl`, `sshpass`, `ansible-lint`), and registers a persistent `systemd` service (`playbook-studio.service`).
+The installer prompts for an initial administrator password and stores its bootstrap file with restricted permissions, or accepts an existing readable absolute path via `PS_ADMIN_PASSWORD_FILE`. Remove the bootstrap file after a successful sign-in. Existing data must already be writable by the `playbookstudio` user; migrate ownership manually if necessary. Configure HTTPS and `PS_SECURE_COOKIES=true` in a systemd service override for production.
+
+Reset the password from `/opt/playbook-studio` using `sudo -u playbookstudio env PS_DATA_DIR=/var/lib/playbook-studio /opt/playbook-studio/venv/bin/python -m app.auth reset`.
 
 ---
 
 ### Option 3: TrueNAS SCALE Custom App
 
 1. In TrueNAS SCALE, navigate to **Apps** &rarr; **Discover Apps** &rarr; **Custom App**.
-2. Configure container image build context or point to your repository.
+2. After an image is published, select `<dockerhub-user>/playbook-studio:v0.1.0` (or build the repository yourself).
 3. Configure **Web Port**: `8420`.
 4. Add **Storage Volume**:
    - Host Path: `/mnt/tank/apps/playbook-studio` &rarr; Container Path: `/data`.
-5. Deploy and access at `http://<TRUENAS-IP>:8420`.
+5. Ensure the host directory and password file are readable and writable as UID/GID `10001`; configure `PS_ADMIN_PASSWORD_FILE` and HTTPS as described above. Deploy and access through your HTTPS reverse proxy.
 
 ---
 
@@ -257,6 +261,11 @@ This sets up a dedicated system user, creates an isolated Python virtual environ
 | `PORT` | `8420` | Web server listening port |
 | `PS_DATA_DIR` | `/data` | Directory where SQLite database and encryption keys are stored |
 | `PS_SECRET_KEY` | *(Auto-generated)* | 32-byte base64-encoded Fernet key used to encrypt API tokens at rest |
+| `PS_ADMIN_USERNAME` | `admin` | Initial administrator name, used only when creating the account |
+| `PS_ADMIN_PASSWORD_FILE` | *(none)* | Path to the initial password file, readable by the service user |
+| `PS_ADMIN_PASSWORD` | *(none)* | Alternative initial password; do not set alongside the password file |
+| `PS_SECURE_COOKIES` | `false` | Set to `true` when accessed through HTTPS |
+| `PS_VERSION` | `development` | Build version, supplied automatically by the release image build |
 | `TZ` | `America/New_York` | Container system timezone |
 
 ### Secret Storage Architecture
@@ -264,10 +273,21 @@ This sets up a dedicated system user, creates an isolated Python virtual environ
 Playbook Studio encrypts all external API tokens (AI keys, Git personal access tokens, Semaphore bearer tokens, and notification webhooks) in a local SQLite database (`studio.db`) using **AES-128-CBC with HMAC authentication (Fernet)**.
 
 - **Automatic Key Generation**: If `PS_SECRET_KEY` is not explicitly set, a cryptographically secure key is generated upon first boot and stored in `/data/.secret.key` with restricted `0600` permissions.
+- **Administrator Authentication**: A salted scrypt password hash and hashed session tokens are stored in the database. Back up the database and key together, protect access to backups, and keep the host and administrator account secure.
 - **Manual Key Specification**: To manage your key externally via a password manager:
   ```bash
   python3 -c 'import secrets, base64; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())'
   ```
+
+---
+
+## Releases and Updates
+
+The planned first release is `v0.1.0`; no tag or image is created automatically by these instructions. Settings shows the installed release version and checks the public Gitea repository for its latest published release on sign-in or reload, with a manual check available. Gitea receives the server's outbound network address. A source build without a release version reports `development` and cannot determine whether it is older. An unavailable check or a missing Gitea release is reported as unavailable, not as up to date.
+
+Drone runs tests on pushes, pull requests, and release tags. After those tests pass, a `v*` tag triggers a Docker Hub multi-architecture build for `linux/amd64` and `linux/arm64`, using the Drone secrets `DOCKER_USERNAME` and `DOCKER_PASSWORD`. Stable tags also publish `latest`; pre-release and `ci-test` tags do not. Publish the release in Gitea for the in-app indicator. Git tags and release metadata are separate; verify the GitHub mirror and create a GitHub release separately if needed. The runner needs a Docker socket, Buildx, and working cross-architecture build support; tag publishing gives that runner privileged access to the Docker host. Review CI and protect release tags before enabling it.
+
+Pull requests also trigger an optional Ollama review using Drone secrets `GITEA_SERVER`, `GITEA_TOKEN`, `OLLAMA_URL`, and `OLLAMA_MODEL`. The token must let the bot read PRs and post comments; `OLLAMA_URL` must be the native Ollama server base URL, and the configured model must be installed there. The review sends up to the first 24,000 characters of the diff to the configured Ollama server, not the PR description, allows 10 minutes for the Ollama request, and does not replace human review. Review failures do not fail the build; inspect the review step if no comment appears. Granting PR jobs access to these secrets can expose them to untrusted PR code, so restrict which PRs may run with secrets using controls outside the PR's own configuration.
 
 ---
 
@@ -317,6 +337,8 @@ pip install -r requirements.txt
 
 # Run development server with live reload
 export PS_DATA_DIR="./data"
+export PS_ADMIN_PASSWORD_FILE="$PWD/data/.bootstrap-password"
+# Create the password file securely first; remove it after the first successful login.
 uvicorn app.main:app --host 127.0.0.1 --port 8420 --reload
 ```
 

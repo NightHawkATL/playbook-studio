@@ -3,12 +3,23 @@ services:
     build: .
     container_name: playbook-studio
     restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
     ports:
       - "8420:8420"
     environment:
       TZ: ${TZ}
       PORT: "8420"
       PS_DATA_DIR: /data
+      PS_ADMIN_PASSWORD: ${PS_ADMIN_PASSWORD:-}
+      PS_ADMIN_PASSWORD_FILE: ${PS_ADMIN_PASSWORD_FILE:-}
+      PS_ADMIN_USERNAME: ${PS_ADMIN_USERNAME:-admin}
+      PS_SECURE_COOKIES: ${PS_SECURE_COOKIES:-false}
       # ------------------------------------------------------------------
       # Encryption Key for Stored Tokens (AI, Git, Semaphore, Notifications)
       # ------------------------------------------------------------------

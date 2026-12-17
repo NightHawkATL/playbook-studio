@@ -1,0 +1,101 @@
+---
+kind: pipeline
+type: docker
+name: tests
+
+platform:
+  os: linux
+  arch: arm64
+
+trigger:
+  event:
+    - push
+    - pull_request
+    - tag
+
+steps:
+  - name: test
+    image: python:3.12-slim
+    commands:
+      - apt-get update && apt-get install -y --no-install-recommends nodejs git openssh-client sshpass
+      - pip install --no-cache-dir -r requirements.txt
+      - python -m unittest discover -s tests -v
+      - node --test tests/*.test.js
+
+---
+kind: pipeline
+type: docker
+name: ollama-pr-review
+
+platform:
+  os: linux
+  arch: arm64
+
+trigger:
+  event:
+    - pull_request
+
+steps:
+  - name: run-ollama-review
+    image: python:3.12-alpine
+    failure: ignore
+    environment:
+      GITEA_SERVER:
+        from_secret: GITEA_SERVER
+      GITEA_TOKEN:
+        from_secret: GITEA_TOKEN
+      OLLAMA_URL:
+        from_secret: OLLAMA_URL
+      OLLAMA_MODEL:
+        from_secret: OLLAMA_MODEL
+    commands:
+      - python ci/ollama_pr_review.py
+
+---
+kind: pipeline
+type: docker
+name: docker-publish
+depends_on:
+  - tests
+
+platform:
+  os: linux
+  arch: arm64
+
+trigger:
+  event:
+    - tag
+  ref:
+    - refs/tags/v*
+
+steps:
+  - name: build-and-push
+    image: docker:27-cli
+    volumes:
+      - name: dockersock
+        path: /var/run/docker.sock
+    environment:
+      DOCKER_USERNAME:
+        from_secret: DOCKER_USERNAME
+      DOCKER_PASSWORD:
+        from_secret: DOCKER_PASSWORD
+    commands:
+      - test -n "$DRONE_TAG" && test -n "$DOCKER_USERNAME" && test -n "$DOCKER_PASSWORD"
+      - echo "$DRONE_TAG" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
+      - echo "$DOCKER_PASSWORD" | docker login -u "$DOCKER_USERNAME" --password-stdin
+      - |
+        builder="playbook-studio-$DRONE_BUILD_NUMBER"
+        trap 'docker buildx rm "$builder" >/dev/null 2>&1 || true' EXIT
+        docker buildx create --use --name "$builder"
+        if echo "$DRONE_TAG" | grep -Eq 'ci-test|[-]'; then
+          docker buildx build --platform linux/amd64,linux/arm64 --build-arg "APP_VERSION=$DRONE_TAG" \
+            -t "$DOCKER_USERNAME/playbook-studio:$DRONE_TAG" --push .
+        else
+          docker buildx build --platform linux/amd64,linux/arm64 --build-arg "APP_VERSION=$DRONE_TAG" \
+            -t "$DOCKER_USERNAME/playbook-studio:$DRONE_TAG" -t "$DOCKER_USERNAME/playbook-studio:latest" --push .
+        fi
+
+volumes:
+  - name: dockersock
+    host:
+      path: /var/run/docker.sock

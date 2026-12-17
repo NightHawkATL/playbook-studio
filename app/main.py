@@ -20,15 +20,16 @@ import httpx
 import yaml
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
 from google import genai
 from google.genai import errors as genai_errors, types as genai_types
 from pydantic import BaseModel
 
+from app import auth
 from app.linter import LintFinding, lint_playbook, lint_playbook_with_status
 
 DATA_DIR = Path(os.environ.get("PS_DATA_DIR", "/data"))
-DATA_DIR.mkdir(parents=True, exist_ok=True)
+DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "studio.db"
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -72,9 +73,16 @@ def _get_fernet() -> Fernet:
         return Fernet(env_key.encode())
     key_file = DATA_DIR / ".secret.key"
     if not key_file.exists():
-        key_bytes = Fernet.generate_key()
-        key_file.write_bytes(key_bytes)
-        os.chmod(key_file, 0o600)
+        fd, temporary_key = tempfile.mkstemp(prefix=".secret.key.", dir=DATA_DIR)
+        try:
+            with os.fdopen(fd, "wb") as key:
+                key.write(Fernet.generate_key())
+            try:
+                os.link(temporary_key, key_file)
+            except FileExistsError:
+                pass
+        finally:
+            os.unlink(temporary_key)
     return Fernet(key_file.read_bytes().strip())
 
 
@@ -120,10 +128,13 @@ def _init_db() -> None:
                              ("secret:notify_url", FERNET.encrypt(str(old_url).encode()).decode()))
             if old_url is not None:
                 conn.execute("UPDATE kv SET v=? WHERE k='settings'", (json.dumps(settings),))
+    auth.initialize(DB_PATH)
+    os.environ.pop("PS_ADMIN_PASSWORD", None)
 
 
 _init_db()
 app = FastAPI(title="Playbook Studio API")
+app.add_middleware(auth.AuthMiddleware, db_path=lambda: DB_PATH)
 
 
 def _openai_base_url(settings: Dict[str, Any]) -> str:
@@ -457,6 +468,11 @@ class ScanIn(BaseModel):
     cidrs: str
 
 
+class LoginIn(BaseModel):
+    username: str
+    password: str
+
+
 class ScannedHostEditIn(BaseModel):
     name: str = ""
     notes: str = ""
@@ -508,14 +524,79 @@ class UpdateServiceIn(BaseModel):
 
 # -------------------- Routes --------------------
 
+@app.get("/login")
+def login_page():
+    return FileResponse(STATIC_DIR / "login.html", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/auth/login")
+def login(body: LoginIn, request: Request):
+    if len(body.username) > 120 or len(body.password.encode("utf-8")) > 1024:
+        raise HTTPException(400, "Invalid credentials.")
+    client = request.client.host if request.client else "unknown"
+    token, limited = auth.authenticate(DB_PATH, body.username, body.password, client)
+    if limited:
+        raise HTTPException(429, "Too many login attempts. Try again in 15 minutes.")
+    if token is None:
+        raise HTTPException(401, "Invalid credentials.")
+    response = JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+    response.set_cookie(auth.COOKIE_NAME, token, max_age=auth.SESSION_SECONDS, httponly=True,
+                        samesite="strict", secure=os.environ.get("PS_SECURE_COOKIES", "").lower() == "true", path="/")
+    return response
+
+
+@app.post("/api/auth/logout")
+def logout(request: Request):
+    auth.revoke_session(DB_PATH, request.cookies.get(auth.COOKIE_NAME, ""))
+    response = JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+    response.delete_cookie(auth.COOKIE_NAME, path="/", httponly=True, samesite="strict",
+                           secure=os.environ.get("PS_SECURE_COOKIES", "").lower() == "true")
+    return response
+
+
 @app.get("/")
 def serve_index():
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/api/studio/version")
+def studio_version():
+    return {"version": os.environ.get("PS_VERSION", "development")}
+
+
+@app.get("/api/studio/updates")
+async def studio_updates():
+    current = os.environ.get("PS_VERSION", "development")
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            response = await client.get(
+                "https://gitea.dom-pr.com/api/v1/repos/NightHawk-ATL/playbook-studio/releases/latest",
+                headers={"User-Agent": "playbook-studio", "Accept": "application/json"},
+            )
+            response.raise_for_status()
+            release = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(503, "Unable to check Gitea for Playbook Studio updates.")
+    latest = release.get("tag_name") if isinstance(release, dict) else None
+    pattern = r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    latest_match = re.fullmatch(pattern, latest) if isinstance(latest, str) else None
+    if not latest_match:
+        raise HTTPException(502, "The latest Gitea release does not have a supported version tag.")
+    current_match = re.fullmatch(pattern, current)
+    available = None
+    if current_match:
+        available = tuple(map(int, latest_match.groups())) > tuple(map(int, current_match.groups()))
+    return {
+        "current_version": current,
+        "latest_version": latest,
+        "update_available": available,
+        "release_url": f"https://gitea.dom-pr.com/NightHawk-ATL/playbook-studio/releases/tag/{latest}",
+    }
 
 
 async def _probe_http_service(url: str, paths: List[str]) -> Dict[str, Any]:

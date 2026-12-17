@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -12,6 +13,8 @@ import httpx
 
 _initial_data = tempfile.TemporaryDirectory(prefix="playbook-studio-tests-")
 os.environ["PS_DATA_DIR"] = _initial_data.name
+os.environ["PS_ADMIN_PASSWORD"] = "test-password-for-workflows"
+os.environ["PS_ADMIN_USERNAME"] = "admin"
 
 from fastapi import HTTPException
 
@@ -79,10 +82,146 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         main.DB_PATH = Path(self.directory.name) / "studio.db"
+        os.environ["PS_ADMIN_PASSWORD"] = "test-password-for-workflows"
         main._init_db()
 
     def tearDown(self):
         self.directory.cleanup()
+
+    async def login_client(self, client):
+        response = await client.post("/api/auth/login", json={"username": "admin", "password": "test-password-for-workflows"})
+        self.assertEqual(response.status_code, 200)
+
+    async def test_authentication_access_csrf_logout_and_expiry(self):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test", follow_redirects=False) as client:
+            self.assertEqual((await client.get("/api/health")).status_code, 200)
+            self.assertEqual((await client.get("/")).headers["location"], "/login")
+            self.assertEqual((await client.get("/api/settings")).status_code, 401)
+            self.assertIn("no-store", (await client.get("/api/settings")).headers["cache-control"])
+            self.assertEqual((await client.get("/api/tokens/recover")).status_code, 401)
+            self.assertEqual((await client.get("/api/keys/ssh/recover")).status_code, 401)
+            self.assertEqual((await client.get("/docs")).status_code, 303)
+            login = await client.post("/api/auth/login", json={"username": "admin", "password": "test-password-for-workflows"})
+            self.assertEqual(login.status_code, 200)
+            self.assertIn("HttpOnly", login.headers["set-cookie"])
+            self.assertIn("SameSite=strict", login.headers["set-cookie"])
+            self.assertEqual((await client.get("/api/settings")).status_code, 200)
+            self.assertEqual((await client.post("/api/settings/restart", headers={"Origin": "http://evil.test"})).status_code, 403)
+            self.assertEqual((await client.post("/api/settings/restart", headers={"Origin": "http://[invalid"})).status_code, 403)
+            self.assertEqual((await client.post("/api/settings/restart", content="", headers={"Content-Type": "application/x-www-form-urlencoded"})).status_code, 415)
+            main._init_db()
+            self.assertEqual((await client.get("/api/settings")).status_code, 200)
+            self.assertEqual((await client.post("/api/auth/logout")).status_code, 200)
+            self.assertEqual((await client.get("/api/settings")).status_code, 401)
+            await self.login_client(client)
+            with main._db() as conn:
+                conn.execute("UPDATE auth_sessions SET expires_at=0")
+            self.assertEqual((await client.get("/api/settings")).status_code, 401)
+
+    async def test_authentication_rate_limit_reset_and_persistence(self):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            for _ in range(main.auth.MAX_FAILURES):
+                response = await client.post("/api/auth/login", json={"username": "admin", "password": "incorrect-password"})
+                self.assertEqual(response.status_code, 401)
+            self.assertEqual((await client.post("/api/auth/login", json={"username": "admin", "password": "test-password-for-workflows"})).status_code, 429)
+            main.auth.reset_password(main.DB_PATH, "replacement-password")
+            main.auth.initialize(main.DB_PATH)
+            response = await client.post("/api/auth/login", json={"username": "admin", "password": "replacement-password"})
+            self.assertEqual(response.status_code, 200)
+            main.auth.reset_password(main.DB_PATH, "another-password")
+            self.assertEqual((await client.get("/api/settings")).status_code, 401)
+
+    async def test_secure_cookie_and_password_reset_command(self):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="https://test") as client:
+            with patch.dict(os.environ, {"PS_SECURE_COOKIES": "true"}):
+                login = await client.post("/api/auth/login", json={"username": "admin", "password": "test-password-for-workflows"}, headers={"Origin": "https://test"})
+                self.assertIn("Secure", login.headers["set-cookie"])
+                self.assertEqual((await client.post("/api/auth/logout", headers={"Origin": "http://test"})).status_code, 403)
+        with patch.object(main.auth.getpass, "getpass", side_effect=["command-password", "command-password"]), \
+             patch.object(main.auth.argparse.ArgumentParser, "parse_args"), \
+             patch.dict(os.environ, {"PS_DATA_DIR": self.directory.name}):
+            main.auth.main()
+        token, limited = main.auth.authenticate(main.DB_PATH, "admin", "command-password", "test")
+        self.assertIsNotNone(token)
+        self.assertFalse(limited)
+
+    async def test_authentication_initialization_requires_password_and_supports_file(self):
+        path = Path(self.directory.name) / "new.db"
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "PS_ADMIN_PASSWORD"):
+                main.auth.initialize(path)
+            password_file = Path(self.directory.name) / "password"
+            password_file.write_text("file-based-password\n", encoding="utf-8")
+            os.environ["PS_ADMIN_PASSWORD_FILE"] = str(password_file)
+            main.auth.initialize(path)
+            del os.environ["PS_ADMIN_PASSWORD_FILE"]
+            main.auth.initialize(path)
+            self.assertIsNotNone(main.auth.authenticate(path, "admin", "file-based-password", "test")[0])
+
+    async def test_existing_database_is_preserved_when_authentication_is_added(self):
+        main.DB_PATH = Path(self.directory.name) / "legacy.db"
+        with main._db() as conn:
+            conn.execute("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+            conn.execute("INSERT INTO kv VALUES ('settings', ?)", (json.dumps({"title": "Existing studio"}),))
+        os.environ["PS_ADMIN_PASSWORD"] = "legacy-bootstrap-password"
+        main._init_db()
+        self.assertEqual(main._load_settings_raw()["title"], "Existing studio")
+        self.assertNotIn("PS_ADMIN_PASSWORD", os.environ)
+        self.assertIsNotNone(main.auth.authenticate(main.DB_PATH, "admin", "legacy-bootstrap-password", "test")[0])
+
+    async def test_concurrent_key_creation_produces_one_usable_key(self):
+        with patch.object(main, "DATA_DIR", Path(self.directory.name)):
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                keys = list(pool.map(lambda _: main._get_fernet(), range(16)))
+        token = keys[0].encrypt(b"test")
+        for key in keys:
+            self.assertEqual(key.decrypt(token), b"test")
+
+    async def test_studio_release_updates_and_unknown_development_version(self):
+        url = "https://gitea.dom-pr.com/api/v1/repos/NightHawk-ATL/playbook-studio/releases/latest"
+        response = httpx.Response(200, json={"tag_name": "v0.2.0"}, request=httpx.Request("GET", url))
+        requests = []
+
+        class FakeClient:
+            def __init__(self, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            async def get(self, url, **kwargs):
+                requests.append(url)
+                return response
+
+        with patch.object(main.httpx, "AsyncClient", FakeClient):
+            with patch.dict(os.environ, {"PS_VERSION": "v0.1.0"}):
+                result = await main.studio_updates()
+                self.assertTrue(result["update_available"])
+                self.assertEqual(result["current_version"], "v0.1.0")
+                self.assertEqual(result["release_url"], "https://gitea.dom-pr.com/NightHawk-ATL/playbook-studio/releases/tag/v0.2.0")
+                self.assertEqual(requests[-1], url)
+            with patch.dict(os.environ, {"PS_VERSION": "development"}):
+                self.assertIsNone((await main.studio_updates())["update_available"])
+            response = httpx.Response(200, json={"tag_name": "v0.2.0-rc1"}, request=httpx.Request("GET", url))
+            with self.assertRaises(HTTPException) as error:
+                await main.studio_updates()
+            self.assertEqual(error.exception.status_code, 502)
+
+    async def test_authenticated_streaming_response(self):
+        async def fake_deploy(body, emit):
+            await emit("running")
+            return {"success": True}
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            await self.login_client(client)
+            with patch.object(main, "_execute_stack_deploy", side_effect=fake_deploy):
+                response = await client.post("/api/stack/deploy/stream", json={"app": "gitea", "method": "docker", "host": "example.test"})
+            events = [json.loads(line) for line in response.text.splitlines()]
+            self.assertEqual(events, [{"type": "log", "line": "running"}, {"type": "done", "result": {"success": True}}])
+            self.assertIn("no-store", response.headers["cache-control"])
 
     def test_restart_preserves_playbooks_but_removes_credentials(self):
         main.save_settings({"onboarding_completed": True, "git_token": "test-token", "ansible_ssh_private_key": "test-key"})
@@ -274,6 +413,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             main.save_settings({"ai_flavor": "Google Gemini", "ai_api_key": "test-key"})
             response = main.genai_errors.ServerError(503, {"error": {"message": "secret provider detail"}})
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+                await self.login_client(client)
                 result = await client.post("/api/ai/generate-playbook", json={"idea": "test", "target": "all", "path": "test.yml"})
             self.assertEqual(result.status_code, 503)
             self.assertIn("temporarily unavailable", result.json()["detail"])
@@ -342,6 +482,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_settings_and_restart_http_routes(self):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            await self.login_client(client)
             response = await client.post("/api/settings", json={"onboarding_completed": True, "notify_url": "test://secret", "notify_token": "private-token"})
             self.assertEqual(response.status_code, 200)
             settings = (await client.get("/api/settings")).json()
@@ -464,6 +605,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ai_response_timeout_settings_and_provider_request(self):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            await self.login_client(client)
             self.assertEqual((await client.get("/api/settings")).json()["ai_response_timeout"], 120)
             self.assertEqual((await client.post("/api/settings", json={"ai_response_timeout": 300})).status_code, 200)
             self.assertEqual((await client.get("/api/settings")).json()["ai_response_timeout"], 300)
@@ -554,6 +696,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         response = '{"yaml": "private-model-output",\n"summary": }'
         with patch.object(main, "_call_ai", AsyncMock(return_value=response)):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+                await self.login_client(client)
                 result = await client.post("/api/ai/generate-playbook", json={"idea": "test", "target": "all", "path": "test.yml"})
         self.assertEqual(result.status_code, 502)
         detail = result.json()["detail"]
@@ -619,6 +762,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
     async def test_approved_lint_rules_persist_in_prompts_and_can_be_cleared(self):
         rules = ["custom:injected-facts", "ansible-lint:fqcn[action-core]"]
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            await self.login_client(client)
             response = await client.post("/api/ai/lint-lessons", json={"rules": rules})
             self.assertEqual(response.status_code, 200)
             self.assertEqual((await client.get("/api/ai/lint-lessons")).json()["rules"], sorted(rules))
@@ -931,6 +1075,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
     async def test_scanned_host_api_edits_and_removes_discoveries(self):
         hosts = [{"ip": "192.0.2.1", "role": "Web", "ports": [9000]}, None]
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            await self.login_client(client)
             with patch.object(main, "_probe_host", AsyncMock(side_effect=hosts)):
                 response = await client.post("/api/network/scan", json={"cidrs": "192.0.2.0/30"})
             self.assertEqual(response.status_code, 200)

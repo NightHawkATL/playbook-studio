@@ -30,6 +30,24 @@ const realApiJson = context.apiJson;
 const realRenderDetectedHostInputs = context.renderDetectedHostInputs;
 const realRenderLintFindings = context.renderLintFindings;
 
+test("Studio update indicator distinguishes updates, development builds, and failures", async () => {
+  context.apiJson = async () => ({ current_version: "v0.1.0", latest_version: "v0.2.0", update_available: true });
+  await context.checkStudioUpdates();
+  assert.equal(element("studioVersion").textContent, "v0.1.0");
+  assert.equal(element("studioUpdateBadge").classList.hidden, false);
+  assert.match(element("studioUpdateStatus").textContent, /Update available: v0.2.0/);
+
+  context.apiJson = async () => ({ current_version: "development", latest_version: "v0.2.0", update_available: null });
+  await context.checkStudioUpdates();
+  assert.equal(element("studioUpdateBadge").classList.hidden, true);
+  assert.match(element("studioUpdateStatus").textContent, /no comparable release version/);
+
+  context.apiJson = async () => { throw new Error("offline"); };
+  await context.checkStudioUpdates();
+  assert.match(element("studioUpdateStatus").textContent, /unavailable: offline/);
+  context.apiJson = realApiJson;
+});
+
 test("filename and path edits stay synchronized without losing the directory", () => {
   vm.runInContext(`
     draftSession = { id: "one", name: "old.yml", path: "playbooks/nested/old.yml", idea: "", detected_hosts: [], target: "all" };
