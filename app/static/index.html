@@ -158,6 +158,7 @@
   .msg.user { background: var(--card); align-self: flex-end; max-width: 88%; border-left: 3px solid var(--accent); }
   .msg.ai { background: var(--input); align-self: flex-start; max-width: 92%; }
   .chat-bar { display: flex; gap: 8px; padding: 8px var(--pad); border-top: 1px solid var(--border); }
+  .refine-progress { width: calc(100% - 24px); margin: 0 12px 6px; accent-color: var(--accent); }
 
   .pane-tabs {
     display: flex; justify-content: space-between; align-items: center; gap: 8px; min-width: 0;
@@ -175,6 +176,8 @@
     display: flex; flex-direction: column; gap: 6px; background: var(--panel);
   }
   .lint-item { font-size: 11.5px; display: flex; gap: 8px; align-items: flex-start; font-family: var(--mono); line-height: 1.4; overflow-wrap: anywhere; }
+  .lint-link { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-align: left; text-decoration: underline; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
+  .lint-actions .refine-progress { width: 100%; margin: 0; }
   .lint-actions { border-top: 1px solid var(--border); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
   .lint-actions details { color: var(--muted); font-size: 12px; max-height: 120px; overflow-y: auto; overflow-wrap: anywhere; }
   .lint-actions summary { cursor: pointer; color: var(--text); font-weight: 600; }
@@ -327,6 +330,7 @@
 
           <div class="chat-dock">
             <div class="chat-log" id="chatLog"></div>
+            <progress class="refine-progress hidden" id="chatRefineProgress" aria-label="AI refinement in progress"></progress>
             <div class="chat-bar">
               <input class="input" id="chatInput" placeholder="Paste Ansible/Semaphore output or ask for a refinement..." onkeydown="if(event.key==='Enter')sendChat()" />
               <button class="btn btn-primary" id="refineBtn" onclick="sendChat()">Refine</button>
@@ -357,6 +361,7 @@
             <div class="lint-actions">
               <button class="btn btn-sm" id="refineLintBtn" onclick="refineLintFindings()">Refine Lint Findings</button>
               <div class="lint-status" id="lintRefineStatus" role="status" aria-live="polite">Ready to refine all current findings.</div>
+              <progress class="refine-progress hidden" id="lintRefineProgress" aria-label="Lint refinement in progress"></progress>
               <details ontoggle="if(this.open)loadLintLessons()">
                 <summary>Remembered lint rules</summary>
                 <div class="muted" id="lintLessons">Loading…</div>
@@ -929,6 +934,8 @@ let currentView = "blank";
 let pendingDeleteId = null;
 let lintTimer = null;
 let lintRequestId = 0;
+let lintFindingSession = null;
+let lintFindingYaml = null;
 let settingsDirty = false;
 let onboardingCompleted = false;
 let historyReady = false;
@@ -937,6 +944,11 @@ let generationSessionId = null;
 let aiModels = [];
 let aiModelsRequestId = 0;
 let scannedHostSuggestions = [];
+let scannedHostsOpen = false;
+let hostScanCidrs = null;
+let hostScanStatus = "";
+let networkScanInProgress = false;
+let hostScanLoading = false;
 let semaphoreSetupApproval = null;
 
 function esc(s) {
@@ -1340,18 +1352,63 @@ function renderDetectedHostInputs() {
           <button class="btn btn-sm" onclick="removeHost(${i})" title="Remove host">×</button>
         </div>`).join("")}
       <button class="btn btn-sm" style="margin-top:8px;" onclick="addHost()">+ Add Host</button>
-      <button class="btn btn-sm" style="margin-top:8px;" onclick="loadScannedHosts()">Show scanned SSH hosts</button>
-      ${scannedHostSuggestions.length ? `<div class="muted">Suggestions from the last network scan. Select only hosts appropriate for this playbook; an open SSH port does not verify access.</div>
-        ${scannedHostSuggestions.map((host, i) => `<div style="margin-top:4px">${esc(host.ip)} — ${esc(host.role)} <button class="btn btn-sm" onclick="addScannedHost(${i})">Add</button></div>`).join("")}` : ""}
+      <button class="btn btn-sm" style="margin-top:8px;" onclick="loadScannedHosts()" ${hostScanLoading || networkScanInProgress ? "disabled" : ""}>Show scanned SSH hosts</button>
+      ${scannedHostsOpen ? `
+        <div class="field" style="margin-top:8px;">
+          <label for="hostScanCidrs">Scan subnets (comma-separated CIDRs)</label>
+          <input class="input" id="hostScanCidrs" value="${esc(hostScanCidrs || "")}" placeholder="e.g. 192.168.1.0/24" oninput="hostScanCidrs = this.value" ${networkScanInProgress ? "disabled" : ""} />
+          <div class="muted">A new scan replaces the saved scan results. Select hosts appropriate for this playbook; an open SSH port does not verify access.</div>
+          <button class="btn btn-sm" onclick="scanHostsFromBuilder()" ${networkScanInProgress || hostScanLoading ? "disabled" : ""}>${networkScanInProgress ? "Scanning..." : "Scan networks"}</button>
+          <div class="muted" role="status" aria-live="polite">${esc(hostScanStatus)}</div>
+          ${scannedHostSuggestions.map((host, i) => `<div style="margin-top:4px">${esc(host.ip)} — ${esc(host.role)} <button class="btn btn-sm" onclick="addScannedHost(${i})">Add</button></div>`).join("")}
+        </div>` : ""}
     </details>`;
 }
 async function loadScannedHosts() {
+  if (hostScanLoading || networkScanInProgress) return;
+  scannedHostsOpen = true;
+  if (hostScanCidrs === null) hostScanCidrs = cachedSettingsMeta.wizard_state?.scanCidrs || "";
+  hostScanLoading = true;
+  hostScanStatus = "Loading saved hosts...";
+  renderDetectedHostInputs();
   try {
     const result = await apiJson("/api/network/hosts");
+    if (!Array.isArray(result.hosts)) throw new Error("Server returned an invalid host list.");
     scannedHostSuggestions = result.hosts;
+    hostScanStatus = scannedHostSuggestions.length
+      ? `${scannedHostSuggestions.length} saved SSH host(s).`
+      : "No saved SSH hosts. Enter subnets and scan networks.";
+  } catch (e) { hostScanStatus = "Could not load saved hosts; displayed suggestions may be stale: " + e.message; }
+  finally {
+    hostScanLoading = false;
     renderDetectedHostInputs();
-    if (!scannedHostSuggestions.length) toast("No scanned SSH hosts. Run a network scan in Getting Started.");
-  } catch (e) { toast("Could not load scanned hosts: " + e.message); }
+  }
+}
+async function scanHostsFromBuilder() {
+  if (networkScanInProgress || hostScanLoading) return;
+  const cidrs = (hostScanCidrs || "").trim();
+  if (!cidrs) {
+    hostScanStatus = "Enter at least one subnet to scan.";
+    renderDetectedHostInputs();
+    return;
+  }
+  networkScanInProgress = true;
+  hostScanStatus = "Scanning networks; this may take a few minutes.";
+  renderDetectedHostInputs();
+  let scanned = false;
+  try {
+    const result = await apiJson("/api/network/scan", { method: "POST", body: JSON.stringify({ cidrs }) });
+    scanned = true;
+    const saved = await apiJson("/api/network/hosts");
+    if (!Array.isArray(saved.hosts)) throw new Error("Server returned an invalid host list.");
+    scannedHostSuggestions = saved.hosts;
+    hostScanStatus = `Scanned ${result.scanned} IPs in ${cidrs}; ${scannedHostSuggestions.length} SSH host(s) saved.`;
+  } catch (e) {
+    hostScanStatus = (scanned ? "Scan saved, but could not load hosts; displayed suggestions may be stale: " : "Scan failed or could not be confirmed; saved hosts may have changed: ") + e.message;
+  } finally {
+    networkScanInProgress = false;
+    renderDetectedHostInputs();
+  }
 }
 function addScannedHost(index) {
   const host = scannedHostSuggestions[index];
@@ -1622,9 +1679,58 @@ async function lintYamlServer(yaml) {
 }
 
 function renderLintFindings(findings) {
-  document.getElementById("lintPanel").innerHTML = findings.map(f =>
-    `<div class="lint-item"><span class="badge b-${f.level === "ok" ? "ok" : f.level === "err" ? "err" : "warn"}">${esc(f.level)}</span> <span>${esc(f.message)}</span></div>`
-  ).join("");
+  lintFindingSession = activeSession();
+  lintFindingYaml = lintFindingSession?.yaml;
+  const lineCount = typeof lintFindingYaml === "string" ? lintFindingYaml.split(/\r\n|\r|\n/).length : 0;
+  document.getElementById("lintPanel").innerHTML = findings.map(f => {
+    const navigable = Number.isSafeInteger(f.line) && f.line > 0 && f.line <= lineCount;
+    const message = navigable && !f.message.startsWith(`Line ${f.line}:`)
+      ? `Line ${f.line}: ${f.message}` : f.message;
+    const content = navigable
+      ? `<button type="button" class="lint-link" onclick="goToLintLine(${f.line})">${esc(message)}</button>`
+      : `<span>${esc(message)}</span>`;
+    return `<div class="lint-item"><span class="badge b-${f.level === "ok" ? "ok" : f.level === "err" ? "err" : "warn"}">${esc(f.level)}</span> ${content}</div>`;
+  }).join("");
+}
+
+function goToLintLine(line) {
+  const s = activeSession();
+  if (!s || s !== lintFindingSession || s.yaml !== lintFindingYaml) {
+    toast("Lint findings are out of date; wait for lint to finish.");
+    return;
+  }
+  const lines = s.yaml.split(/\r\n|\r|\n/);
+  if (!Number.isSafeInteger(line) || line < 1 || line > lines.length) return;
+  if (rightTab !== "yaml") setRightTab("yaml");
+  const editor = document.getElementById("yamlEditor");
+  const editorLines = editor.value.split("\n");
+  if (editor.value !== s.yaml.replace(/\r\n?/g, "\n") || line > editorLines.length) {
+    toast("The editor is out of date; refresh the playbook before navigating.");
+    return;
+  }
+  const start = editorLines.slice(0, line - 1).reduce((offset, text) => offset + text.length + 1, 0);
+  editor.focus();
+  editor.setSelectionRange(start, start + editorLines[line - 1].length);
+  scrollEditorToLine(editor, start);
+}
+
+function scrollEditorToLine(editor, start) {
+  const style = getComputedStyle(editor);
+  const mirror = document.createElement("div");
+  Object.assign(mirror.style, {
+    position: "fixed", visibility: "hidden", top: "0", left: "0",
+    width: `${editor.clientWidth}px`, boxSizing: "border-box", padding: style.padding,
+    font: style.font, lineHeight: style.lineHeight, letterSpacing: style.letterSpacing,
+    tabSize: style.tabSize, whiteSpace: "pre-wrap", overflowWrap: style.overflowWrap,
+  });
+  mirror.append(document.createTextNode(editor.value.slice(0, start)));
+  const marker = document.createElement("span");
+  marker.textContent = editor.value[start] === "\n" || start === editor.value.length ? "\u200b" : editor.value[start];
+  mirror.append(marker);
+  document.body.append(mirror);
+  const top = marker.getBoundingClientRect().top - mirror.getBoundingClientRect().top;
+  mirror.remove();
+  editor.scrollTop = Math.max(0, top - editor.clientHeight / 3);
 }
 
 function renderChat() {
@@ -1648,12 +1754,13 @@ async function sendChat() {
   s.chat.push({ role: "user", text: txt });
   inp.value = "";
   renderChat();
-  setRefining(true);
+  setRefining(true, "chat");
   try {
     const res = await apiJson("/api/ai/chat", {
       method: "POST",
       body: JSON.stringify({ yaml, history, message: txt })
     });
+    setRefineProgress("");
     if (typeof res.yaml !== "string" || !res.yaml.trim()) throw new Error("AI response did not contain playbook YAML.");
     if (activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed; refinement was not applied."); return; }
     if (!window.confirm("AI refinement is ready. Update the playbook YAML?")) {
@@ -1672,9 +1779,15 @@ async function sendChat() {
   }
 }
 
-function setRefining(busy) {
+function setRefineProgress(source) {
+  document.getElementById("chatRefineProgress").classList.toggle("hidden", source !== "chat");
+  document.getElementById("lintRefineProgress").classList.toggle("hidden", source !== "lint");
+}
+
+function setRefining(busy, source = "") {
   document.getElementById("refineBtn").disabled = busy;
   document.getElementById("refineLintBtn").disabled = busy;
+  setRefineProgress(busy ? source : "");
 }
 
 function setLintRefineStatus(message, state = "") {
@@ -1689,7 +1802,7 @@ async function refineLintFindings() {
   if (generationController) { toast("Wait for generation to finish."); return; }
   const yaml = s.yaml;
   const btn = document.getElementById("refineLintBtn");
-  setRefining(true);
+  setRefining(true, "lint");
   btn.textContent = "Refining…";
   btn.ariaBusy = "true";
   setLintRefineStatus("Checking findings and waiting for the AI. This may take a few minutes.", "busy");
@@ -1698,6 +1811,7 @@ async function refineLintFindings() {
       method: "POST",
       body: JSON.stringify({ yaml }),
     });
+    setRefineProgress("");
     if (activeSession() !== s || s.yaml !== yaml) {
       setLintRefineStatus("Playbook changed; refinement was not applied.", "error");
       toast("Playbook changed; refinement was not applied.");
@@ -2805,12 +2919,19 @@ async function executeStackDeploy(app, method, appendLog = false) {
 }
 
 async function runNetworkScan() {
+  if (networkScanInProgress || hostScanLoading) { toast("A network scan or host lookup is already running."); return; }
   const btn = document.getElementById("scanBtn");
   const cidrs = document.getElementById("scanCidrs").value.trim();
+  networkScanInProgress = true;
+  renderDetectedHostInputs();
   btn.disabled = true;
   btn.textContent = "Scanning...";
   try {
     const res = await apiJson("/api/network/scan", { method: "POST", body: JSON.stringify({ cidrs }) });
+    if (scannedHostsOpen) {
+      scannedHostSuggestions = (res.hosts || []).filter(h => (h.ports || []).includes(22)).map(h => ({ ip: h.ip, role: h.role }));
+      hostScanStatus = `Scanned ${res.scanned} IPs in ${cidrs}; ${scannedHostSuggestions.length} SSH host(s) saved.`;
+    }
     const rows = (res.hosts || []).map(h => {
       const isSelected = h.ai_endpoint && document.getElementById("setAiUrl")?.value.trim() === h.ai_endpoint;
       const btns = [];
@@ -2836,8 +2957,10 @@ async function runNetworkScan() {
   } catch (e) {
     toast("Scan error: " + e.message);
   } finally {
+    networkScanInProgress = false;
     btn.disabled = false;
     btn.textContent = "Scan Networks";
+    renderDetectedHostInputs();
   }
 }
 

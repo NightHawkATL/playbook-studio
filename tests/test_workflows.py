@@ -655,6 +655,36 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(complete)
         self.assertIn("ansible-lint:fqcn[action-core]", main._lint_rule_ids(findings))
 
+    def test_lint_locations_identify_playbook_lines_only(self):
+        syntax = linter.lint_playbook("- hosts: all\n  tasks: [\n    bad: value\n", run_ansible_lint=False)
+        self.assertEqual(syntax[0]["rule"], "yaml-syntax")
+        self.assertEqual(syntax[0]["line"], 4)
+
+        playbook = "- hosts: all\n  vars:\n    name: '{{ ansible_hostname }}'\n  tasks: []\n"
+        def result(args, **kwargs):
+            name = Path(args[-1]).name
+            return SimpleNamespace(
+                returncode=2,
+                stdout=(f"{args[-1]}:2:7: fqcn[action-core] Use FQCN\n"
+                        f"/other/{name}:3: var-naming[pattern] Rename\n"
+                        f"{args[-1]}:99: fqcn[action-core] Outside document\n"),
+                stderr="",
+            )
+
+        with patch.object(linter.shutil, "which", return_value="/usr/bin/ansible-lint"), patch.object(linter.subprocess, "run", side_effect=result):
+            findings, complete = linter.lint_playbook_with_status(playbook)
+        fact = next(f for f in findings if f["rule"] == "injected-facts")
+        lint = [f for f in findings if f["rule"] == "ansible-lint"]
+        self.assertEqual(fact["line"], 3)
+        self.assertEqual(lint[0]["line"], 2)
+        self.assertNotIn("line", lint[1])
+        self.assertIn("/other/", lint[1]["message"])
+        self.assertNotIn("line", lint[2])
+        self.assertTrue(complete)
+        self.assertIn("ansible-lint:var-naming[pattern]", main._lint_rule_ids(findings))
+        cr_only = linter.lint_playbook(playbook.replace("\n", "\r"), run_ansible_lint=False)
+        self.assertEqual(next(f for f in cr_only if f["rule"] == "injected-facts")["line"], 3)
+
     def test_setup_restart_clears_remembered_lint_rules(self):
         main.save_lint_lessons(main.LintLessonsIn(rules=["custom:injected-facts"]))
         main.restart_setup()
@@ -796,6 +826,10 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(main, "_probe_host", AsyncMock(side_effect=hosts)):
             await main.network_scan(main.ScanIn(cidrs="192.0.2.0/30"))
         self.assertEqual(main.scanned_hosts()["hosts"], [{"ip": "192.0.2.1", "role": "SSH"}])
+        for cidrs in (" , ", "not-a-subnet"):
+            with self.subTest(cidrs=cidrs), self.assertRaises(HTTPException):
+                await main.network_scan(main.ScanIn(cidrs=cidrs))
+            self.assertEqual(main.scanned_hosts()["hosts"], [{"ip": "192.0.2.1", "role": "SSH"}])
         main.restart_setup()
         self.assertEqual(main.scanned_hosts()["hosts"], [])
 
