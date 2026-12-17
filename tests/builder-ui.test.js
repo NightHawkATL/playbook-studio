@@ -15,7 +15,9 @@ const element = id => elements[id] ||= {
     hidden: false,
     add(name) { if (name === "hidden") this.hidden = true; },
     remove(name) { if (name === "hidden") this.hidden = false; },
-    toggle() {},
+    toggle(name, force) {
+      if (name === "hidden") this.hidden = force === undefined ? !this.hidden : force;
+    },
   },
 };
 const context = vm.createContext({
@@ -25,6 +27,8 @@ const context = vm.createContext({
 });
 vm.runInContext(script, context);
 const realApiJson = context.apiJson;
+const realRenderDetectedHostInputs = context.renderDetectedHostInputs;
+const realRenderLintFindings = context.renderLintFindings;
 
 test("filename and path edits stay synchronized without losing the directory", () => {
   vm.runInContext(`
@@ -90,6 +94,62 @@ test("scanned hosts are added only when selected and are not duplicated", () => 
   context.addScannedHost(0);
   assert.equal(vm.runInContext("draftSession.detected_hosts.length", context), 1);
   assert.equal(vm.runInContext("draftSession.detected_hosts[0].ip", context), "192.0.2.1");
+});
+
+test("completed setup can scan from the builder and select saved SSH hosts", async () => {
+  context.renderDetectedHostInputs = realRenderDetectedHostInputs;
+  vm.runInContext(`
+    draftSession = { id: "scan-builder", detected_hosts: [] };
+    activeId = "scan-builder";
+    onboardingCompleted = true;
+    cachedSettingsMeta = { wizard_state: { scanCidrs: "192.0.2.0/30" } };
+    scannedHostsOpen = false;
+    hostScanCidrs = null;
+    hostScanLoading = false;
+    networkScanInProgress = false;
+    scannedHostSuggestions = [];
+    rightTab = "yaml";
+  `, context);
+  const calls = [];
+  let finishScan;
+  context.apiJson = async (url, opts = {}) => {
+    calls.push({ url, body: opts.body && JSON.parse(opts.body) });
+    if (url === "/api/network/scan") return new Promise(resolve => { finishScan = resolve; });
+    return { hosts: calls.length === 1 ? [] : [{ ip: "192.0.2.1", role: "Linux / SSH Host" }] };
+  };
+  await context.loadScannedHosts();
+  assert.equal(vm.runInContext("hostScanCidrs", context), "192.0.2.0/30");
+  assert.match(element("detectedHostsBox").innerHTML, /No saved SSH hosts/);
+  assert.equal(calls.length, 1);
+  const pending = context.scanHostsFromBuilder();
+  assert.equal(calls[1].url, "/api/network/scan");
+  assert.equal(calls[1].body.cidrs, "192.0.2.0/30");
+  assert.match(element("detectedHostsBox").innerHTML, /Scanning networks/);
+  finishScan({ scanned: 2, hosts: [] });
+  await pending;
+  assert.equal(calls[2].url, "/api/network/hosts");
+  assert.match(element("detectedHostsBox").innerHTML, /1 SSH host\(s\) saved/);
+  assert.equal(vm.runInContext("draftSession.detected_hosts.length", context), 0);
+  context.addScannedHost(0);
+  assert.equal(vm.runInContext("draftSession.detected_hosts[0].ip", context), "192.0.2.1");
+});
+
+test("builder scan reports invalid input and scan failures without replacing suggestions", async () => {
+  vm.runInContext(`
+    hostScanCidrs = " ";
+    hostScanLoading = false;
+    networkScanInProgress = false;
+  `, context);
+  let calls = 0;
+  context.apiJson = async () => { calls++; throw new Error("Invalid CIDR"); };
+  await context.scanHostsFromBuilder();
+  assert.equal(calls, 0);
+  assert.match(element("detectedHostsBox").innerHTML, /Enter at least one subnet/);
+  vm.runInContext('hostScanCidrs = "invalid";', context);
+  await context.scanHostsFromBuilder();
+  assert.equal(calls, 1);
+  assert.match(element("detectedHostsBox").innerHTML, /Scan failed or could not be confirmed.*Invalid CIDR/);
+  assert.match(element("detectedHostsBox").innerHTML, /192.0.2.1/);
 });
 
 test("Semaphore setup requires review and invalidates approval after edits", async () => {
@@ -219,6 +279,7 @@ test("lint refinement asks before saving resolved rules", async () => {
   context.window.confirm = () => answers.shift();
   await context.refineLintFindings();
   assert.equal(vm.runInContext("draftSession.yaml", context), "new");
+  assert.equal(element("lintRefineProgress").classList.hidden, true);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].body.yaml, "old");
   assert.match(element("lintRefineStatus").textContent, /approval was declined/);
@@ -247,6 +308,7 @@ test("lint refinement does not overwrite edits made while AI is working", async 
   resolve({ yaml: "AI result", reply: "Fixed", rules_verified: true, resolved_rules: ["custom:injected-facts"] });
   await pending;
   assert.equal(vm.runInContext("draftSession.yaml", context), "user edit");
+  assert.equal(element("lintRefineProgress").classList.hidden, true);
   assert.deepEqual(calls, ["/api/ai/refine-lint"]);
 });
 
@@ -285,6 +347,54 @@ test("older lint responses do not replace findings for the current YAML", async 
   pending[0]({ findings: [{ message: "old findings" }] });
   await first;
   assert.deepEqual(rendered, ["new findings"]);
+  context.renderLintFindings = realRenderLintFindings;
+});
+
+test("lint findings select only current, valid playbook lines", () => {
+  vm.runInContext(`
+    draftSession = { id: "locations", yaml: "first\\nsecond line\\nthird", chat: [] };
+    activeId = "locations";
+    rightTab = "yaml";
+    scrollEditorToLine = () => {};
+  `, context);
+  const editor = element("yamlEditor");
+  editor.value = "first\nsecond line\nthird";
+  let selected = null;
+  editor.focus = () => { editor.focused = true; };
+  editor.setSelectionRange = (start, end) => { selected = [start, end]; };
+  context.renderLintFindings([
+    { level: "warn", message: "Bad option", line: 2 },
+    { level: "warn", message: "Other file" },
+    { level: "warn", message: "Invalid location", line: 99 },
+  ]);
+  assert.match(element("lintPanel").innerHTML, /onclick="goToLintLine\(2\)">Line 2: Bad option/);
+  assert.equal((element("lintPanel").innerHTML.match(/class="lint-link"/g) || []).length, 1);
+  context.goToLintLine(2);
+  assert.equal(editor.focused, true);
+  assert.deepEqual(selected, [6, 17]);
+  selected = null;
+  vm.runInContext('draftSession.yaml = "changed\\nsecond line\\nthird";', context);
+  context.goToLintLine(2);
+  assert.equal(selected, null);
+  vm.runInContext('draftSession = { id: "other", yaml: "first\\nsecond line\\nthird", chat: [] }; activeId = "other";', context);
+  context.goToLintLine(2);
+  assert.equal(selected, null);
+});
+
+test("lint navigation uses the textarea's normalized line endings", () => {
+  vm.runInContext(`
+    draftSession = { id: "crlf", yaml: "first\\r\\nsecond\\r\\nthird", chat: [] };
+    activeId = "crlf";
+    rightTab = "yaml";
+  `, context);
+  const editor = element("yamlEditor");
+  editor.value = "first\nsecond\nthird";
+  let selected;
+  editor.focus = () => {};
+  editor.setSelectionRange = (start, end) => { selected = [start, end]; };
+  context.renderLintFindings([{ level: "warn", message: "Warning", line: 2 }]);
+  context.goToLintLine(2);
+  assert.deepEqual(selected, [6, 12]);
 });
 
 test("declining a refinement preserves the playbook and does not remember rules", async () => {
@@ -300,6 +410,7 @@ test("declining a refinement preserves the playbook and does not remember rules"
   };
   await context.refineLintFindings();
   assert.equal(vm.runInContext("draftSession.yaml", context), "original");
+  assert.equal(element("lintRefineProgress").classList.hidden, true);
   assert.deepEqual(calls, ["/api/ai/refine-lint"]);
   assert.match(element("lintRefineStatus").textContent, /not applied/);
 
@@ -317,12 +428,42 @@ test("lint refinement shows progress and leaves errors visible", async () => {
   context.apiJson = () => new Promise((_resolve, fail) => { reject = fail; });
   const pending = context.refineLintFindings();
   assert.equal(element("refineLintBtn").disabled, true);
+  assert.equal(element("lintRefineProgress").classList.hidden, false);
+  assert.equal(element("chatRefineProgress").classList.hidden, true);
   assert.match(element("lintRefineStatus").textContent, /waiting for the AI/);
   reject(new Error("Provider timed out"));
   await pending;
   assert.equal(element("refineLintBtn").disabled, false);
+  assert.equal(element("lintRefineProgress").classList.hidden, true);
   assert.match(element("lintRefineStatus").textContent, /Provider timed out/);
   assert.equal(element("lintRefineStatus").dataset.state, "error");
+});
+
+test("manual refinement progress stops before confirmation and on failure", async () => {
+  vm.runInContext(`
+    draftSession = { id: "chat-progress", yaml: "original", chat: [] };
+    activeId = "chat-progress";
+  `, context);
+  element("chatInput").value = "Refine";
+  let resolve;
+  context.apiJson = () => new Promise(done => { resolve = done; });
+  context.window.confirm = () => {
+    assert.equal(element("chatRefineProgress").classList.hidden, true);
+    return false;
+  };
+  const pending = context.sendChat();
+  assert.equal(element("chatRefineProgress").classList.hidden, false);
+  assert.equal(element("lintRefineProgress").classList.hidden, true);
+  resolve({ yaml: "updated" });
+  await pending;
+  assert.equal(element("chatRefineProgress").classList.hidden, true);
+  assert.equal(vm.runInContext("draftSession.yaml", context), "original");
+
+  element("chatInput").value = "Retry";
+  context.apiJson = async () => { throw new Error("Offline"); };
+  await context.sendChat();
+  assert.equal(element("chatRefineProgress").classList.hidden, true);
+  assert.match(vm.runInContext("draftSession.chat.at(-1).text", context), /Offline/);
 });
 
 test("refinement explains when no rules can be remembered", async () => {

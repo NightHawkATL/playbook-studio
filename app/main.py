@@ -25,7 +25,7 @@ from google import genai
 from google.genai import errors as genai_errors, types as genai_types
 from pydantic import BaseModel
 
-from app.linter import lint_playbook, lint_playbook_with_status
+from app.linter import LintFinding, lint_playbook, lint_playbook_with_status
 
 DATA_DIR = Path(os.environ.get("PS_DATA_DIR", "/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -247,14 +247,14 @@ def _valid_lint_rule(rule: str) -> bool:
     return bool(match and match.group(1) in ANSIBLE_LINT_RULES)
 
 
-def _lint_rule_ids(findings: List[Dict[str, str]]) -> set[str]:
+def _lint_rule_ids(findings: List[LintFinding]) -> set[str]:
     rules = set()
     for finding in findings:
         rule = finding.get("rule", "")
         if rule in CUSTOM_LINT_RULES:
             rules.add(f"custom:{rule}")
         elif rule == "ansible-lint":
-            match = re.match(r"^Line \d+: ([a-z][a-z0-9-]*(?:\[[a-z0-9_.-]+\])?)(?:\s|:|\[|$)", finding.get("message", ""))
+            match = re.match(r"^(?:Line \d+|.+?\.ya?ml:\d+): ([a-z][a-z0-9-]*(?:\[[a-z0-9_.-]+\])?)(?:\s|:|\[|$)", finding.get("message", ""))
             if match:
                 rule_id = "ansible-lint:" + match.group(1)
                 if _valid_lint_rule(rule_id):
@@ -2235,6 +2235,9 @@ async def network_scan(body: ScanIn):
             ips.append(str(host))
             if len(ips) > 1024:
                 raise HTTPException(400, "Scan capped at 1024 IPs per request; scan smaller subnets (e.g. /24).")
+
+    if not ips:
+        raise HTTPException(400, "Enter at least one subnet to scan.")
 
     sem = asyncio.Semaphore(128)
     results = await asyncio.gather(*[_probe_host(ip, sem) for ip in ips])

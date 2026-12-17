@@ -73,7 +73,7 @@ In **Do it all for me** or **Hold my hands**, push the current YAML to Git and s
 
 Review and approve the proposed repository, inventory, variable-group and task-template changes before applying them. Existing resources are reused where possible; changes require approval. Studio preserves other variables and template variable groups, but cannot compare existing secret values. If an operation fails, some changes may already have succeeded; review again before retrying. Studio does not start a task or add schedules, and existing Semaphore schedules and integrations remain active. Review the resulting template and any triggers before running. **Tell me what to do** provides manual Semaphore steps; selecting Semaphore's **Skip — I only use Ansible CLI** in Getting Started skips the integrated handoff and Git push.
 
-After a network scan, Step 1 can show the latest discovered SSH hosts as suggestions. Selecting a host adds it only to the current playbook; an open SSH port does not verify access or suitability. The latest SSH-host addresses and detected roles are saved locally until another scan or **Restart Setup**.
+In Step 1, **Show scanned SSH hosts** loads the latest saved suggestions and lets you scan subnets again, even after Getting Started is complete. A new scan replaces the saved results. Selecting a host adds it only to the current playbook; an open SSH port does not verify access or suitability. The latest SSH-host addresses and detected roles are saved locally until another scan or **Restart Setup**.
 
 <p align="center">
   <img src="images/review.png" alt="Step 4 - Review and Export" width="85%">
@@ -82,9 +82,9 @@ After a network scan, Step 1 can show the latest discovered SSH hosts as suggest
 ---
 
 ### 3. Real-Time Editor & Guardrail Linter
-The right-hand pane provides tabbed access to the playbook YAML and generated inventory definitions. A live background linter checks for syntax errors, deprecations, and custom production guardrails as you type.
+The right-hand pane provides tabbed access to the playbook YAML and generated inventory definitions. A live background linter checks for syntax errors, deprecations, and custom production guardrails as you type. Select a finding with a line number to open and highlight that line in the playbook; findings without a reliable playbook location are not clickable.
 
-Use **Refine Lint Findings** in the separate lint panel to send the current playbook and its lint findings to the configured AI provider. Studio shows progress and asks before updating the YAML. Review the resulting YAML and remaining findings; an AI fix is not guaranteed. When complete lint checks show that identifiable rules were cleared, you can approve remembering their identifiers for future AI prompts. This does not retrain the model or guarantee compliance. No playbook text is saved as a lesson. Use **Remembered lint rules** to view or clear them; restarting setup clears them too. Manual chat refinement also asks before updating YAML.
+Use **Refine Lint Findings** in the separate lint panel to send the current playbook and its lint findings to the configured AI provider. An indeterminate indicator shows that refinement is in progress; the provider does not report a percentage. Studio asks before updating the YAML. Review the resulting YAML and remaining findings; an AI fix is not guaranteed. When complete lint checks show that identifiable rules were cleared, you can approve remembering their identifiers for future AI prompts. This does not retrain the model or guarantee compliance. No playbook text is saved as a lesson. Use **Remembered lint rules** to view or clear them; restarting setup clears them too. Manual chat refinement also shows the indicator and asks before updating YAML.
 
 <p align="center">
   <img src="images/playbook-yaml.png" alt="Playbook YAML Editor" width="75%">
