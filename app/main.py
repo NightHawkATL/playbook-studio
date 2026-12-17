@@ -285,6 +285,8 @@ def _gemini_api_error(exc: genai_errors.APIError) -> HTTPException:
         return HTTPException(429, "Gemini rate limit or quota exceeded. Check your quota and try again.")
     if exc.code == 404:
         return HTTPException(502, "Gemini model or resource was not found. Use Load Models in Settings to select an available model.")
+    if exc.code == 503:
+        return HTTPException(503, "Gemini is temporarily unavailable (HTTP 503). Try again later or select a different model.")
     return HTTPException(502, f"Gemini API request failed (HTTP {exc.code}). Check the key and model settings.")
 
 
