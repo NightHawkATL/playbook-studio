@@ -50,6 +50,78 @@ test("filename and path edits stay synchronized without losing the directory", (
   assert.equal(element("step1Path").value, "new-folder/final.yml");
 });
 
+test("Semaphore handoff follows the selected mode and CLI-only setting", () => {
+  vm.runInContext(`
+    draftSession = { id: "handoff", path: "demo.yml", target: "all", yaml: "test", specifics: {}, detected_hosts: [] };
+    activeId = "handoff";
+    activeStep = 4;
+    cachedSettingsMeta = { wizard_state: { wizSemChoice: "existing" } };
+  `, context);
+  element("sideMode").value = "do-it-all";
+  context.renderStep();
+  assert.match(element("stepContent").innerHTML, /Configure in Semaphore/);
+  element("sideMode").value = "tell-me";
+  context.renderStep();
+  assert.doesNotMatch(element("stepContent").innerHTML, /Configure in Semaphore/);
+  assert.match(element("stepContent").innerHTML, /register the repository/);
+  element("sideMode").value = "hold-hands";
+  vm.runInContext('cachedSettingsMeta.wizard_state.wizSemChoice = "skip"', context);
+  context.renderStep();
+  assert.doesNotMatch(element("stepContent").innerHTML, /Configure in Semaphore/);
+  assert.doesNotMatch(element("stepContent").innerHTML, /Push .* to Git/);
+  assert.match(element("stepContent").innerHTML, /ansible-playbook/);
+  element("wizSemChoice").value = "skip";
+  element("wizGitChoice").value = "deploy-gitea-docker";
+  element("wizMode").value = "do-it-all";
+  context.renderPreviewOnly();
+  assert.doesNotMatch(element("deployActionArea").innerHTML, /Gitea/);
+});
+
+test("scanned hosts are added only when selected and are not duplicated", () => {
+  vm.runInContext(`
+    draftSession = { id: "scan", detected_hosts: [] };
+    activeId = "scan";
+    scannedHostSuggestions = [{ ip: "192.0.2.1", role: "Linux / SSH Host" }];
+    rightTab = "yaml";
+    toast = () => {};
+  `, context);
+  assert.equal(vm.runInContext("draftSession.detected_hosts.length", context), 0);
+  context.addScannedHost(0);
+  context.addScannedHost(0);
+  assert.equal(vm.runInContext("draftSession.detected_hosts.length", context), 1);
+  assert.equal(vm.runInContext("draftSession.detected_hosts[0].ip", context), "192.0.2.1");
+});
+
+test("Semaphore setup requires review and invalidates approval after edits", async () => {
+  vm.runInContext(`
+    draftSession = { id: "setup", path: "playbooks/demo.yml", yaml: "pushed", target: "all", detected_hosts: [] };
+    activeId = "setup";
+    semaphoreSetupApproval = null;
+  `, context);
+  element("semProject").value = "1";
+  element("semInventory").value = "30";
+  element("semExtraVars").value = '{"NTP_SERVER":"ntp.test"}';
+  element("semEnvironment").value = '{"ANSIBLE_FORKS":"15"}';
+  const calls = [];
+  context.apiJson = async (url, opts) => {
+    calls.push({ url, body: JSON.parse(opts.body) });
+    return url.endsWith("preview") ? { project: "Home", changes: ["Reuse inventory"], approval: "signed" }
+      : { completed: ["task template configured"] };
+  };
+  await context.applySemaphoreSetup();
+  assert.equal(calls.length, 0);
+  await context.previewSemaphoreSetup();
+  assert.match(element("semSetupReview").textContent, /Reuse inventory/);
+  assert.equal(element("semaphoreApply").disabled, false);
+  context.invalidateSemaphoreReview();
+  await context.applySemaphoreSetup();
+  assert.equal(calls.length, 1);
+  await context.previewSemaphoreSetup();
+  await context.applySemaphoreSetup();
+  assert.equal(calls[2].body.approval, "signed");
+  assert.equal(calls[2].body.inventory_id, 30);
+});
+
 test("selecting a discovered AI service does not carry an unsaved key to it", () => {
   vm.runInContext(`
     renderPreviewOnly = () => {};
