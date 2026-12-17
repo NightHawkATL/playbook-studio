@@ -268,10 +268,12 @@
       <button class="pill" id="topSemHealth" onclick="openServiceHealthModal('semaphore')" title="Click for Semaphore health, updates &amp; recovery" style="cursor:pointer;background:transparent;">Sem: <strong id="topSemHealthVal">—</strong><span class="badge b-warn hidden" id="topSemUpdateBadge" style="margin-left:5px;padding:1px 5px;font-size:10px;">↑ Update</span></button>
       <button class="pill" id="topGitHealth" onclick="openServiceHealthModal('gitea')" title="Click for Gitea health, updates &amp; recovery" style="cursor:pointer;background:transparent;">Gitea: <strong id="topGitHealthVal">—</strong><span class="badge b-warn hidden" id="topGitUpdateBadge" style="margin-left:5px;padding:1px 5px;font-size:10px;">↑ Update</span></button>
       <button class="btn btn-sm" id="btnTopCheckUpdates" onclick="checkServicesUpdates(true)" title="Check GitHub for newer Semaphore &amp; Gitea releases now" style="padding:3px 8px;font-size:11px;">Check Updates</button>
+      <button class="btn btn-sm hidden" id="studioUpdateBadge" onclick="switchView('settings')" title="A Playbook Studio update is available">Studio Update</button>
       <span class="pill">Mode: <strong id="topModeLabel">Hold my hands</strong></span>
       <span class="pill">AI: <strong id="topAiLabel">OpenAI-Compatible</strong></span>
       <button class="btn btn-sm btn-danger hidden" id="topStopGenerationBtn" onclick="stopGeneration()">Stop AI Generation</button>
       <span class="pill hidden" id="unsavedPill" style="border-color:var(--warn);color:var(--warn);">Unsaved Settings</span>
+      <button class="btn btn-sm" onclick="signOut()">Sign out</button>
     </div>
   </header>
 
@@ -685,6 +687,14 @@
                     <option value="paper">Daylight Paper (Light)</option>
                   </select>
                 </div>
+                <div class="card">
+                  <div class="card-title">Playbook Studio Version</div>
+                  <div>Installed: <strong id="studioVersion">Loading...</strong></div>
+                  <div class="muted" id="studioUpdateStatus" role="status" aria-live="polite">Update status not checked.</div>
+                  <button class="btn btn-sm" onclick="checkStudioUpdates()">Check for Studio Updates</button>
+                  <a href="https://gitea.dom-pr.com/NightHawk-ATL/playbook-studio/releases" target="_blank" rel="noopener noreferrer">Release notes</a>
+                  <div class="muted">Update the container from your host; Studio does not update itself.</div>
+                </div>
               </div>
               <div class="row">
                 <div class="field"><label>Custom Accent Color</label><input class="input" type="color" id="setAccent" value="#e09132" onchange="applyCustomAccent(true)" style="height:34px;padding:2px;" /></div>
@@ -1003,12 +1013,28 @@ async function apiJson(url, opts = {}) {
   });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
+    if (r.status === 401 && url !== "/api/auth/login") {
+      window.location.assign("/login");
+      const error = new Error("Session expired. Sign in again.");
+      error.sessionExpired = true;
+      throw error;
+    }
     const detail = data.detail;
     const error = new Error(typeof detail === "string" ? detail : (detail?.message || `HTTP ${r.status}`));
     if (typeof detail?.ai_response === "string") error.aiResponse = detail.ai_response;
     throw error;
   }
   return data;
+}
+
+async function signOut() {
+  if (!confirmLeaveSettings()) return;
+  try {
+    await apiJson("/api/auth/logout", { method: "POST" });
+    window.location.assign("/login");
+  } catch (e) {
+    toast("Could not sign out: " + e.message);
+  }
 }
 
 async function initApp() {
@@ -1027,10 +1053,13 @@ async function initApp() {
     renderRightPane();
     renderChat();
     checkServicesHealth(false);
+    loadStudioVersion();
+    checkStudioUpdates();
     if (!s.onboarding_completed && !s.tutorial_seen) {
       openWizardTutorial(true);
     }
   } catch (err) {
+    if (err.sessionExpired) return;
     sessions = DEFAULT_SEED;
     activeId = sessions[0].id;
     switchView("studio");
@@ -1040,6 +1069,35 @@ async function initApp() {
     renderChat();
     onAiFlavorChange(false);
     toast("Offline preview mode (" + err.message + ")");
+  }
+}
+
+async function loadStudioVersion() {
+  try {
+    const data = await apiJson("/api/studio/version");
+    document.getElementById("studioVersion").textContent = data.version;
+  } catch (e) {
+    if (!e.sessionExpired) document.getElementById("studioVersion").textContent = "Unavailable";
+  }
+}
+
+async function checkStudioUpdates() {
+  const status = document.getElementById("studioUpdateStatus");
+  status.textContent = "Checking Gitea for updates...";
+  try {
+    const data = await apiJson("/api/studio/updates");
+    document.getElementById("studioVersion").textContent = data.current_version;
+    document.getElementById("studioUpdateBadge").classList.toggle("hidden", data.update_available !== true);
+    status.textContent = data.update_available === null
+      ? `Latest release: ${data.latest_version}. This build has no comparable release version.`
+      : data.update_available
+        ? `Update available: ${data.latest_version}.`
+        : `Up to date (latest release: ${data.latest_version}).`;
+  } catch (e) {
+    if (!e.sessionExpired) {
+      document.getElementById("studioUpdateBadge").classList.add("hidden");
+      status.textContent = "Update check unavailable: " + e.message;
+    }
   }
 }
 
@@ -2999,6 +3057,10 @@ async function executeStackDeploy(app, method, appendLog = false) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
+    if (resp.status === 401) {
+      window.location.assign("/login");
+      throw new Error("Session expired. Sign in again.");
+    }
     if (!resp.ok || !resp.body) {
       const errData = await resp.json().catch(() => ({}));
       throw new Error(errData.detail || `HTTP ${resp.status}`);

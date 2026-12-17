@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sign in - Playbook Studio</title>
+  <style>
+    body { font: 14px system-ui, sans-serif; background: #17191e; color: #e8e9ed; display: grid; place-items: center; min-height: 100vh; margin: 0; }
+    main { background: #232731; border: 1px solid #3b414d; border-radius: 6px; padding: 24px; width: min(360px, 80vw); }
+    h1 { font-size: 20px; margin: 0 0 16px; }
+    label { display: block; margin: 12px 0 5px; }
+    input { box-sizing: border-box; width: 100%; padding: 9px; color: inherit; background: #17191e; border: 1px solid #4b5360; border-radius: 4px; }
+    button { margin-top: 16px; padding: 9px 16px; border: 0; border-radius: 4px; background: #e09132; color: #161616; font-weight: 700; cursor: pointer; }
+    #error { color: #ff9a9a; min-height: 1.4em; margin: 10px 0 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Playbook Studio</h1>
+    <form id="loginForm">
+      <label for="username">Administrator username</label>
+      <input id="username" autocomplete="username" required />
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" required />
+      <button id="submit" type="submit">Sign in</button>
+      <p id="error" role="alert"></p>
+    </form>
+  </main>
+  <script>
+    document.getElementById("loginForm").addEventListener("submit", async event => {
+      event.preventDefault();
+      const button = document.getElementById("submit");
+      const error = document.getElementById("error");
+      button.disabled = true;
+      error.textContent = "";
+      try {
+        const response = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username: document.getElementById("username").value, password: document.getElementById("password").value }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail || "Sign-in failed.");
+        window.location.assign("/");
+      } catch (e) {
+        error.textContent = e.message;
+      } finally {
+        button.disabled = false;
+        document.getElementById("password").value = "";
+      }
+    });
+  </script>
+</body>
+</html>
