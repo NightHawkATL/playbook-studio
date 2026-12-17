@@ -192,35 +192,100 @@ The internal linter runs automatically on keystroke and before Git operations:
 
 The app runs as UID/GID `10001`, with a read-only container filesystem, a writable `/data` mount and temporary `/tmp`. It requires an initial local administrator password. Authentication does **not** encrypt traffic: use HTTPS through a trusted reverse proxy, set `PS_SECURE_COOKIES=true`, and restrict network access. Do not expose the HTTP port directly to untrusted networks.
 
-1. Clone this repository and prepare a private data directory:
+1. Create a new, empty directory for the Compose file and its private bind-mount directory:
    ```bash
-   git clone https://gitea.dom-pr.com/NightHawk-ATL/playbook-studio.git
+   mkdir playbook-studio
    cd playbook-studio
-   mkdir -p data
-   chmod 700 data
+   mkdir -m 700 data
    ```
 
-2. For a new installation, create a password file **inside the data directory** (at least 12 characters; never commit it). It is only read to create the account; the username defaults to `admin` and can be set using `PS_ADMIN_USERNAME` before first start.
+2. Save this as `compose.yaml` in that directory:
+
+   ```yaml
+   services:
+     playbook-studio:
+       image: nighthawkatl/playbook-studio:v0.1.0
+       container_name: playbook-studio
+       restart: unless-stopped
+       read_only: true
+       cap_drop:
+         - ALL
+       security_opt:
+         - no-new-privileges:true
+       tmpfs:
+         - /tmp
+       ports:
+         - "8420:8420"
+       environment:
+         PS_DATA_DIR: /data
+         PS_ADMIN_USERNAME: ${PS_ADMIN_USERNAME:-admin}
+         PS_ADMIN_PASSWORD: ${PS_ADMIN_PASSWORD:-}
+         PS_ADMIN_PASSWORD_FILE: ${PS_ADMIN_PASSWORD_FILE:-}
+         PS_SECURE_COOKIES: ${PS_SECURE_COOKIES:-false}
+       volumes:
+         - ./data:/data
+   ```
+
+   `./data` is a host bind mount relative to the Compose file. The container's `/data` holds the database, encryption key, and other persistent application data. The container process must be able to read and write it as UID/GID `10001`; creating the host directory before starting avoids Docker creating it with incompatible ownership.
+
+3. Choose **one** bootstrap method for the local administrator. The password must be at least 12 characters. `PS_ADMIN_USERNAME` defaults to `admin`; set it before the first start to choose a different username. Do not set both password sources.
+
+   **Option A — password file (recommended):** Create the file inside the empty data directory; never commit it.
    ```bash
    umask 077
    read -r -s -p "Initial administrator password: " password; echo
    printf '%s\n' "$password" > data/.bootstrap-password
    unset password
-   sudo chown -R 10001:10001 data
+   sudo chown 10001:10001 data data/.bootstrap-password
+   PS_ADMIN_USERNAME=admin PS_ADMIN_PASSWORD= PS_ADMIN_PASSWORD_FILE=/data/.bootstrap-password PS_SECURE_COOKIES=true docker compose up -d
    ```
-   **Upgrading:** Back up the entire existing data directory, including `.secret.key`, first. Existing root-owned data must be manually migrated to UID/GID `10001`, including the database and key, as above; review the target directory before running recursive `chown`. The application never automatically changes ownership of existing data. The bootstrap password initializes the new account without deleting existing playbooks or settings.
+   Change `admin` in the command if you want another initial username. The file path is **inside the container**; the file itself is `./data/.bootstrap-password` on the host. After confirming sign-in works, remove the host file (for example, `sudo rm data/.bootstrap-password`).
 
-3. Start the local build (substitute `PS_SECURE_COOKIES=true` when HTTPS is configured):
+   **Option B — username and password environment variables:** This avoids a password file, but the password may be visible through container inspection and inherited by the Compose process. Use a protected file when possible.
    ```bash
-   PS_ADMIN_PASSWORD_FILE=/data/.bootstrap-password PS_SECURE_COOKIES=true docker compose up -d --build
+   sudo chown 10001:10001 data
+   read -r -p "Initial administrator username [admin]: " username
+   read -r -s -p "Initial administrator password: " password; echo
+   PS_ADMIN_USERNAME="${username:-admin}" PS_ADMIN_PASSWORD="$password" PS_ADMIN_PASSWORD_FILE= PS_SECURE_COOKIES=true docker compose up -d
+   unset username password
    ```
-   After confirming sign-in works, remove the bootstrap file from the host and omit `PS_ADMIN_PASSWORD_FILE` on future Compose invocations. The stored password hash is retained in `studio.db`; changing an environment variable or password file later does not change the account. `PS_ADMIN_PASSWORD` can instead supply a password, but environment variables may be visible through container inspection; prefer a protected file.
+   After confirming sign-in works, recreate the container without the bootstrap password in its environment:
+   ```bash
+   PS_ADMIN_PASSWORD= PS_ADMIN_PASSWORD_FILE= PS_SECURE_COOKIES=true docker compose up -d --force-recreate
+   ```
+
+   These settings initialize the account only once. The stored password hash is retained in `studio.db`; changing the environment variables or password file later does not change the account.
+
+   **Upgrading:** Do not create a replacement directory over existing data. Back up the entire existing data directory, including `.secret.key`, first. Existing root-owned data must be manually migrated to UID/GID `10001`, including the database and key. For example, after checking that `data` is the correct directory, an administrator can run `sudo chown -R 10001:10001 data`. This changes ownership of everything under that path; review it before running the command. The application never automatically changes ownership of existing data. The bootstrap password initializes the new account without deleting existing playbooks or settings.
 
 4. Open the HTTPS address of your reverse proxy and sign in. The public `/api/health` endpoint is available without a session. Sessions expire after 12 hours. Failed logins are limited per client address; a reverse proxy may cause clients to share a limit.
 
-For the published image, replace `build: .` in your Compose file with `image: nighthawkatl/playbook-studio:v0.1.0`. Keep the same data mount and security settings. For a later release, change the image tag, run `docker compose pull` and `docker compose up -d` on the host. Back up data before upgrades; Studio does not update its own container.
+For a later release, change the image tag, run `docker compose pull` and `docker compose up -d` on the host. Back up data before upgrades; Studio does not update its own container. To build from source instead, clone the repository and use its `compose.yaml` with `docker compose up -d --build`.
 
 To reset the password, run `docker compose exec -it playbook-studio python -m app.auth reset`. This prompts locally and revokes existing sessions without deleting application data.
+
+#### Deploying Semaphore or Gitea to a Docker host
+
+The Getting Started Docker and TrueNAS deployment actions connect to the target over SSH. These target-host folders are separate from Playbook Studio's own `/data` bind mount:
+
+| Service | Default directory on the target host | Files and data |
+| :--- | :--- | :--- |
+| Semaphore | `/opt/semaphore` | `compose.yaml` and the `data` bind-mount directory |
+| Gitea | `/opt/gitea` | `compose.yaml` and the `data` bind-mount directory |
+
+The current deployment screen does not provide a custom Docker deployment directory. The SSH user must be able to create and write the applicable `/opt` directory, write its `compose.yaml`, and run Docker and Compose **without an interactive sudo prompt**. The app writes `compose.yaml` in that directory and can overwrite an existing file; back up existing stacks and do not point it at a stack you need to preserve. The Semaphore Compose file contains administrator credentials, so restrict directory and file access.
+
+On the target host, check the selected user's effective access with:
+
+```bash
+id
+docker info >/dev/null
+docker compose version
+```
+
+The user must also be able to connect over SSH, and `curl` and `base64` must be available on the target. For a **new** deployment directory, an administrator can create the appropriate `/opt/semaphore` or `/opt/gitea` directory with ownership and permissions for the SSH user. Inspect and back up any existing directory before changing ownership. Ensure each service's data directory is writable by its container user; the generated Gitea Compose configuration uses UID/GID `1000`.
+
+Access to the Docker daemon is highly privileged and commonly equivalent to root access. Grant it only to trusted users. The current deployer runs Docker commands as the SSH user and does not automatically elevate them with sudo. Its combined directory/Docker/Compose check can report “Docker or Docker Compose is not installed” when directory creation actually failed; inspect the accompanying error such as `mkdir: Permission denied`.
 
 ---
 
