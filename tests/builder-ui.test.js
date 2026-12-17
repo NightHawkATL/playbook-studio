@@ -115,7 +115,7 @@ test("completed setup can scan from the builder and select saved SSH hosts", asy
   context.apiJson = async (url, opts = {}) => {
     calls.push({ url, body: opts.body && JSON.parse(opts.body) });
     if (url === "/api/network/scan") return new Promise(resolve => { finishScan = resolve; });
-    return { hosts: calls.length === 1 ? [] : [{ ip: "192.0.2.1", role: "Linux / SSH Host" }] };
+    return { hosts: calls.length === 1 ? [] : [{ ip: "192.0.2.1", role: "Linux / SSH Host", ports: [22] }, { ip: "192.0.2.2", role: "Web", ports: [80] }] };
   };
   await context.loadScannedHosts();
   assert.equal(vm.runInContext("hostScanCidrs", context), "192.0.2.0/30");
@@ -129,6 +129,7 @@ test("completed setup can scan from the builder and select saved SSH hosts", asy
   await pending;
   assert.equal(calls[2].url, "/api/network/hosts");
   assert.match(element("detectedHostsBox").innerHTML, /1 SSH host\(s\) saved/);
+  assert.doesNotMatch(element("detectedHostsBox").innerHTML, /192.0.2.2/);
   assert.equal(vm.runInContext("draftSession.detected_hosts.length", context), 0);
   context.addScannedHost(0);
   assert.equal(vm.runInContext("draftSession.detected_hosts[0].ip", context), "192.0.2.1");
@@ -150,6 +151,92 @@ test("builder scan reports invalid input and scan failures without replacing sug
   assert.equal(calls, 1);
   assert.match(element("detectedHostsBox").innerHTML, /Scan failed or could not be confirmed.*Invalid CIDR/);
   assert.match(element("detectedHostsBox").innerHTML, /192.0.2.1/);
+});
+
+test("settings can scan, show all saved hosts, and edit or remove a host", async () => {
+  vm.runInContext(`
+    networkScanInProgress = false;
+    hostScanLoading = false;
+    networkHostUpdateInProgress = false;
+    cachedSettingsMeta = { wizard_state: { scanCidrs: "192.0.2.0/30" } };
+  `, context);
+  element("settingsScanCidrs").value = "192.0.2.0/30";
+  element("closeNetworkHostsBtn").focus = () => {};
+  element("manageHostsBtn").focus = () => {};
+  let hosts = [
+    { ip: "192.0.2.1", role: "SSH", ports: [22], name: "", notes: "" },
+    { ip: "192.0.2.2", role: "Web", ports: [80], name: "", notes: "" },
+  ];
+  context.apiJson = async (url, opts = {}) => {
+    if (url === "/api/network/scan") return { hosts, scanned: 2 };
+    if (url === "/api/network/hosts") return { hosts: hosts.map(host => ({ ...host })), cidrs: "192.0.2.0/30" };
+    if (opts.method === "PUT") {
+      hosts[1] = { ...hosts[1], ...JSON.parse(opts.body) };
+      return { host: hosts[1] };
+    }
+    if (opts.method === "DELETE") {
+      hosts = hosts.filter(host => host.ip !== "192.0.2.2");
+      return { ok: true };
+    }
+    throw new Error("Unexpected request");
+  };
+  await context.scanHostsFromSettings();
+  assert.match(element("settingsHostCount").textContent, /2 saved host/);
+  assert.match(element("settingsScanStatus").textContent, /found 2 host/);
+  await context.openNetworkHosts();
+  assert.match(element("networkHostsList").innerHTML, /192.0.2.2/);
+  context.editNetworkHost(1);
+  element("networkHostName").value = "NAS";
+  element("networkHostNotes").value = "Storage";
+  await context.saveNetworkHost(1);
+  assert.match(element("networkHostsList").innerHTML, /NAS/);
+  assert.match(element("networkHostsList").innerHTML, /Storage/);
+  context.window.confirm = () => true;
+  await context.deleteNetworkHost(1);
+  assert.match(element("settingsHostCount").textContent, /1 saved host/);
+  assert.doesNotMatch(element("networkHostsList").innerHTML, /NAS/);
+  context.closeNetworkHosts();
+});
+
+test("settings reports failed scans and preserves unsaved host edits on save failure", async () => {
+  vm.runInContext(`
+    networkScanInProgress = false; hostScanLoading = false; networkHostUpdateInProgress = false;
+    savedNetworkHosts = [{ ip: "192.0.2.8", role: "SSH", ports: [22], name: "", notes: "" }];
+    editingNetworkHost = null;
+  `, context);
+  context.apiJson = async () => { throw new Error("Offline"); };
+  element("settingsScanCidrs").value = "192.0.2.0/30";
+  await context.scanHostsFromSettings();
+  assert.match(element("settingsScanStatus").textContent, /Offline/);
+  assert.equal(element("settingsScanBtn").disabled, false);
+  context.editNetworkHost(0);
+  element("networkHostName").value = "Unsaved";
+  element("networkHostNotes").value = "Notes";
+  await context.saveNetworkHost(0);
+  assert.match(element("networkHostsStatus").textContent, /Could not save host: Offline/);
+  assert.equal(element("networkHostName").value, "Unsaved");
+  assert.equal(vm.runInContext("savedNetworkHosts[0].name", context), "");
+  vm.runInContext("editingNetworkHost = null", context);
+});
+
+test("an older host-list response cannot overwrite a saved edit", async () => {
+  vm.runInContext(`
+    networkHostUpdateInProgress = false;
+    savedNetworkHosts = [{ ip: "192.0.2.8", role: "SSH", ports: [22], name: "", notes: "" }];
+    editingNetworkHost = 0;
+  `, context);
+  let resolveList;
+  context.apiJson = (url, opts = {}) => {
+    if (url === "/api/network/hosts") return new Promise(resolve => { resolveList = resolve; });
+    if (opts.method === "PUT") return Promise.resolve({ host: { ip: "192.0.2.8", role: "SSH", ports: [22], name: "Saved", notes: "" } });
+  };
+  element("networkHostName").value = "Saved";
+  element("networkHostNotes").value = "";
+  const pending = context.refreshNetworkHosts();
+  await context.saveNetworkHost(0);
+  resolveList({ hosts: [{ ip: "192.0.2.8", role: "SSH", ports: [22], name: "", notes: "" }] });
+  await assert.rejects(pending, /changed while loading/);
+  assert.equal(vm.runInContext("savedNetworkHosts[0].name", context), "Saved");
 });
 
 test("Semaphore setup requires review and invalidates approval after edits", async () => {

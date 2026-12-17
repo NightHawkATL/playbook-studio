@@ -818,20 +818,130 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("same name as an existing secret", error.exception.detail)
         self.assertEqual(fake.writes, [])
 
-    async def test_scan_suggestions_persist_only_ssh_hosts_and_restart_clears_them(self):
+    async def test_scan_merges_hosts_preserves_edits_and_restart_clears_them(self):
+        with main._db() as conn:
+            conn.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", ("scanned_hosts", json.dumps([{"ip": "192.0.2.1", "role": "Legacy SSH"}])))
+        self.assertEqual(main.scanned_hosts()["hosts"][0]["ports"], [22])
+        main.edit_scanned_host("192.0.2.1", main.ScannedHostEditIn(name="server", notes="Keep this"))
         hosts = [
-            {"ip": "192.0.2.1", "role": "SSH", "ports": [22]},
+            {"ip": "192.0.2.1", "role": "Updated SSH", "ports": [22]},
             {"ip": "192.0.2.2", "role": "Web", "ports": [80]},
         ]
         with patch.object(main, "_probe_host", AsyncMock(side_effect=hosts)):
             await main.network_scan(main.ScanIn(cidrs="192.0.2.0/30"))
-        self.assertEqual(main.scanned_hosts()["hosts"], [{"ip": "192.0.2.1", "role": "SSH"}])
+        saved = main.scanned_hosts()
+        self.assertEqual(len(saved["hosts"]), 2)
+        self.assertEqual(saved["hosts"][0]["name"], "server")
+        self.assertEqual(saved["hosts"][0]["notes"], "Keep this")
+        self.assertEqual(saved["hosts"][0]["role"], "Updated SSH")
+        self.assertEqual(saved["cidrs"], "192.0.2.0/30")
+        with patch.object(main, "_probe_host", AsyncMock(return_value=None)):
+            await main.network_scan(main.ScanIn(cidrs="198.51.100.0/30"))
+        self.assertEqual(main.scanned_hosts()["hosts"], saved["hosts"])
         for cidrs in (" , ", "not-a-subnet"):
             with self.subTest(cidrs=cidrs), self.assertRaises(HTTPException):
                 await main.network_scan(main.ScanIn(cidrs=cidrs))
-            self.assertEqual(main.scanned_hosts()["hosts"], [{"ip": "192.0.2.1", "role": "SSH"}])
+            self.assertEqual(main.scanned_hosts()["hosts"], saved["hosts"])
+        main.remove_scanned_host("192.0.2.2")
+        self.assertEqual(len(main.scanned_hosts()["hosts"]), 1)
+        with self.assertRaises(HTTPException):
+            main.edit_scanned_host("192.0.2.2", main.ScannedHostEditIn(name="missing"))
         main.restart_setup()
         self.assertEqual(main.scanned_hosts()["hosts"], [])
+        self.assertEqual(main.scanned_hosts()["cidrs"], "")
+
+    async def test_probe_common_ports_labels_unverified_services_as_possible(self):
+        open_ports = {22, 443, 3000, 5001, 8006, 8007, 8443, 9000, 9443}
+
+        class Writer:
+            def close(self):
+                pass
+
+            async def wait_closed(self):
+                pass
+
+        async def connect(_ip, port):
+            if port not in open_ports:
+                raise OSError("closed")
+            return None, Writer()
+
+        def response(request):
+            if request.url.scheme == "https" and request.url.port is None:
+                return httpx.Response(200, text="TrueNAS")
+            return httpx.Response(200, text="generic web page")
+
+        client = httpx.AsyncClient
+        with patch.object(main.asyncio, "open_connection", side_effect=connect), patch.object(
+            main.httpx, "AsyncClient", side_effect=lambda **kw: client(transport=httpx.MockTransport(response))
+        ):
+            result = await main._probe_host("192.0.2.1", asyncio.Semaphore(1))
+        self.assertEqual(set(result["ports"]), open_ports)
+        self.assertTrue(result["is_truenas"])
+        self.assertFalse(result["is_pve"])
+        for label in ("Possible Proxmox VE", "Possible Proxmox Backup", "Possible Proxmox Datacenter",
+                      "Possible Portainer", "Possible Dockge", "Dockhand", "potential Ansible target"):
+            self.assertIn(label, result["role"])
+
+    async def test_probe_continues_fingerprinting_after_a_timeout(self):
+        class Writer:
+            def close(self):
+                pass
+
+            async def wait_closed(self):
+                pass
+
+        async def connect(_ip, port):
+            if port != 3000:
+                raise OSError("closed")
+            return None, Writer()
+
+        def response(request):
+            if request.url.path == "/api/config":
+                raise httpx.ReadTimeout("timeout", request=request)
+            return httpx.Response(200, text="pong")
+
+        client = httpx.AsyncClient
+        with patch.object(main.asyncio, "open_connection", side_effect=connect), patch.object(
+            main.httpx, "AsyncClient", side_effect=lambda **kw: client(transport=httpx.MockTransport(response))
+        ):
+            result = await main._probe_host("192.0.2.1", asyncio.Semaphore(1))
+        self.assertIn("Semaphore UI", result["role"])
+
+    async def test_scan_preserves_host_edits_made_while_probe_is_running(self):
+        host = {"ip": "192.0.2.1", "role": "SSH", "ports": [22]}
+        with main._db() as conn:
+            conn.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", ("scanned_hosts", json.dumps([host])))
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def probe(ip, sem):
+            started.set()
+            await finish.wait()
+            return {**host, "role": "Updated"} if ip == host["ip"] else None
+
+        with patch.object(main, "_probe_host", side_effect=probe):
+            scan = asyncio.create_task(main.network_scan(main.ScanIn(cidrs="192.0.2.0/30")))
+            await started.wait()
+            main.edit_scanned_host(host["ip"], main.ScannedHostEditIn(name="Edited", notes="During scan"))
+            finish.set()
+            await scan
+        saved = main.scanned_hosts()["hosts"][0]
+        self.assertEqual((saved["name"], saved["notes"], saved["role"]), ("Edited", "During scan", "Updated"))
+
+    async def test_scanned_host_api_edits_and_removes_discoveries(self):
+        hosts = [{"ip": "192.0.2.1", "role": "Web", "ports": [9000]}, None]
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            with patch.object(main, "_probe_host", AsyncMock(side_effect=hosts)):
+                response = await client.post("/api/network/scan", json={"cidrs": "192.0.2.0/30"})
+            self.assertEqual(response.status_code, 200)
+            saved = (await client.get("/api/network/hosts")).json()
+            self.assertEqual(saved["hosts"][0]["ports"], [9000])
+            edited = await client.put("/api/network/hosts/192.0.2.1", json={"name": "NAS", "notes": "Storage"})
+            self.assertEqual(edited.json()["host"]["name"], "NAS")
+            invalid = await client.put("/api/network/hosts/192.0.2.1", json={"name": "x" * 121})
+            self.assertEqual(invalid.status_code, 400)
+            self.assertEqual((await client.delete("/api/network/hosts/192.0.2.1")).status_code, 200)
+            self.assertEqual((await client.delete("/api/network/hosts/192.0.2.1")).status_code, 404)
 
 
 if __name__ == "__main__":
