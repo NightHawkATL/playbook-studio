@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Status-Heavy_Alpha-D9534F?style=flat-square" alt="Status: Heavy Alpha">
+  <img src="https://img.shields.io/badge/Status-Beta-E09132?style=flat-square" alt="Status: Beta">
   <img src="https://img.shields.io/badge/Ansible_Core-2.16+-EE0000?style=flat-square&logo=ansible&logoColor=white" alt="Ansible Core 2.16+">
   <img src="https://img.shields.io/badge/Python-3.12+-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+">
   <img src="https://img.shields.io/badge/FastAPI-Backend-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI">
@@ -14,7 +14,7 @@
 </p>
 
 > [!WARNING]
-> **Heavy Alpha Notice:** This initial release is in **heavy alpha**. Features, UI workflows, configuration schemas, and API endpoints are actively evolving—expect rough edges and breaking changes. Test generated playbooks and stack deployments in a non-production environment first.
+> **Beta Notice:** Playbook Studio is in **beta**. Features, UI workflows, configuration schemas, and API endpoints are still evolving; expect rough edges and possible breaking changes. Test generated playbooks and stack deployments in a non-production environment first.
 
 The tracked `.env` supplies a timezone for `dep-compose.yaml`; keep it limited to non-sensitive test configuration because changes to tracked files are not ignored. Other local `.env.*` files (except `.env.example`), application data, databases, private keys, and Python caches are ignored by Git. Environment files and those generated or sensitive files are excluded from Docker build contexts. Never put secrets in the tracked `.env` or `.env.example`.
 
@@ -194,7 +194,7 @@ The app runs as UID/GID `10001`, with a read-only container filesystem, a writab
 
 1. Clone this repository and prepare a private data directory:
    ```bash
-   git clone https://github.com/NightHawkATL/playbook-studio.git
+   git clone https://gitea.dom-pr.com/NightHawk-ATL/playbook-studio.git
    cd playbook-studio
    mkdir -p data
    chmod 700 data
@@ -218,7 +218,7 @@ The app runs as UID/GID `10001`, with a read-only container filesystem, a writab
 
 4. Open the HTTPS address of your reverse proxy and sign in. The public `/api/health` endpoint is available without a session. Sessions expire after 12 hours. Failed logins are limited per client address; a reverse proxy may cause clients to share a limit.
 
-For a published image, replace `build: .` in your Compose file with `image: <dockerhub-user>/playbook-studio:v0.1.0` once that tag exists. Keep the same data mount and security settings. For a later release, change the image tag, run `docker compose pull` and `docker compose up -d` on the host. Back up data before upgrades; Studio does not update its own container.
+For the published image, replace `build: .` in your Compose file with `image: nighthawkatl/playbook-studio:v0.1.0`. Keep the same data mount and security settings. For a later release, change the image tag, run `docker compose pull` and `docker compose up -d` on the host. Back up data before upgrades; Studio does not update its own container.
 
 To reset the password, run `docker compose exec -it playbook-studio python -m app.auth reset`. This prompts locally and revokes existing sessions without deleting application data.
 
@@ -229,7 +229,7 @@ To reset the password, run `docker compose exec -it playbook-studio python -m ap
 Run on any clean Debian 12/13 or Ubuntu 22.04/24.04 instance:
 
 ```bash
-git clone https://github.com/NightHawkATL/playbook-studio.git /opt/playbook-studio
+git clone https://gitea.dom-pr.com/NightHawk-ATL/playbook-studio.git /opt/playbook-studio
 cd /opt/playbook-studio
 sudo bash install-lxc.sh
 ```
@@ -244,7 +244,7 @@ Reset the password from `/opt/playbook-studio` using `sudo -u playbookstudio env
 ### Option 3: TrueNAS SCALE Custom App
 
 1. In TrueNAS SCALE, navigate to **Apps** &rarr; **Discover Apps** &rarr; **Custom App**.
-2. After an image is published, select `<dockerhub-user>/playbook-studio:v0.1.0` (or build the repository yourself).
+2. Select `nighthawkatl/playbook-studio:v0.1.0` (or build the repository yourself).
 3. Configure **Web Port**: `8420`.
 4. Add **Storage Volume**:
    - Host Path: `/mnt/tank/apps/playbook-studio` &rarr; Container Path: `/data`.
@@ -283,7 +283,7 @@ Playbook Studio encrypts all external API tokens (AI keys, Git personal access t
 
 ## Releases and Updates
 
-The planned first release is `v0.1.0`; no tag or image is created automatically by these instructions. Settings shows the installed release version and checks the public Gitea repository for its latest published release on sign-in or reload, with a manual check available. Gitea receives the server's outbound network address. A source build without a release version reports `development` and cannot determine whether it is older. An unavailable check or a missing Gitea release is reported as unavailable, not as up to date.
+The first beta release is `v0.1.0`, with Docker Hub images for `linux/amd64` and `linux/arm64`. Settings shows the installed release version and checks the public Gitea repository for its latest published release on sign-in or reload, with a manual check available. Gitea receives the server's outbound network address. A source build without a release version reports `development` and cannot determine whether it is older. An unavailable check or a missing Gitea release is reported as unavailable, not as up to date.
 
 Drone runs tests on pushes, pull requests, and release tags. After those tests pass, a `v*` tag triggers a Docker Hub multi-architecture build for `linux/amd64` and `linux/arm64`, using the Drone secrets `DOCKER_USERNAME` and `DOCKER_PASSWORD`. Stable tags also publish `latest`; pre-release and `ci-test` tags do not. Publish the release in Gitea for the in-app indicator. Git tags and release metadata are separate; verify the GitHub mirror and create a GitHub release separately if needed. The runner needs a Docker socket, Buildx, and working cross-architecture build support; tag publishing gives that runner privileged access to the Docker host. Review CI and protect release tags before enabling it.
 
@@ -327,7 +327,7 @@ Contributions, bug reports, and rule suggestions are welcome!
 
 ```bash
 # Clone and enter directory
-git clone https://github.com/NightHawkATL/playbook-studio.git
+git clone https://gitea.dom-pr.com/NightHawk-ATL/playbook-studio.git
 cd playbook-studio
 
 # Create and populate Python virtual environment
