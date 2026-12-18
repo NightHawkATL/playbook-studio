@@ -319,6 +319,82 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(error.exception.status_code, 503)
             self.assertIn("GitHub", error.exception.detail)
 
+    async def test_git_connection_supports_github_and_preserves_gitea(self):
+        requests = []
+        statuses = {}
+
+        def respond(request):
+            requests.append(request)
+            status = statuses.get(request.url.path, 200)
+            return httpx.Response(status, json={"login": "tester", "version": "1.0", "full_name": "team/repo"})
+
+        client = httpx.AsyncClient
+        with patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: client(transport=httpx.MockTransport(respond), **kw)):
+            main.save_settings({"gitea_url": "https://old-gitea.test", "git_repo_url": "https://github.com/team/repo.git", "git_token": "fixture-token"})
+            result = await main.test_git()
+            self.assertEqual(result["provider"], "GitHub")
+            self.assertEqual(result["user"], "tester")
+            self.assertEqual(result["repository"], "team/repo")
+            self.assertEqual([str(r.url) for r in requests], ["https://api.github.com/user", "https://api.github.com/repos/team/repo"])
+            self.assertTrue(all(r.headers["authorization"] == "Bearer fixture-token" for r in requests))
+            requests.clear()
+            statuses["/repos/team/repo"] = 404
+            with self.assertRaises(HTTPException) as error:
+                await main.test_git()
+            self.assertEqual(error.exception.status_code, 404)
+            self.assertIn("repository", error.exception.detail.lower())
+            statuses.clear()
+            statuses["/user"] = 401
+            with self.assertRaises(HTTPException) as error:
+                await main.test_git()
+            self.assertEqual(error.exception.status_code, 401)
+            self.assertIn("GitHub", error.exception.detail)
+            statuses.clear()
+            main.save_settings({"gitea_url": "https://git.example.test", "git_repo_url": "https://git.example.test/team/repo.git"})
+            requests.clear()
+            result = await main.test_git()
+            self.assertEqual(result["provider"], "Gitea")
+            self.assertEqual(str(requests[0].url), "https://git.example.test/api/v1/user")
+            self.assertEqual(requests[0].headers["authorization"], "token fixture-token")
+
+    async def test_github_connection_without_token_checks_public_repository(self):
+        main.save_settings({"git_repo_url": "https://github.com/team/repo"})
+        requests = []
+        def respond(request):
+            requests.append(request)
+            return httpx.Response(200, json={"full_name": "team/repo"})
+        client = httpx.AsyncClient
+        with patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: client(transport=httpx.MockTransport(respond), **kw)):
+            result = await main.test_git()
+        self.assertIn("no token", result["note"].lower())
+        self.assertEqual(str(requests[0].url), "https://api.github.com/repos/team/repo")
+        self.assertNotIn("authorization", requests[0].headers)
+
+    async def test_github_connection_without_repository_checks_account(self):
+        requests = []
+        def respond(request):
+            requests.append(request)
+            return httpx.Response(200, json={"login": "tester"})
+        client = httpx.AsyncClient
+        with patch.object(main, "_load_settings_raw", return_value={"gitea_url": "https://github.com", "git_token": "fixture-token"}), \
+             patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: client(transport=httpx.MockTransport(respond), **kw)):
+            result = await main.test_git()
+        self.assertEqual(result["user"], "tester")
+        self.assertNotIn("repository", result)
+        self.assertEqual(str(requests[0].url), "https://api.github.com/user")
+
+    async def test_github_connection_rejects_malformed_response_and_url(self):
+        client = httpx.AsyncClient
+        with patch.object(main, "_load_settings_raw", return_value={"git_repo_url": "https://github.com/team/repo"}), \
+             patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: client(transport=httpx.MockTransport(lambda req: httpx.Response(200, text="bad json")), **kw)):
+            with self.assertRaises(HTTPException) as error:
+                await main.test_git()
+            self.assertEqual(error.exception.status_code, 502)
+        with patch.object(main, "_load_settings_raw", return_value={"git_repo_url": "http://github.com/team/repo"}):
+            with self.assertRaises(HTTPException) as error:
+                await main.test_git()
+            self.assertEqual(error.exception.status_code, 400)
+
     async def test_authenticated_streaming_response(self):
         async def fake_deploy(body, emit):
             await emit("running")

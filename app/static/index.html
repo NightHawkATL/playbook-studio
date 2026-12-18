@@ -585,7 +585,7 @@
                 <div style="display:flex;gap:6px;flex-wrap:wrap;">
                   <button class="btn btn-sm" onclick="autoConfigureExisting()">Auto-Configure</button>
                   <button class="btn btn-sm" onclick="openTokenRecoveryModal()">Recover Tokens</button>
-                  <button class="btn btn-sm" onclick="testGiteaConnection()">Test Gitea</button>
+                  <button class="btn btn-sm" onclick="testGiteaConnection()">Test Git</button>
                   <button class="btn btn-sm" onclick="testSemaphoreConnection()">Test Semaphore</button>
                 </div>
               </div>
@@ -2410,15 +2410,16 @@ function renderWizardOutputs() {
       <div id="wizRepoSub" style="margin-top:6px;"></div>
       <label for="wizGitToken">Git personal access token ${cachedSettingsMeta.has_git_token ? "(saved)" : "(not set)"}</label>
       <input class="input" type="password" id="wizGitToken" autocomplete="off" placeholder="Leave blank to keep a saved token" oninput="syncWizardCredentials()" />
-      <div class="muted">In Gitea, open Settings → Applications → Generate New Token. Select <code>read:user</code> and <code>write:repository</code>, then copy the token here. Use an account with access to the repository. The Test Git button currently checks Gitea, not GitHub.</div>` :
+      <div class="muted">In Gitea, open Settings → Applications → Generate New Token. Select <code>read:user</code> and <code>write:repository</code>. For GitHub, create a personal access token with access to the selected repository and Contents read/write permissions for pushing. Copy the token here. Test Git checks GitHub repository read access, not write access.</div>` :
     `<span class="muted">Playbooks export locally as .yml files.</span>`;
 
   const sub = document.getElementById("wizRepoSub");
   if (sub) {
     sub.innerHTML = prevRepoExists === "yes"
       ? `<label for="wizRepoUrl">Repository URL</label><input class="input" id="wizRepoUrl" placeholder="https://git.example.com/org/ansible-playbooks.git" oninput="syncHostsFromWizard(); markUnsaved()" />`
-      : `<label for="wizGiteaUrl">Existing Gitea server URL</label>
-         <input class="input" id="wizGiteaUrl" placeholder="https://git.example.com" oninput="markUnsaved(); renderPreviewOnly()" />
+      : `<label for="wizGiteaUrl">Git server URL (Gitea or GitHub)</label>
+         <input class="input" id="wizGiteaUrl" placeholder="https://git.example.com or https://github.com" oninput="markUnsaved(); renderPreviewOnly()" />
+         <div class="muted">Setup / Verify Repo currently creates repositories on Gitea. Create GitHub repositories on GitHub.</div>
          <label>Recommended License</label>
          <select id="wizLicense" onchange="renderPreviewOnly()">
            <option value="Private">Private / No License (Recommended for internal/homelab)</option>
@@ -3610,10 +3611,13 @@ async function testGiteaConnection() {
   try {
     const res = await apiJson("/api/git/test", { method: "POST" });
     checkServicesHealth(false);
-    toast(res.user ? `Gitea connected as ${res.user}` : `Gitea ${res.note || "OK"} (${res.url})`);
+    const provider = res.provider || "Git";
+    toast(res.repository
+      ? `${provider} ${res.repository} readable${res.user ? ` as ${res.user}` : " (no token)"}. Write access not tested.`
+      : res.user ? `${provider} connected as ${res.user}` : `${provider} ${res.note || "OK"} (${res.url})`);
   } catch (e) {
     checkServicesHealth(false);
-    toast("Gitea test failed: " + e.message);
+    toast("Git test failed: " + e.message);
   }
 }
 
