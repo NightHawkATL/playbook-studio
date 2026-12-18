@@ -592,18 +592,18 @@ async def studio_updates():
     try:
         async with httpx.AsyncClient(timeout=8.0) as client:
             response = await client.get(
-                "https://gitea.dom-pr.com/api/v1/repos/NightHawk-ATL/playbook-studio/releases/latest",
-                headers={"User-Agent": "playbook-studio", "Accept": "application/json"},
+                "https://api.github.com/repos/NightHawkATL/playbook-studio/releases/latest",
+                headers={"User-Agent": "playbook-studio", "Accept": "application/vnd.github+json"},
             )
             response.raise_for_status()
             release = response.json()
     except (httpx.HTTPError, ValueError):
-        raise HTTPException(503, "Unable to check Gitea for Playbook Studio updates.")
+        raise HTTPException(503, "Unable to check GitHub for Playbook Studio updates.")
     latest = release.get("tag_name") if isinstance(release, dict) else None
     pattern = r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
     latest_match = re.fullmatch(pattern, latest) if isinstance(latest, str) else None
     if not latest_match:
-        raise HTTPException(502, "The latest Gitea release does not have a supported version tag.")
+        raise HTTPException(502, "The latest GitHub release does not have a supported version tag.")
     current_match = re.fullmatch(pattern, current)
     available = None
     if current_match:
@@ -612,7 +612,7 @@ async def studio_updates():
         "current_version": current,
         "latest_version": latest,
         "update_available": available,
-        "release_url": f"https://gitea.dom-pr.com/NightHawk-ATL/playbook-studio/releases/tag/{latest}",
+        "release_url": f"https://github.com/NightHawkATL/playbook-studio/releases/tag/{latest}",
     }
 
 

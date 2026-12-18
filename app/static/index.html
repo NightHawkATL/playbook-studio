@@ -693,7 +693,7 @@
                   <div>Installed: <strong id="studioVersion">Loading...</strong></div>
                   <div class="muted" id="studioUpdateStatus" role="status" aria-live="polite">Update status not checked.</div>
                   <button class="btn btn-sm" onclick="checkStudioUpdates()">Check for Studio Updates</button>
-                  <a href="https://gitea.dom-pr.com/NightHawk-ATL/playbook-studio/releases" target="_blank" rel="noopener noreferrer">Release notes</a>
+                  <a href="https://github.com/NightHawkATL/playbook-studio/releases" target="_blank" rel="noopener noreferrer">Release notes</a>
                   <div class="muted">Update the container from your host; Studio does not update itself.</div>
                 </div>
               </div>
@@ -1084,7 +1084,7 @@ async function loadStudioVersion() {
 
 async function checkStudioUpdates() {
   const status = document.getElementById("studioUpdateStatus");
-  status.textContent = "Checking Gitea for updates...";
+  status.textContent = "Checking GitHub for updates...";
   try {
     const data = await apiJson("/api/studio/updates");
     document.getElementById("studioVersion").textContent = data.current_version;
