@@ -2319,10 +2319,15 @@ function renderWizardOutputs() {
         <div class="field"><label>Target SSH Port</label><input class="input" id="wizSemSshPort" value="22" /></div>
       </div>
       <div class="row">
-        <div class="field"><label>SSH User (must have sudo/root)</label><input class="input" id="wizSemSshUser" data-choice="${esc(sem)}" value="${esc(prevSemUser)}" /></div>
+        <div class="field"><label>${sem === "deploy-lxc" ? "SSH User (must have sudo/root)" : "SSH User (must have Docker access)"}</label><input class="input" id="wizSemSshUser" data-choice="${esc(sem)}" value="${esc(prevSemUser)}" /></div>
         <div class="field"><label>SSH Password</label><input class="input" type="password" id="wizSemSshPass" placeholder="Leave blank if using SSH key" /></div>
       </div>
       ${semLxcFields}
+      ${sem !== "deploy-lxc" ? `
+      <div class="field"><label for="wizSemStoragePath">Semaphore deployment folder on Docker host</label>
+        <input class="input" id="wizSemStoragePath" value="/opt/semaphore" oninput="markUnsaved(); renderPreviewOnly()" />
+        <div class="muted">Use an absolute host path writable by the SSH user. Compose and the service's data bind mount will be created here. Existing Compose files are not overwritten.</div>
+      </div>` : ""}
       <div class="field"><label>Semaphore Web Port</label><input class="input" id="wizSemWebPort" value="3000" /></div>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
         <button class="btn btn-sm" id="btnTestSemSsh" onclick="testTargetSsh('sem')">Probe SSH on Host</button>
@@ -2381,6 +2386,11 @@ function renderWizardOutputs() {
         <div class="field"><label>SSH Password</label><input class="input" type="password" id="wizGitSshPass" placeholder="Leave blank if using SSH key" /></div>
       </div>
       ${gitLxcFields}
+      ${git !== "deploy-gitea-lxc" ? `
+      <div class="field"><label for="wizGitStoragePath">Gitea deployment folder on Docker host</label>
+        <input class="input" id="wizGitStoragePath" value="/opt/gitea" oninput="markUnsaved(); renderPreviewOnly()" />
+        <div class="muted">Use an absolute host path writable by the SSH user. Compose and the service's data bind mount will be created here. Existing Compose files are not overwritten.</div>
+      </div>` : ""}
       <div class="row">
         <div class="field"><label>Gitea Web Port</label><input class="input" id="wizGitWebPort" value="3001" /></div>
         <div class="field"><label>Repository Name</label><input class="input" id="wizGitRepoName" value="ansible-playbooks" placeholder="ansible-playbooks" /></div>
@@ -2616,7 +2626,8 @@ function openServiceHealthModal(svc) {
       ${updateSection}`;
   } else {
     const svcName = svc === "semaphore" ? "semaphore" : "gitea";
-    const dirName = `/opt/${svcName}`;
+    const dirName = cachedSettingsMeta.deploy_meta?.[svc]?.dir || `/opt/${svcName}`;
+    const quotedDir = "'" + dirName.replace(/'/g, "'\\''") + "'";
     body.innerHTML = `
       <div><span class="badge b-err">Unreachable / Faulty</span></div>
       <div class="muted">Target: <code>${esc(info.url || "unknown")}</code></div>
@@ -2635,8 +2646,8 @@ pct exec &lt;CTID&gt; -- journalctl -u ${svcName} -n 30 --no-pager
 
 <strong>Docker Host (from target host):</strong>
 docker ps -a | grep ${svcName}
-cd ${dirName} &amp;&amp; docker compose logs --tail 30
-cd ${dirName} &amp;&amp; docker compose up -d</pre>
+cd ${esc(quotedDir)} &amp;&amp; docker compose logs --tail 30
+cd ${esc(quotedDir)} &amp;&amp; docker compose up -d</pre>
       ${updateSection}`;
   }
   document.getElementById("serviceHealthModal").classList.remove("hidden");
@@ -2824,10 +2835,10 @@ async function dismissWizardTutorial() {
 
 const WIZARD_STATE_FIELDS = [
   "wizMode", "wizAppAdminUser", "wizAppAdminEmail", "wizSemChoice", "wizGitChoice", "wizHasPlaybooks", "wizCliInv", "scanCidrs",
-  "wizSemTarget", "wizSemSshPort", "wizSemSshUser", "wizSemWebPort",
+  "wizSemTarget", "wizSemSshPort", "wizSemSshUser", "wizSemWebPort", "wizSemStoragePath",
   "wizSemLxcHost", "wizSemLxcCtid", "wizSemLxcStorage", "wizSemLxcBridge", "wizSemLxcVlan",
   "wizSemLxcIp", "wizSemLxcGw", "wizSemLxcCores", "wizSemLxcMem", "wizSemLxcDisk",
-  "wizGitTarget", "wizGitSshPort", "wizGitSshUser", "wizGitWebPort", "wizGitRepoName",
+  "wizGitTarget", "wizGitSshPort", "wizGitSshUser", "wizGitWebPort", "wizGitRepoName", "wizGitStoragePath",
   "wizGitLxcHost", "wizGitLxcCtid", "wizGitLxcStorage", "wizGitLxcBridge", "wizGitLxcVlan",
   "wizGitLxcIp", "wizGitLxcGw", "wizGitLxcCores", "wizGitLxcMem", "wizGitLxcDisk",
   "wizRepoExists", "wizRepoUrl", "wizGiteaUrl", "wizLicense", "wizPbPath"
@@ -2882,15 +2893,22 @@ async function saveWizardConfig() {
 
 async function deployAndContinue(semMethod, gitMethod) {
   let ok = true;
-  if (semMethod && !(deployedStacks.semaphore && deployedStacks.semaphore.method === semMethod)) {
+  if (semMethod && !stackDeployed("semaphore", semMethod, document.getElementById("wizSemTarget")?.value.trim())) {
     ok = await executeStackDeploy("semaphore", semMethod, false) && ok;
   }
-  if (gitMethod && !(deployedStacks.gitea && deployedStacks.gitea.method === gitMethod)) {
+  if (gitMethod && !stackDeployed("gitea", gitMethod, document.getElementById("wizGitTarget")?.value.trim())) {
     ok = await executeStackDeploy("gitea", gitMethod, !!semMethod) && ok;
   }
   if (ok) {
     await saveWizardAndContinue();
   }
+}
+
+function stackDeployed(app, method, host) {
+  const dep = deployedStacks[app];
+  const path = document.getElementById(app === "semaphore" ? "wizSemStoragePath" : "wizGitStoragePath")?.value.trim();
+  return !!dep && dep.method === method && dep.host === host &&
+    (method === "lxc" || dep.dir === (path || `/opt/${app}`));
 }
 
 function renderPreviewOnly() {
@@ -2907,7 +2925,7 @@ function renderPreviewOnly() {
     const id = app === "semaphore" ? "btnDeploySem" : "btnDeployGit";
     const cls = primary ? "btn btn-sm btn-primary" : "btn btn-sm";
     const dep = deployedStacks[app];
-    if (dep && dep.method === method && dep.host === target) {
+    if (stackDeployed(app, method, target)) {
       return `<button class="btn btn-sm btn-primary" id="${id}" disabled>Deployed ✓ (${esc(dep.url)})</button>`;
     }
     return `<button class="${cls}" id="${id}" onclick="executeStackDeploy('${app}','${method}')">${defaultLabel}</button>`;
@@ -2951,8 +2969,8 @@ function renderPreviewOnly() {
       : `- Git (New Repo Setup): Assisted creation with license -> ${document.getElementById("wizLicense")?.value || "Private"}`);
   }
 
-  const semDone = semMethod && deployedStacks.semaphore && deployedStacks.semaphore.method === semMethod && deployedStacks.semaphore.host === semT;
-  const gitDone = gitMethod && deployedStacks.gitea && deployedStacks.gitea.method === gitMethod && deployedStacks.gitea.host === gitT;
+  const semDone = semMethod && stackDeployed("semaphore", semMethod, semT);
+  const gitDone = gitMethod && stackDeployed("gitea", gitMethod, gitT);
   if (semMethod && gitMethod) {
     if (semDone && gitDone) {
       actions.unshift(`<button class="btn btn-sm btn-primary" id="btnDeployBoth" disabled>Both Deployed ✓</button>`);
@@ -3092,6 +3110,8 @@ async function executeStackDeploy(app, method, appendLog = false) {
     payload.lxc_cores = Number(document.getElementById(pfx + "LxcCores")?.value) || 2;
     payload.lxc_memory = Number(document.getElementById(pfx + "LxcMem")?.value) || 1024;
     payload.lxc_disk_gb = Number(document.getElementById(pfx + "LxcDisk")?.value) || 8;
+  } else {
+    payload.storage_path = document.getElementById(pfx + "StoragePath")?.value.trim() || `/opt/${app}`;
   }
 
   btn.disabled = true;
@@ -3159,7 +3179,7 @@ async function executeStackDeploy(app, method, appendLog = false) {
     }
 
     if (res && res.success) {
-      deployedStacks[app] = { method, host, url: res.url };
+      deployedStacks[app] = { method, host, dir: payload.storage_path, url: res.url };
       if (badge) {
         badge.className = "badge b-ok";
         badge.textContent = "All Checks Passed ✓";

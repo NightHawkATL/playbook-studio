@@ -4,6 +4,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import posixpath
 import re
 import secrets
 import shlex
@@ -2875,6 +2876,15 @@ journalctl -u {body.app} -n 50 --no-pager
 async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any]:
     if not body.host:
         raise HTTPException(400, "Target host is required.")
+    if body.app not in ("semaphore", "gitea") or body.method not in ("docker", "truenas", "lxc"):
+        raise HTTPException(400, "Invalid deployment service or method.")
+
+    remote_dir = (body.storage_path or "").strip() or f"/opt/{body.app}"
+    if body.method != "lxc":
+        if (not remote_dir.startswith("/") or any(ord(char) < 32 or ord(char) == 127 for char in remote_dir)
+                or not posixpath.normpath(remote_dir).strip("/")):
+            raise HTTPException(400, "Deployment folder must be an absolute target-host path other than /.")
+        remote_dir = posixpath.normpath(remote_dir)
 
     # Generate random encryption keys & tokens
     fernet_key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
@@ -2906,7 +2916,6 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
     volumes:
       - ./data:/etc/semaphore
 """
-        remote_dir = body.storage_path or f"/opt/{body.app}"
     else:  # gitea
         compose_text = f"""services:
   server:
@@ -2924,7 +2933,6 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
       - "{body.web_port}:3000"
       - "2222:22"
 """
-        remote_dir = body.storage_path or f"/opt/{body.app}"
 
     # Build SSH command runner
     ssh_prefix = [
@@ -2954,20 +2962,52 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
 
     await log(f"[1/5] Connecting to {body.host}:{body.ssh_port} as {body.ssh_user}...")
 
-    # 1. Create directory and ensure docker/compose exists
-    rc, out = await run_remote(f"mkdir -p {remote_dir} && which docker && (docker compose version || docker-compose version)")
+    quoted_dir = shlex.quote(remote_dir)
+    quoted_compose = shlex.quote(f"{remote_dir}/compose.yaml")
+    rc, out = await run_remote(f"mkdir -p -- {quoted_dir}")
     if rc != 0:
-        await log(f"[FAIL] Docker or Docker Compose is not installed on {body.host}.")
+        await log(f"[FAIL] Could not create deployment directory {remote_dir}; check the SSH user's permissions.")
         if out:
             await log(out)
         return {"success": False, "logs": logs}
-    await log(f"[CHECK] Directory {remote_dir} & Docker Compose: OK")
 
-    # 2. Write compose.yaml on remote host
-    b64_compose = base64.b64encode(compose_text.encode("utf-8")).decode("ascii")
-    rc, out = await run_remote(f"echo '{b64_compose}' | base64 -d > {remote_dir}/compose.yaml")
+    rc, out = await run_remote(
+        f"cd {quoted_dir} && for file in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do "
+        'if [ -e "$file" ] || [ -L "$file" ]; then echo "Existing Compose file: $file"; exit 1; fi; done'
+    )
     if rc != 0:
-        await log(f"[FAIL] Failed to write compose.yaml to {remote_dir}.")
+        await log(f"[FAIL] Cannot use deployment directory {remote_dir}; check for existing Compose files and permissions.")
+        if out:
+            await log(out)
+        return {"success": False, "logs": logs}
+
+    rc, out = await run_remote("docker info >/dev/null")
+    if rc != 0:
+        await log(f"[FAIL] Docker is unavailable to the SSH user on {body.host}.")
+        if out:
+            await log(out)
+        return {"success": False, "logs": logs}
+    rc, out = await run_remote("docker compose version >/dev/null 2>&1 && echo modern || (docker-compose version >/dev/null 2>&1 && echo legacy)")
+    if rc != 0 or out not in ("modern", "legacy"):
+        await log(f"[FAIL] Docker Compose is not available on {body.host}.")
+        if out:
+            await log(out)
+        return {"success": False, "logs": logs}
+    compose_command = "docker compose" if out == "modern" else "docker-compose"
+    await log(f"[CHECK] Directory {remote_dir} and Docker Compose: OK")
+
+    rc, out = await run_remote(f"mkdir -p -- {shlex.quote(f'{remote_dir}/data')}")
+    if rc != 0:
+        await log(f"[FAIL] Could not create the data bind-mount directory in {remote_dir}; check permissions.")
+        if out:
+            await log(out)
+        return {"success": False, "logs": logs}
+
+    # Create without replacing an existing file, even if it appeared after the check.
+    b64_compose = base64.b64encode(compose_text.encode("utf-8")).decode("ascii")
+    rc, out = await run_remote(f"umask 077; set -C; printf %s {shlex.quote(b64_compose)} | base64 -d > {quoted_compose}")
+    if rc != 0:
+        await log(f"[FAIL] Failed to create compose.yaml in {remote_dir}; it may already exist or be unwritable.")
         if out:
             await log(out)
         return {"success": False, "logs": logs}
@@ -2975,15 +3015,12 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
 
     # 3. Pull and start container
     await log(f"[4/5] Pulling image & starting {body.app} container...")
-    rc, out = await run_remote(f"cd {remote_dir} && docker compose up -d")
+    rc, out = await run_remote(f"cd {quoted_dir} && {compose_command} up -d")
     if rc != 0:
-        # Fallback to legacy docker-compose if modern compose plugin is missing
-        rc, out = await run_remote(f"cd {remote_dir} && docker-compose up -d")
-        if rc != 0:
-            await log(f"[FAIL] 'docker compose up -d' failed in {remote_dir}.")
-            if out:
-                await log(out)
-            return {"success": False, "logs": logs}
+        await log(f"[FAIL] '{compose_command} up -d' failed in {remote_dir}. Check the data bind-mount permissions.")
+        if out:
+            await log(out)
+        return {"success": False, "logs": logs}
     await log(f"[CHECK] Container started via Docker Compose: OK")
 
     # 4. Verify container HTTP listener (poll up to 20s)
@@ -2996,8 +3033,9 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
             healthy = True
             break
     if not healthy:
-        _, dlogs = await run_remote(f"cd {remote_dir} && docker compose logs --tail 20")
+        _, dlogs = await run_remote(f"cd {quoted_dir} && {compose_command} logs --tail 20")
         await log(f"[FAIL] {body.app} container started but HTTP :{body.web_port} did not respond within 20s.")
+        await log(f"[CHECK] Ensure {remote_dir}/data is writable by the service's container user.")
         if dlogs:
             await log(dlogs)
         return {"success": False, "logs": logs}
