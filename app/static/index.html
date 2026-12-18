@@ -432,7 +432,7 @@
               <div class="card-title">2. Semaphore UI Deployment</div>
               <div class="field">
                 <label>Deployment Method</label>
-                <select id="wizSemChoice" onchange="renderWizardOutputs()">
+                <select id="wizSemChoice" onchange="markUnsaved(); renderWizardOutputs()">
                   <option value="deploy-docker">Deploy new Semaphore (Docker)</option>
                   <option value="deploy-lxc">Deploy new Semaphore (Proxmox LXC)</option>
                   <option value="deploy-truenas">Deploy new Semaphore (TrueNAS SCALE App)</option>
@@ -447,7 +447,7 @@
               <div class="card-title">3. Gitea / GitHub Repository</div>
               <div class="field">
                 <label>Git Setup</label>
-                <select id="wizGitChoice" onchange="renderWizardOutputs()">
+                <select id="wizGitChoice" onchange="markUnsaved(); renderWizardOutputs()">
                   <option value="deploy-gitea-docker">Deploy new Gitea (Docker) + create repo</option>
                   <option value="deploy-gitea-lxc">Deploy new Gitea (Proxmox LXC) + create repo</option>
                   <option value="deploy-gitea-truenas">Deploy new Gitea (TrueNAS SCALE) + create repo</option>
@@ -2225,7 +2225,51 @@ async function applySemaphoreSetup() {
   } catch (e) { review.textContent = "Semaphore setup failed: " + e.message; }
 }
 
+const wizardSectionDrafts = { semaphore: {}, git: {}, playbooks: {} };
+
+function rememberWizardSection(element, drafts) {
+  const choice = element.dataset.renderedChoice;
+  if (!choice) return;
+  const draft = drafts[choice] || {};
+  element.querySelectorAll("input[id], select[id], textarea[id]").forEach(input => {
+    draft[input.id] = input.type === "checkbox" ? input.checked : input.value;
+  });
+  drafts[choice] = draft;
+}
+
+function restoreWizardSection(element, drafts, choice) {
+  element.dataset.renderedChoice = choice;
+  const draft = drafts[choice] || {};
+  element.querySelectorAll("input[id], select[id], textarea[id]").forEach(input => {
+    if (!(input.id in draft)) return;
+    if (input.type === "checkbox") input.checked = draft[input.id];
+    else input.value = draft[input.id];
+  });
+}
+
+function syncWizardCredentials() {
+  const gitToken = document.getElementById("wizGitToken");
+  const semToken = document.getElementById("wizSemToken");
+  if (gitToken) document.getElementById("setGitToken").value = gitToken.value;
+  if (semToken) document.getElementById("setSemToken").value = semToken.value;
+  markUnsaved();
+}
+
+function clearWizardCredentialDrafts() {
+  for (const [drafts, id] of [[wizardSectionDrafts.git, "wizGitToken"], [wizardSectionDrafts.semaphore, "wizSemToken"]]) {
+    for (const draft of Object.values(drafts)) delete draft[id];
+    const input = document.getElementById(id);
+    if (input) input.value = "";
+  }
+}
+
 function renderWizardOutputs() {
+  const semDetails = document.getElementById("wizSemDetails");
+  const gitDetails = document.getElementById("wizGitDetails");
+  const playbookDetails = document.getElementById("wizExistingPlaybooks");
+  rememberWizardSection(semDetails, wizardSectionDrafts.semaphore);
+  rememberWizardSection(gitDetails, wizardSectionDrafts.git);
+  rememberWizardSection(playbookDetails, wizardSectionDrafts.playbooks);
   const sem = document.getElementById("wizSemChoice").value;
   const git = sem === "skip" ? "skip" : document.getElementById("wizGitChoice").value;
   document.getElementById("wizGitChoice").disabled = sem === "skip";
@@ -2286,7 +2330,12 @@ function renderWizardOutputs() {
         <span id="semSshProbeBadge" class="badge hidden"></span>
       </div>
       <div id="semSshHelpBox"></div>` :
-    sem === "existing" ? `<label>Existing Semaphore URL</label><input class="input" id="wizSemTarget" placeholder="http://semaphore.example.com:3000" oninput="renderPreviewOnly()" />` :
+    sem === "existing" ? `
+      <label for="wizSemTarget">Existing Semaphore URL</label>
+      <input class="input" id="wizSemTarget" placeholder="https://semaphore.example.com" oninput="syncHostsFromWizard(); markUnsaved()" />
+      <label for="wizSemToken">Semaphore API Token ${cachedSettingsMeta.has_semaphore_token ? "(saved)" : "(not set)"}</label>
+      <input class="input" type="password" id="wizSemToken" autocomplete="off" placeholder="Leave blank to keep a saved token" oninput="syncWizardCredentials()" />
+      <div class="muted">In Semaphore, open the account menu → API Tokens → New Token. Name it, select an expiry, and copy it here. Give the account access to the project you intend to use. <a href="https://semaphoreui.com/docs/reference/api" target="_blank" rel="noopener noreferrer">Semaphore API guide</a> For SSH access, generate or import an appropriate key in Semaphore's project key store; the API token is not an SSH key.</div>` :
     `<span class="muted">Playbooks will target standard ansible-playbook CLI.</span>`;
 
   const prevGit = document.getElementById("wizGitTarget")?.value || "192.168.10.11";
@@ -2344,18 +2393,23 @@ function renderWizardOutputs() {
       <div id="gitSshHelpBox"></div>` :
     git === "existing-git" ? `
       <label>Do you already have a playbooks repository created?</label>
-      <select id="wizRepoExists" onchange="renderWizardOutputs()">
+      <select id="wizRepoExists" onchange="markUnsaved(); renderWizardOutputs()">
         <option value="yes" ${prevRepoExists === "yes" ? "selected" : ""}>Yes — I have a repo URL</option>
         <option value="no" ${prevRepoExists === "no" ? "selected" : ""}>No — help me create one &amp; pick a license</option>
       </select>
-      <div id="wizRepoSub" style="margin-top:6px;"></div>` :
+      <div id="wizRepoSub" style="margin-top:6px;"></div>
+      <label for="wizGitToken">Git personal access token ${cachedSettingsMeta.has_git_token ? "(saved)" : "(not set)"}</label>
+      <input class="input" type="password" id="wizGitToken" autocomplete="off" placeholder="Leave blank to keep a saved token" oninput="syncWizardCredentials()" />
+      <div class="muted">In Gitea, open Settings → Applications → Generate New Token. Select <code>read:user</code> and <code>write:repository</code>, then copy the token here. Use an account with access to the repository. The Test Git button currently checks Gitea, not GitHub.</div>` :
     `<span class="muted">Playbooks export locally as .yml files.</span>`;
 
   const sub = document.getElementById("wizRepoSub");
   if (sub) {
     sub.innerHTML = prevRepoExists === "yes"
-      ? `<input class="input" id="wizRepoUrl" placeholder="https://git.example.com/org/ansible-playbooks.git" oninput="renderPreviewOnly()" />`
-      : `<label>Recommended License</label>
+      ? `<label for="wizRepoUrl">Repository URL</label><input class="input" id="wizRepoUrl" placeholder="https://git.example.com/org/ansible-playbooks.git" oninput="syncHostsFromWizard(); markUnsaved()" />`
+      : `<label for="wizGiteaUrl">Existing Gitea server URL</label>
+         <input class="input" id="wizGiteaUrl" placeholder="https://git.example.com" oninput="markUnsaved(); renderPreviewOnly()" />
+         <label>Recommended License</label>
          <select id="wizLicense" onchange="renderPreviewOnly()">
            <option value="Private">Private / No License (Recommended for internal/homelab)</option>
            <option value="MIT">MIT License (Permissive open-source)</option>
@@ -2366,6 +2420,9 @@ function renderWizardOutputs() {
 
   document.getElementById("wizExistingPlaybooks").innerHTML = hasPb
     ? `<input class="input" id="wizPbPath" placeholder="/opt/playbooks or https://git.example.com/org/playbooks.git" oninput="renderPreviewOnly()" />` : "";
+  restoreWizardSection(semDetails, wizardSectionDrafts.semaphore, sem);
+  restoreWizardSection(gitDetails, wizardSectionDrafts.git, git);
+  restoreWizardSection(playbookDetails, wizardSectionDrafts.playbooks, String(hasPb));
   document.getElementById("wizAnsibleCard").style.opacity = skipBoth ? "1" : "0.65";
   syncHostsFromWizard();
 }
@@ -2478,10 +2535,10 @@ async function autoConfigureExisting(silent = false, force = false) {
 function syncHostsFromWizard() {
   const sem = document.getElementById("wizSemChoice").value;
   const semT = document.getElementById("wizSemTarget")?.value || "";
-  if (sem === "existing" && semT) document.getElementById("setSemUrl").value = semT;
+  if (sem === "existing") document.getElementById("setSemUrl").value = semT;
   else if (sem !== "skip" && sem !== "deploy-lxc" && semT) document.getElementById("setSemHost").value = semT;
   const repoUrl = sem === "skip" ? "" : document.getElementById("wizRepoUrl")?.value;
-  if (repoUrl) document.getElementById("setGitRepoUrl").value = repoUrl;
+  if (repoUrl !== undefined) document.getElementById("setGitRepoUrl").value = repoUrl;
   renderPreviewOnly();
 }
 
@@ -2773,7 +2830,7 @@ const WIZARD_STATE_FIELDS = [
   "wizGitTarget", "wizGitSshPort", "wizGitSshUser", "wizGitWebPort", "wizGitRepoName",
   "wizGitLxcHost", "wizGitLxcCtid", "wizGitLxcStorage", "wizGitLxcBridge", "wizGitLxcVlan",
   "wizGitLxcIp", "wizGitLxcGw", "wizGitLxcCores", "wizGitLxcMem", "wizGitLxcDisk",
-  "wizRepoExists", "wizRepoUrl", "wizLicense", "wizPbPath"
+  "wizRepoExists", "wizRepoUrl", "wizGiteaUrl", "wizLicense", "wizPbPath"
 ];
 
 function collectWizardState() {
@@ -2801,7 +2858,7 @@ function applyWizardStateToUi(st) {
   }
   if (st.wizRepoExists) {
     renderWizardOutputs();
-    for (const id of ["wizRepoUrl", "wizLicense", "wizPbPath"]) {
+    for (const id of ["wizRepoUrl", "wizGiteaUrl", "wizLicense", "wizPbPath"]) {
       const el = document.getElementById(id);
       if (el && id in st) el.value = st[id];
     }
@@ -2812,13 +2869,15 @@ function applyWizardStateToUi(st) {
 async function saveWizardConfig() {
   syncHostsFromWizard();
   if (!await persistSettings(true, false)) return;
+  clearWizardCredentialDrafts();
+  renderWizardOutputs();
   try {
     const wizardState = collectWizardState();
     await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ wizard_state: wizardState }) });
     cachedSettingsMeta.wizard_state = wizardState;
     document.getElementById("editorPushGit").classList.toggle("hidden", wizardState.wizSemChoice === "skip");
   } catch (e) { toast("Wizard save failed: " + e.message); return; }
-  toast("Wizard configuration (Sections 1–5) saved (passwords not stored).");
+  toast("Wizard configuration saved. API tokens are encrypted; deployment passwords are not stored.");
 }
 
 async function deployAndContinue(semMethod, gitMethod) {
@@ -3257,6 +3316,8 @@ function setDiscoveredAi(url, btnEl = null) {
 async function saveWizardAndContinue() {
   syncHostsFromWizard();
   if (!await persistSettings(false, true)) return;
+  clearWizardCredentialDrafts();
+  renderWizardOutputs();
   try {
     const wizardState = collectWizardState();
     await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ wizard_state: wizardState }) });
@@ -3457,6 +3518,15 @@ async function persistSettings(silent = false, completeOnboarding = false) {
     apt_cache_host: document.getElementById("setAptCache").value,
     show_next_steps: document.getElementById("setShowNextSteps").checked,
   };
+  if (currentView === "wizard" && document.getElementById("wizSemChoice").value !== "skip" &&
+      document.getElementById("wizGitChoice").value === "existing-git") {
+    if (document.getElementById("wizRepoExists")?.value === "no") {
+      payload.gitea_url = document.getElementById("wizGiteaUrl")?.value.trim() || "";
+      payload.git_repo_url = "";
+    } else if (payload.git_repo_url !== (cachedSettingsMeta.git_repo_url || "")) {
+      payload.gitea_url = "";
+    }
+  }
   if (completeOnboarding) payload.onboarding_completed = true;
   const aiK = document.getElementById("setAiKey").value; if (aiK) payload.ai_api_key = aiK;
   const gitT = document.getElementById("setGitToken").value; if (gitT) payload.git_token = gitT;
@@ -3504,7 +3574,7 @@ async function testAiConnection() {
 }
 
 async function testSemaphoreConnection() {
-  if (settingsDirty) { toast("Save or cancel your settings before testing."); return; }
+  if (settingsDirty) { toast(currentView === "wizard" ? "Save wizard configuration before testing." : "Save or cancel your settings before testing."); return; }
   try {
     const res = await apiJson("/api/semaphore/test", { method: "POST" });
     checkServicesHealth(false);
@@ -3516,7 +3586,7 @@ async function testSemaphoreConnection() {
 }
 
 async function testGiteaConnection() {
-  if (settingsDirty) { toast("Save or cancel your settings before testing."); return; }
+  if (settingsDirty) { toast(currentView === "wizard" ? "Save wizard configuration before testing." : "Save or cancel your settings before testing."); return; }
   try {
     const res = await apiJson("/api/git/test", { method: "POST" });
     checkServicesHealth(false);

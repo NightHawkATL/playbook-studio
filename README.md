@@ -114,6 +114,8 @@ The recovery API exposes stored tokens and managed keys to the signed-in adminis
 
 Notification settings include Gotify, ntfy, Apprise, Pushbullet, and Pushover. URLs and credentials are encrypted at rest; changing provider clears the previous provider's saved notification configuration. Saved URLs are visible in Settings and returned by the settings API. Some URLs contain webhook credentials, so restrict access to the application. These choices provide context for AI-generated playbooks, not a built-in notification sender: inspect generated code and configure the required variables and secrets before use. Pushbullet and Pushover delivery has not been verified end to end.
 
+For existing Semaphore and Gitea services, Getting Started provides token fields and creation guidance. Save the wizard configuration before testing connections. Tokens are encrypted in Settings, not stored in the wizard state; deployment passwords are not saved. Wizard edits survive changes to its deployment choices while the page remains open, but are not persisted until saved. The Git connection test currently supports Gitea, not GitHub.
+
 The playbook builder shows a reminder when the selected notification provider lacks required saved settings. The reminder does not test delivery. Notification Settings links to each provider's setup documentation, including self-hosted options.
 
 <p align="center">
