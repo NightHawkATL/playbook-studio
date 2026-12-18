@@ -1766,6 +1766,56 @@ async def ensure_git_repo(body: EnsureRepoIn):
 @app.post("/api/git/test")
 async def test_git():
     s = _load_settings_raw()
+    repo_url = (s.get("git_repo_url") or "").strip()
+    parsed_repo = urlparse(repo_url or (s.get("gitea_url") or "").strip())
+    if parsed_repo.hostname and parsed_repo.hostname.lower() == "github.com":
+        parts = [part for part in parsed_repo.path.strip("/").split("/") if part]
+        if (parsed_repo.scheme != "https" or parsed_repo.username or parsed_repo.password or
+                parsed_repo.query or parsed_repo.fragment or len(parts) not in (0, 2) or (repo_url and len(parts) != 2)):
+            raise HTTPException(400, "Use a GitHub HTTPS repository URL in the form https://github.com/owner/repository.")
+        owner, repo = (parts[0], re.sub(r"\.git$", "", parts[1])) if parts else ("", "")
+        if parts and (not re.fullmatch(r"[A-Za-z0-9_.-]+", owner) or not re.fullmatch(r"[A-Za-z0-9_.-]+", repo)):
+            raise HTTPException(400, "Invalid GitHub repository owner or name.")
+        token = (s.get("git_token") or "").strip()
+        headers = {"User-Agent": "ansible-playbook-studio/1.0", "Accept": "application/vnd.github+json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                username = None
+                if token:
+                    response = await client.get("https://api.github.com/user", headers=headers)
+                    if response.status_code != 200:
+                        raise HTTPException(response.status_code, "GitHub authentication failed; check the token and its permissions.")
+                    user_data = response.json()
+                    username = user_data.get("login") if isinstance(user_data, dict) else None
+                    if not isinstance(username, str) or not username:
+                        raise HTTPException(502, "GitHub returned an invalid user response.")
+                if parts:
+                    response = await client.get(f"https://api.github.com/repos/{quote(owner, safe='')}/{quote(repo, safe='')}", headers=headers)
+                    if response.status_code != 200:
+                        raise HTTPException(response.status_code, "GitHub repository could not be read; check its URL and token access.")
+                    repo_data = response.json()
+                    if (not isinstance(repo_data, dict) or not isinstance(repo_data.get("full_name"), str) or
+                            repo_data["full_name"].lower() != f"{owner}/{repo}".lower()):
+                        raise HTTPException(502, "GitHub returned an invalid repository response.")
+                elif not token:
+                    response = await client.get("https://api.github.com/", headers=headers)
+                    if response.status_code != 200:
+                        raise HTTPException(response.status_code, "GitHub API is not reachable.")
+        except httpx.RequestError:
+            raise HTTPException(502, "Could not connect to the GitHub API.")
+        except ValueError:
+            raise HTTPException(502, "GitHub returned an invalid API response.")
+        result = {"ok": True, "provider": "GitHub", "url": "https://github.com"}
+        if parts:
+            result["repository"] = f"{owner}/{repo}"
+        if username:
+            result["user"] = username
+        else:
+            result["note"] = "Public repository readable (no token set)" if parts else "Reachable (no token set)"
+        return result
+
     git_url = (s.get("gitea_url") or "").strip().rstrip("/")
     if not git_url and s.get("git_repo_url"):
         parsed = urlparse(s["git_repo_url"].strip())
@@ -1784,11 +1834,11 @@ async def test_git():
             r = await client.get(f"{git_url}/api/v1/user", headers=headers)
             if r.status_code != 200:
                 raise HTTPException(r.status_code, f"Gitea auth failed: {r.text}")
-            return {"ok": True, "user": r.json().get("login") or r.json().get("username"), "url": git_url}
+            return {"ok": True, "provider": "Gitea", "user": r.json().get("login") or r.json().get("username"), "url": git_url}
         r = await client.get(f"{git_url}/api/v1/version", headers=headers)
         if r.status_code != 200:
             raise HTTPException(r.status_code, f"Gitea reachable check failed: HTTP {r.status_code}")
-        return {"ok": True, "version": r.json().get("version"), "url": git_url, "note": "Reachable (no token set)"}
+        return {"ok": True, "provider": "Gitea", "version": r.json().get("version"), "url": git_url, "note": "Reachable (no token set)"}
 
 
 @app.post("/api/semaphore/test")

@@ -30,6 +30,27 @@ const realApiJson = context.apiJson;
 const realRenderDetectedHostInputs = context.renderDetectedHostInputs;
 const realRenderLintFindings = context.renderLintFindings;
 
+test("Git test identifies GitHub repository access without claiming write access", async () => {
+  const originalToast = context.toast;
+  const originalHealth = context.checkServicesHealth;
+  const messages = [];
+  context.toast = message => messages.push(message);
+  context.checkServicesHealth = () => {};
+  context.apiJson = async () => ({ provider: "GitHub", user: "tester", repository: "team/repo" });
+  try {
+    await context.testGiteaConnection();
+    assert.match(messages[0], /GitHub team\/repo readable as tester/);
+    assert.match(messages[0], /Write access not tested/);
+    context.apiJson = async () => { throw new Error("repository unavailable"); };
+    await context.testGiteaConnection();
+    assert.match(messages[1], /Git test failed: repository unavailable/);
+  } finally {
+    context.toast = originalToast;
+    context.checkServicesHealth = originalHealth;
+    context.apiJson = realApiJson;
+  }
+});
+
 test("wizard draft restoration keeps unsaved fields without persisting credentials in wizard state", () => {
   const first = [
     { id: "wizRepoUrl", type: "text", value: "https://git.example.test/team/repo.git" },
