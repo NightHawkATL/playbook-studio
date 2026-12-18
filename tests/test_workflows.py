@@ -2,9 +2,11 @@ import asyncio
 import base64
 import json
 import os
+import shlex
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -18,7 +20,7 @@ os.environ["PS_ADMIN_USERNAME"] = "admin"
 
 from fastapi import HTTPException
 
-from app import linter, main
+from app import linter, main, truenas
 
 
 class FakeSemaphore:
@@ -92,6 +94,176 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         response = await client.post("/api/auth/login", json={"username": "admin", "password": "test-password-for-workflows"})
         self.assertEqual(response.status_code, 200)
 
+    async def test_truenas_deploy_uses_apps_api_and_existing_storage(self):
+        requests = []
+        class FakeClient:
+            async def call(self, method, *args, **kwargs):
+                requests.append((method, args))
+                if method == "app.query":
+                    return []
+                if method == "filesystem.stat":
+                    return {"type": "DIRECTORY"}
+                if method == "filesystem.listdir":
+                    return []
+                if method == "app.create":
+                    return {"name": args[0]["app_name"], "state": "RUNNING"}
+                self.fail(f"Unexpected method {method}")
+
+        @asynccontextmanager
+        async def fake_client(url, username, key):
+            self.assertEqual((url, username, key), ("https://nas.test", "api-user", "secret-key"))
+            yield FakeClient()
+
+        health = AsyncMock()
+        health.__aenter__.return_value.get.return_value = SimpleNamespace(status_code=200)
+        with patch.object(main, "truenas_client", fake_client), \
+             patch.object(main.httpx, "AsyncClient", return_value=health):
+            for app in ("gitea", "semaphore"):
+                requests.clear()
+                result = await main._execute_stack_deploy(main.DeployStackIn(
+                    app=app, method="truenas", host="nas.test", web_port=3001,
+                    storage_path=f"/mnt/pool/{app}", truenas_url="https://nas.test",
+                    truenas_user="api-user", truenas_key="secret-key",
+                    app_admin_password="example-password",
+                ))
+                self.assertTrue(result["success"], result["logs"])
+                self.assertFalse(result["auto_configured"])
+                create = next(args[0] for method, args in requests if method == "app.create")
+                if app == "gitea":
+                    self.assertEqual(create["train"], "community")
+                    self.assertEqual(create["catalog_app"], "gitea")
+                    storage = create["values"]["storage"]
+                    self.assertEqual(storage["postgres_data"]["host_path_config"]["path"], "/mnt/pool/gitea/postgres")
+                    self.assertEqual(len([1 for method, _ in requests if method == "filesystem.stat"]), 3)
+                else:
+                    self.assertTrue(create["custom_app"])
+                    mount = create["custom_compose_config"]["services"]["semaphore"]["volumes"][0]
+                    self.assertEqual(mount["source"], "/mnt/pool/semaphore")
+                self.assertNotIn("secret-key", json.dumps(result))
+                self.assertTrue(main.get_settings()[f"has_truenas_{app}_key"])
+            self.assertEqual(main._truenas_credentials("gitea", "https://nas.test", "api-user", None)[2], "secret-key")
+            with self.assertRaises(HTTPException):
+                main._truenas_credentials("gitea", "https://other.test", "api-user", None)
+            update = await main._run_service_update(main.UpdateServiceIn(app="gitea"))
+            self.assertFalse(update["success"])
+            self.assertIn("TrueNAS Apps", update["logs"][0])
+
+    async def test_truenas_deploy_refuses_existing_apps_and_nonempty_storage(self):
+        calls = []
+        class FakeClient:
+            async def call(self, method, *args, **kwargs):
+                calls.append(method)
+                if method == "app.query":
+                    return []
+                if method == "filesystem.stat":
+                    return {"type": "DIRECTORY"}
+                if method == "filesystem.listdir":
+                    return [{"name": "important"}]
+                raise AssertionError(method)
+
+        @asynccontextmanager
+        async def fake_client(*args):
+            yield FakeClient()
+
+        with patch.object(main, "truenas_client", fake_client):
+            result = await main._execute_stack_deploy(main.DeployStackIn(
+                app="gitea", method="truenas", host="nas", storage_path="/mnt/pool/gitea",
+                truenas_url="https://nas.test", truenas_user="admin", truenas_key="key"))
+        self.assertFalse(result["success"])
+        self.assertIn("not empty", " ".join(result["logs"]))
+        self.assertNotIn("app.create", calls)
+
+    async def test_truenas_deployment_reports_unreachable_app_without_recreating_it(self):
+        class FakeClient:
+            async def call(self, method, *args, **kwargs):
+                if method in ("app.query", "filesystem.listdir"):
+                    return []
+                if method == "filesystem.stat":
+                    return {"type": "DIRECTORY"}
+                if method == "app.create":
+                    return {"name": "semaphore", "state": "RUNNING"}
+                raise AssertionError(method)
+
+        @asynccontextmanager
+        async def fake_client(*args):
+            yield FakeClient()
+
+        health = AsyncMock()
+        health.__aenter__.return_value.get.return_value = SimpleNamespace(status_code=503)
+        with patch.object(main, "truenas_client", fake_client), \
+             patch.object(main.httpx, "AsyncClient", return_value=health), \
+             patch.object(main.asyncio, "sleep", new_callable=AsyncMock):
+            result = await main._execute_stack_deploy(main.DeployStackIn(
+                app="semaphore", method="truenas", host="nas", storage_path="/mnt/pool/sem",
+                truenas_url="https://nas.test", truenas_user="admin", truenas_key="key",
+                app_admin_password="password"))
+        self.assertFalse(result["success"])
+        self.assertIn("web interface did not respond", " ".join(result["logs"]))
+        self.assertEqual(main._load_settings_raw()["deploy_meta"]["semaphore"]["method"], "truenas")
+
+    def test_truenas_storage_candidates_do_not_guess_unknown_disks(self):
+        pools = [
+            {"name": "fast", "status": "ONLINE", "topology": {"data": [{"disk": "nvme0n1"}]}},
+            {"name": "unknown", "status": "ONLINE", "topology": {"data": [{"disk": "sda"}]}},
+        ]
+        disks = [{"name": "nvme0n1", "type": "SSD", "bus": "NVME"},
+                 {"name": "sda", "type": None, "rotationrate": None}]
+        datasets = [{"type": "FILESYSTEM", "pool": name, "mountpoint": f"/mnt/{name}", "locked": False}
+                    for name in ("unknown", "fast")]
+        candidates = truenas.storage_candidates(pools, disks, datasets)
+        self.assertEqual([(item["pool"], item["media"]) for item in candidates],
+                         [("fast", "NVMe"), ("unknown", "unknown")])
+        for invalid in ("http://nas.test", "https://user@nas.test", "https://nas.test/path"):
+            with self.assertRaises(truenas.TrueNASError):
+                truenas.websocket_url(invalid)
+
+    async def test_truenas_websocket_auth_supports_new_and_legacy_api(self):
+        for legacy in (False, True):
+            messages = []
+            class Socket:
+                async def send(self, raw):
+                    messages.append(json.loads(raw))
+                async def recv(self):
+                    request = messages[-1]
+                    if legacy and request["method"] == "auth.login_ex":
+                        return json.dumps({"id": request["id"], "error": {"code": -32601, "message": "Method not found"}})
+                    result = True if legacy else {"response_type": "SUCCESS"}
+                    return json.dumps({"id": request["id"], "result": result})
+
+            @asynccontextmanager
+            async def fake_connect(uri, **kwargs):
+                self.assertEqual(uri, "wss://nas.test/api/current")
+                yield Socket()
+
+            with patch.object(truenas, "connect", fake_connect):
+                async with truenas.truenas_client("https://nas.test", "api-user", "secret") as client:
+                    self.assertIsNotNone(client)
+            self.assertEqual(messages[0]["method"], "auth.login_ex")
+            self.assertEqual(messages[0]["params"][0]["username"], "api-user")
+            if legacy:
+                self.assertEqual(messages[1]["method"], "auth.login_with_api_key")
+            else:
+                self.assertEqual(len(messages), 1)
+
+    async def test_truenas_auth_failure_does_not_retry_or_expose_key(self):
+        requests = []
+        class Socket:
+            async def send(self, raw):
+                requests.append(json.loads(raw))
+            async def recv(self):
+                return json.dumps({"id": requests[-1]["id"], "error": {
+                    "code": -32001, "data": {"reason": "Invalid secret-key"}}})
+
+        @asynccontextmanager
+        async def fake_connect(uri, **kwargs):
+            yield Socket()
+
+        with patch.object(truenas, "connect", fake_connect), self.assertRaises(truenas.TrueNASError) as error:
+            async with truenas.truenas_client("https://nas.test", "api-user", "secret-key"):
+                self.fail("Authentication should fail")
+        self.assertNotIn("secret-key", str(error.exception))
+        self.assertEqual(len(requests), 1)
+
     async def test_docker_deploy_uses_custom_host_path_and_preserves_existing_compose(self):
         create_process = asyncio.create_subprocess_exec
         commands = []
@@ -103,6 +275,12 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"warning\n")))
             if command.startswith("docker compose version"):
                 return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"modern\n", b"")))
+            if " run --rm --no-deps -T " in command:
+                parts = shlex.split(command)
+                data = str(Path(parts[1]) / "data" / ".playbook-studio-probe.XXXXXXXX")
+                original = ("/etc/semaphore" if "/etc/semaphore/.playbook-studio-probe." in parts[-1] else "/data")
+                script = parts[-1].replace(original + "/.playbook-studio-probe.XXXXXXXX", shlex.quote(data))
+                return await create_process("/bin/sh", "-c", script, **kwargs)
             if " up -d" in command or command.startswith("curl "):
                 return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
             return await create_process("/bin/sh", "-c", command, **kwargs)
@@ -116,6 +294,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(result["success"], result["logs"])
                 self.assertEqual(result["dir"], str(directory))
                 self.assertTrue((directory / "data").is_dir())
+                self.assertEqual(list((directory / "data").iterdir()), [])
                 compose = (directory / "compose.yaml").read_text()
                 self.assertIn("./data:/etc/semaphore" if app == "semaphore" else "./data:/data", compose)
                 self.assertEqual(main._load_settings_raw()["deploy_meta"][app]["dir"], str(directory))
@@ -128,11 +307,124 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             other.mkdir()
             (other / "docker-compose.yml").write_text("existing")
             result = await main._execute_stack_deploy(main.DeployStackIn(
-                app="gitea", method="truenas", host="host", storage_path=str(other)))
+                app="gitea", method="docker", host="host", storage_path=str(other)))
             self.assertFalse(result["success"])
             self.assertEqual((other / "docker-compose.yml").read_text(), "existing")
             self.assertFalse((other / "compose.yaml").exists())
         self.assertTrue(any("semaphore space; echo safe" in cmd for cmd in commands))
+        checks = [cmd for cmd in commands if " run --rm --no-deps -T " in cmd]
+        self.assertEqual(len(checks), 2)
+        self.assertIn("--user 1000:1000 server", checks[1])
+        self.assertIn("/etc/semaphore/.playbook-studio-probe.", checks[0])
+        self.assertIn("/data/.playbook-studio-probe.", checks[1])
+
+    async def test_docker_deploy_stops_when_container_folder_check_fails(self):
+        create_process = asyncio.create_subprocess_exec
+        commands = []
+
+        async def remote_process(*args, **kwargs):
+            command = args[-1]
+            commands.append(command)
+            if command.startswith("docker info"):
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+            if command.startswith("docker compose version"):
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"modern\n", b"")))
+            if " run --rm --no-deps -T " in command:
+                return SimpleNamespace(returncode=1, communicate=AsyncMock(return_value=(b"", b"permission denied")))
+            return await create_process("/bin/sh", "-c", command, **kwargs)
+
+        directory = Path(self.directory.name) / "existing"
+        directory.mkdir()
+        data = directory / "data"
+        data.mkdir()
+        existing = data / "keep"
+        existing.write_text("unchanged")
+        before = data.stat()
+        with patch.object(main.asyncio, "create_subprocess_exec", side_effect=remote_process):
+            result = await main._execute_stack_deploy(main.DeployStackIn(
+                app="gitea", method="docker", host="host", storage_path=str(directory), auto_configure=True))
+        self.assertFalse(result["success"])
+        self.assertIn("container user can write", "\n".join(result["logs"]))
+        self.assertIn("does not change existing ownership or ACLs", "\n".join(result["logs"]))
+        self.assertFalse(any(" up -d" in cmd for cmd in commands))
+        self.assertEqual(existing.read_text(), "unchanged")
+        self.assertEqual((data.stat().st_uid, data.stat().st_gid, data.stat().st_mode),
+                         (before.st_uid, before.st_gid, before.st_mode))
+
+    async def test_ssh_probe_checks_docker_folder_without_leaving_files(self):
+        create_process = asyncio.create_subprocess_exec
+        commands = []
+        writer = SimpleNamespace(close=lambda: None, wait_closed=AsyncMock())
+
+        async def remote_process(*args, **kwargs):
+            commands.append(args[-1])
+            if args[-1] == "echo 'SSH_AUTH_SUCCESS'":
+                return SimpleNamespace(communicate=AsyncMock(return_value=(b"SSH_AUTH_SUCCESS\n", b"")))
+            return await create_process("/bin/sh", "-c", args[-1], **kwargs)
+
+        with patch.object(main.asyncio, "open_connection", new_callable=AsyncMock, return_value=(None, writer)), \
+             patch.object(main.asyncio, "create_subprocess_exec", side_effect=remote_process):
+            for app in ("semaphore", "gitea"):
+                directory = Path(self.directory.name) / f"{app} space; echo safe\u2028name"
+                directory.mkdir()
+                existing = directory / "keep"
+                existing.write_text("unchanged")
+                result = await main.check_ssh(main.SshCheckIn(host="host", storage_path=str(directory)))
+                self.assertTrue(result["auth_ok"])
+                self.assertEqual(result["folder"]["status"], "writable")
+                self.assertEqual(list(directory.iterdir()), [existing])
+                self.assertEqual(existing.read_text(), "unchanged")
+
+                missing = directory / "new" / "stack"
+                result = await main.check_ssh(main.SshCheckIn(host="host", storage_path=str(missing)))
+                self.assertEqual(result["folder"]["status"], "parent_writable")
+                self.assertIn(str(directory), result["folder"]["message"])
+                self.assertFalse(missing.parent.exists())
+
+            obstruction = Path(self.directory.name) / "not-a-directory"
+            obstruction.write_text("unchanged")
+            result = await main.check_ssh(main.SshCheckIn(host="host", storage_path=str(obstruction / "child")))
+            self.assertEqual(result["folder"]["status"], "not_directory")
+            self.assertEqual(obstruction.read_text(), "unchanged")
+
+            result = await main.check_ssh(main.SshCheckIn(host="host", storage_path="/proc"))
+            self.assertEqual(result["folder"]["status"], "not_writable")
+
+            before = len(commands)
+            result = await main.check_ssh(main.SshCheckIn(host="host"))
+            self.assertTrue(result["auth_ok"])
+            self.assertNotIn("folder", result)
+            self.assertEqual(len(commands), before + 1)
+
+            for path in ("relative/path", "/", "/tmp/bad\npath"):
+                with self.subTest(path=path), self.assertRaises(HTTPException):
+                    await main.check_ssh(main.SshCheckIn(host="host", storage_path=path))
+
+    async def test_ssh_probe_reports_auth_and_folder_probe_errors_separately(self):
+        writer = SimpleNamespace(close=lambda: None, wait_closed=AsyncMock())
+        auth_ok = SimpleNamespace(communicate=AsyncMock(return_value=(b"SSH_AUTH_SUCCESS\n", b"")))
+        auth_failed = SimpleNamespace(communicate=AsyncMock(return_value=(b"", b"Permission denied")))
+        failed_probe = SimpleNamespace(returncode=1, communicate=AsyncMock(return_value=(b"", b"connection lost")))
+        cleanup_failed = SimpleNamespace(returncode=0, communicate=AsyncMock(
+            return_value=(b"cleanup_failed\n/srv/service\n", b"")))
+        with patch.object(main.asyncio, "open_connection", new_callable=AsyncMock, return_value=(None, writer)), \
+             patch.object(main.asyncio, "create_subprocess_exec", new_callable=AsyncMock) as remote:
+            remote.side_effect = [auth_failed]
+            result = await main.check_ssh(main.SshCheckIn(host="host", storage_path="/srv/service"))
+            self.assertFalse(result["auth_ok"])
+            self.assertNotIn("folder", result)
+            self.assertEqual(remote.call_count, 1)
+
+            remote.side_effect = [auth_ok, failed_probe]
+            result = await main.check_ssh(main.SshCheckIn(host="host", storage_path="/srv/service"))
+            self.assertTrue(result["auth_ok"])
+            self.assertEqual(result["folder"]["status"], "error")
+            self.assertIn("connection lost", result["folder"]["message"])
+
+            remote.side_effect = [auth_ok, cleanup_failed]
+            result = await main.check_ssh(main.SshCheckIn(host="host", storage_path="/srv/service"))
+            self.assertEqual(result["folder"]["status"], "cleanup_failed")
+            self.assertIn("inspect /srv/service", result["folder"]["message"])
 
     async def test_docker_deploy_reports_directory_failure_and_rejects_bad_paths(self):
         create_process = asyncio.create_subprocess_exec

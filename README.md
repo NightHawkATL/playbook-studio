@@ -130,7 +130,7 @@ The playbook builder shows a reminder when the selected notification provider la
   - **Proxmox VE LXC Provisioning**: Connects to your Proxmox VE host over SSH (`pct create`, `pveam`, `pvesh`, `pvesm`), provisions Debian 12 LXCs with optional VLAN tags (`tag=<vlan>`), DHCP or static IP/gateway, and installs **Semaphore UI** (SQLite + `systemd`) or **Gitea** (SQLite + `systemd`) natively.
   - **Pre-configured `ansible` Automation User**: Automatically installs `openssh-server` and `sudo` in newly provisioned LXCs, creates the `ansible` user with passwordless `sudo`, and installs Playbook Studio's managed Ed25519 public key.
   - **Proxmox Notes & Live Streaming Console**: Streams real-time `[CHECK]` and `[STEP]` progress (`POST /api/stack/deploy/stream`), supports sequential **Deploy Both (Semaphore + Gitea)** without CTID/template collisions, and populates Proxmox LXC **Notes** with app logos, new-tab Web UI links, and service commands.
-  - **Docker & TrueNAS SCALE Support**: Also deploys Semaphore and Gitea via hardened `compose.yaml` (`SEMAPHORE_DB_DIALECT: sqlite`, `ANSIBLE_SSH_ARGS`, `ANSIBLE_FORKS=15`) with HTTP health polling.
+  - **Docker & TrueNAS SCALE Support**: Deploys Semaphore and Gitea over SSH to Docker hosts, or through TrueNAS Apps using the TrueNAS API, with HTTP health polling.
 - **Full `Do it all for me` Auto-Configuration**:
   - Uses your unified initial app admin credentials to initialize Semaphore and Gitea, generates & Fernet-encrypts a default Ed25519 SSH keypair, mints Semaphore API & Gitea PAT tokens, creates your private Gitea repository (customizable name, default `ansible-playbooks`), and automatically registers both the SSH key and Gitea repository inside Semaphore's project.
   - Includes **Auto-Configure** (with double confirmation before rotating existing keys/tokens), **Setup / Verify Repo** (with existence check), **Recover Tokens**, and **Recover Private Key** modals in Settings.
@@ -268,7 +268,7 @@ To reset the password, run `docker compose exec -it playbook-studio python -m ap
 
 #### Deploying Semaphore or Gitea to a Docker host
 
-The Getting Started Docker and TrueNAS deployment actions connect to the target over SSH. These target-host folders are separate from Playbook Studio's own `/data` bind mount:
+The Getting Started Docker deployment action connects to the target over SSH. These target-host folders are separate from Playbook Studio's own `/data` bind mount:
 
 | Service | Default directory on the target host | Files and data |
 | :--- | :--- | :--- |
@@ -276,6 +276,10 @@ The Getting Started Docker and TrueNAS deployment actions connect to the target 
 | Gitea | `/opt/gitea` | `compose.yaml` and the `data` bind-mount directory |
 
 For each service, enter an absolute deployment folder path on its Docker host. The SSH user must be able to create and write that folder and run Docker and Compose **without an interactive sudo prompt**. Studio creates `compose.yaml` and the `data` bind-mount directory there; it does not need the folder mounted into the Studio container. If any standard Compose file already exists in the folder, deployment stops without overwriting it. Existing data in `data` is not deleted, but the service may modify it; use an empty folder for a new deployment. The Semaphore Compose file contains administrator credentials and is created with restricted permissions.
+
+**Probe SSH on Host** also tests whether the SSH user can create and write temporary files and directories in the Docker deployment folder. It removes the temporary items afterward. If the folder does not exist, the probe tests its nearest existing parent and reports that the folder still needs to be created; it does not guarantee deployment will succeed. This does not test Docker access or the service container's permissions on its data directory.
+
+During Docker deployment, Studio creates missing folders if the SSH user is permitted to do so. Before starting the service, it runs a temporary container from the service image to check that the container user can write to the data bind mount. The check may pull the image and requires Docker and Compose; it fails with guidance rather than changing existing ownership or ACLs. If it fails after creating `compose.yaml`, inspect that file and the data folder before retrying.
 
 On the target host, check the selected user's effective access with:
 
@@ -288,6 +292,16 @@ docker compose version
 The user must also be able to connect over SSH, and `curl` and `base64` must be available on the target. An administrator can prepare the chosen directory with ownership and permissions for the SSH user. Inspect and back up any existing directory before changing ownership. Ensure each service's data directory is writable by its container user; the generated Gitea Compose configuration uses UID/GID `1000`. Studio does not automatically change ownership. If deployment fails after creating `compose.yaml`, inspect the folder before removing the file to retry.
 
 Access to the Docker daemon is highly privileged and commonly equivalent to root access. Grant it only to trusted users. The deployer runs Docker commands as the SSH user and does not automatically elevate them with sudo.
+
+#### Deploying to TrueNAS Apps
+
+The TrueNAS deployment option uses its HTTPS WebSocket API rather than SSH. It creates Gitea from the community catalog and Semaphore as a custom app. TrueNAS 25.10 and 27 use the WebSocket API; this integration still requires testing on actual installations of both versions.
+
+Use an HTTPS URL with a certificate trusted inside the Studio container and a user-linked TrueNAS API key. Grant the account the necessary Apps and catalog permissions, plus read access to pools, disks, datasets and filesystem paths. API keys are encrypted in Studio and associated with the chosen TrueNAS URL and user. They provide privileged access and bypass the account's two-factor authentication; do not send them over HTTP.
+
+Storage discovery is read-only and suggests datasets based on identifiable data disks. Mixed or unidentified media are labelled accordingly; detection is not guaranteed. Select an existing empty host directory under `/mnt` for Semaphore. For Gitea, select a parent with existing empty `config`, `data` and `postgres` subdirectories. Prepare permissions for the respective container users in TrueNAS before deployment; Studio does not create directories or change ownership or ACLs. Back up existing data and do not select directories containing data to retain.
+
+After deployment, finish Gitea administrator setup and create its personal access token. Studio attempts Semaphore setup in Do It All mode; verify its token and project or create a token manually. Enter any missing tokens in Studio. Manage app updates and recovery in TrueNAS Apps; Studio's automatic updates are disabled for these deployments. If a deployment fails after the app is created, inspect TrueNAS Apps before retrying.
 
 ---
 

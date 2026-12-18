@@ -450,7 +450,7 @@
                 <select id="wizGitChoice" onchange="markUnsaved(); renderWizardOutputs()">
                   <option value="deploy-gitea-docker">Deploy new Gitea (Docker) + create repo</option>
                   <option value="deploy-gitea-lxc">Deploy new Gitea (Proxmox LXC) + create repo</option>
-                  <option value="deploy-gitea-truenas">Deploy new Gitea (TrueNAS SCALE) + create repo</option>
+                  <option value="deploy-gitea-truenas">Deploy new Gitea (TrueNAS Apps; manual setup)</option>
                   <option value="existing-git">Use existing Gitea or GitHub</option>
                   <option value="skip">Skip — local YAML export only</option>
                 </select>
@@ -2263,6 +2263,79 @@ function clearWizardCredentialDrafts() {
   }
 }
 
+function truenasFields(app) {
+  const isSem = app === "semaphore";
+  const pfx = isSem ? "wizSem" : "wizGit";
+  const name = isSem ? "Semaphore" : "Gitea";
+  return `
+    <input type="hidden" id="${pfx}Target" />
+    <div class="field"><label for="${pfx}TrueNASUrl">TrueNAS HTTPS URL</label>
+      <input class="input" id="${pfx}TrueNASUrl" placeholder="https://nas.example.com" oninput="syncTrueNASHost('${app}')" /></div>
+    <div class="row">
+      <div class="field"><label for="${pfx}TrueNASUser">API key user</label><input class="input" id="${pfx}TrueNASUser" value="truenas_admin" oninput="markUnsaved()" /></div>
+      <div class="field"><label for="${pfx}TrueNASKey">TrueNAS API key</label><input class="input" type="password" id="${pfx}TrueNASKey" autocomplete="off" placeholder="Enter key or use saved key" /></div>
+    </div>
+    <div class="muted">Use a trusted HTTPS certificate and an API key with Apps, catalog, pool, disk, dataset and filesystem read access. Keys are encrypted after authentication.</div>
+    <div class="field"><label for="${pfx}StoragePath">${name} existing storage path on TrueNAS</label>
+      <input class="input" id="${pfx}StoragePath" placeholder="/mnt/pool/apps/${app}" oninput="markUnsaved(); renderPreviewOnly()" />
+      <div class="muted">${isSem ? "Choose an existing empty directory writable by Semaphore." : "The parent must contain empty config, data and postgres directories, with permissions for the respective containers."} Studio does not change ownership or ACLs.</div>
+      <button class="btn btn-sm" onclick="discoverTrueNASStorage('${app}')">Discover datasets</button>
+      <select id="${pfx}TrueNASDatasets" onchange="selectTrueNASStorage('${app}')"><option value="">Select a discovered dataset</option></select>
+      <div class="muted" id="${pfx}TrueNASStatus"></div>
+    </div>`;
+}
+
+function syncTrueNASHost(app) {
+  const pfx = app === "semaphore" ? "wizSem" : "wizGit";
+  const input = document.getElementById(pfx + "TrueNASUrl").value.trim();
+  let host = "";
+  try { host = new URL(input).hostname; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+  document.getElementById(pfx + "Target").value = host;
+  markUnsaved();
+  syncHostsFromWizard();
+  renderPreviewOnly();
+}
+
+function clearTrueNASKeyDraft(app) {
+  const isSem = app === "semaphore";
+  const id = isSem ? "wizSemTrueNASKey" : "wizGitTrueNASKey";
+  const drafts = isSem ? wizardSectionDrafts.semaphore : wizardSectionDrafts.git;
+  for (const draft of Object.values(drafts)) delete draft[id];
+  const input = document.getElementById(id);
+  if (input) input.value = "";
+}
+
+async function discoverTrueNASStorage(app) {
+  const pfx = app === "semaphore" ? "wizSem" : "wizGit";
+  const status = document.getElementById(pfx + "TrueNASStatus");
+  status.textContent = "Reading TrueNAS storage...";
+  try {
+    const result = await apiJson("/api/truenas/storage", {
+      method: "POST",
+      body: JSON.stringify({
+        app, url: document.getElementById(pfx + "TrueNASUrl").value.trim(),
+        username: document.getElementById(pfx + "TrueNASUser").value.trim(),
+        api_key: document.getElementById(pfx + "TrueNASKey").value,
+      }),
+    });
+    clearTrueNASKeyDraft(app);
+    const list = document.getElementById(pfx + "TrueNASDatasets");
+    list.innerHTML = '<option value="">Select a discovered dataset</option>' + result.candidates.map(item =>
+      `<option value="${esc(item.path)}">${esc(item.path)} (${esc(item.media)}, ${esc(item.status || "unknown")})</option>`).join("");
+    status.textContent = result.candidates.length ? "Select a dataset or enter an existing path. Disk type may be unknown." : "No available datasets found.";
+  } catch (e) { status.textContent = "Storage discovery failed: " + e.message; }
+}
+
+function selectTrueNASStorage(app) {
+  const pfx = app === "semaphore" ? "wizSem" : "wizGit";
+  const path = document.getElementById(pfx + "TrueNASDatasets").value;
+  if (path) {
+    document.getElementById(pfx + "StoragePath").value = path;
+    markUnsaved();
+    renderPreviewOnly();
+  }
+}
+
 function renderWizardOutputs() {
   const semDetails = document.getElementById("wizSemDetails");
   const gitDetails = document.getElementById("wizGitDetails");
@@ -2313,20 +2386,23 @@ function renderWizardOutputs() {
         </div>
       </div>` : "";
   document.getElementById("wizSemDetails").innerHTML =
+    sem === "deploy-truenas" ? `
+      ${truenasFields("semaphore")}
+      <div class="field"><label>Semaphore Web Port</label><input class="input" id="wizSemWebPort" value="3000" /></div>` :
     sem.startsWith("deploy-") ? `
       <div class="row">
-        <div class="field"><label>${semHostLabel}</label><input class="input" id="wizSemTarget" value="${esc(prevSem)}" oninput="syncHostsFromWizard()" /></div>
-        <div class="field"><label>Target SSH Port</label><input class="input" id="wizSemSshPort" value="22" /></div>
+        <div class="field"><label>${semHostLabel}</label><input class="input" id="wizSemTarget" value="${esc(prevSem)}" oninput="clearTargetSshProbe('sem'); syncHostsFromWizard()" /></div>
+        <div class="field"><label>Target SSH Port</label><input class="input" id="wizSemSshPort" value="22" oninput="clearTargetSshProbe('sem')" /></div>
       </div>
       <div class="row">
-        <div class="field"><label>${sem === "deploy-lxc" ? "SSH User (must have sudo/root)" : "SSH User (must have Docker access)"}</label><input class="input" id="wizSemSshUser" data-choice="${esc(sem)}" value="${esc(prevSemUser)}" /></div>
-        <div class="field"><label>SSH Password</label><input class="input" type="password" id="wizSemSshPass" placeholder="Leave blank if using SSH key" /></div>
+        <div class="field"><label>${sem === "deploy-lxc" ? "SSH User (must have sudo/root)" : "SSH User (must have Docker access)"}</label><input class="input" id="wizSemSshUser" data-choice="${esc(sem)}" value="${esc(prevSemUser)}" oninput="clearTargetSshProbe('sem')" /></div>
+        <div class="field"><label>SSH Password</label><input class="input" type="password" id="wizSemSshPass" placeholder="Leave blank if using SSH key" oninput="clearTargetSshProbe('sem')" /></div>
       </div>
       ${semLxcFields}
       ${sem !== "deploy-lxc" ? `
       <div class="field"><label for="wizSemStoragePath">Semaphore deployment folder on Docker host</label>
-        <input class="input" id="wizSemStoragePath" value="/opt/semaphore" oninput="markUnsaved(); renderPreviewOnly()" />
-        <div class="muted">Use an absolute host path writable by the SSH user. Compose and the service's data bind mount will be created here. Existing Compose files are not overwritten.</div>
+        <input class="input" id="wizSemStoragePath" value="/opt/semaphore" oninput="clearTargetSshProbe('sem'); markUnsaved(); renderPreviewOnly()" />
+        <div class="muted">Use an absolute host path writable by the SSH user. Deployment creates missing folders when permitted; the container user also needs write access to the data folder. Existing ownership, ACLs and Compose files are not changed.</div>
       </div>` : ""}
       <div class="field"><label>Semaphore Web Port</label><input class="input" id="wizSemWebPort" value="3000" /></div>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
@@ -2376,20 +2452,24 @@ function renderWizardOutputs() {
         </div>
       </div>` : "";
   document.getElementById("wizGitDetails").innerHTML =
+    git === "deploy-gitea-truenas" ? `
+      ${truenasFields("gitea")}
+      <div class="field"><label>Gitea Web Port</label><input class="input" id="wizGitWebPort" value="3001" /></div>
+      <div class="muted">After installation, complete Gitea administrator setup, create a token, and use Settings to set up the repository.</div>` :
     git.startsWith("deploy-gitea-") ? `
       <div class="row">
-        <div class="field"><label>${gitHostLabel}</label><input class="input" id="wizGitTarget" value="${esc(prevGit)}" oninput="syncHostsFromWizard()" /></div>
-        <div class="field"><label>Target SSH Port</label><input class="input" id="wizGitSshPort" value="22" /></div>
+        <div class="field"><label>${gitHostLabel}</label><input class="input" id="wizGitTarget" value="${esc(prevGit)}" oninput="clearTargetSshProbe('git'); syncHostsFromWizard()" /></div>
+        <div class="field"><label>Target SSH Port</label><input class="input" id="wizGitSshPort" value="22" oninput="clearTargetSshProbe('git')" /></div>
       </div>
       <div class="row">
-        <div class="field"><label>SSH User</label><input class="input" id="wizGitSshUser" data-choice="${esc(git)}" value="${esc(prevGitUser)}" /></div>
-        <div class="field"><label>SSH Password</label><input class="input" type="password" id="wizGitSshPass" placeholder="Leave blank if using SSH key" /></div>
+        <div class="field"><label>SSH User</label><input class="input" id="wizGitSshUser" data-choice="${esc(git)}" value="${esc(prevGitUser)}" oninput="clearTargetSshProbe('git')" /></div>
+        <div class="field"><label>SSH Password</label><input class="input" type="password" id="wizGitSshPass" placeholder="Leave blank if using SSH key" oninput="clearTargetSshProbe('git')" /></div>
       </div>
       ${gitLxcFields}
       ${git !== "deploy-gitea-lxc" ? `
       <div class="field"><label for="wizGitStoragePath">Gitea deployment folder on Docker host</label>
-        <input class="input" id="wizGitStoragePath" value="/opt/gitea" oninput="markUnsaved(); renderPreviewOnly()" />
-        <div class="muted">Use an absolute host path writable by the SSH user. Compose and the service's data bind mount will be created here. Existing Compose files are not overwritten.</div>
+        <input class="input" id="wizGitStoragePath" value="/opt/gitea" oninput="clearTargetSshProbe('git'); markUnsaved(); renderPreviewOnly()" />
+        <div class="muted">Use an absolute host path writable by the SSH user. Deployment creates missing folders when permitted; the container user also needs write access to the data folder. Existing ownership, ACLs and Compose files are not changed.</div>
       </div>` : ""}
       <div class="row">
         <div class="field"><label>Gitea Web Port</label><input class="input" id="wizGitWebPort" value="3001" /></div>
@@ -2571,6 +2651,7 @@ function openServiceHealthModal(svc) {
   const body = document.getElementById("svcHealthBody");
 
   const autoEnabled = svc === "semaphore" ? !!cachedSettingsMeta.auto_update_semaphore : !!cachedSettingsMeta.auto_update_gitea;
+  const isTrueNAS = !!cachedSettingsMeta.deploy_meta?.[svc]?.truenas_api_url;
   const autoSched = cachedSettingsMeta.auto_update_schedule || "weekly";
   const curVer = upd?.current_version ? `v${upd.current_version}` : "unknown";
   const latVer = upd?.latest_version ? `v${upd.latest_version}` : "unknown";
@@ -2578,7 +2659,9 @@ function openServiceHealthModal(svc) {
     ? `<span class="badge b-warn">Update Available (${esc(curVer)} → ${esc(latVer)})</span>`
     : (upd?.configured ? `<span class="badge b-ok">Up to Date (${esc(curVer)})</span>` : `<span class="badge">Not checked</span>`);
 
-  const updateSection = (info && info.status !== "unconfigured") ? `
+  const updateSection = (info && info.status !== "unconfigured" && isTrueNAS)
+    ? `<div class="muted">Manage updates for this app in TrueNAS Apps. Studio automatic updates are disabled.</div>`
+    : (info && info.status !== "unconfigured") ? `
     <div style="margin-top:4px;padding-top:10px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
         <strong>Software Version &amp; Updates</strong>
@@ -2639,7 +2722,7 @@ function openServiceHealthModal(svc) {
           <li><strong>Re-provision LXC/Container:</strong> Open <em>Getting Started / Deploy</em> if the container is missing.</li>
         </ul>
       </div>
-      <pre class="mini" style="border-left:3px solid var(--warn);margin:0;"><strong>Proxmox LXC (from PVE host):</strong>
+      ${isTrueNAS ? `<div class="muted">Open TrueNAS Apps to inspect the app status and logs.</div>` : `<pre class="mini" style="border-left:3px solid var(--warn);margin:0;"><strong>Proxmox LXC (from PVE host):</strong>
 pct list | grep ${svcName}
 pct start &lt;CTID&gt;
 pct exec &lt;CTID&gt; -- systemctl restart ${svcName}
@@ -2648,7 +2731,7 @@ pct exec &lt;CTID&gt; -- journalctl -u ${svcName} -n 30 --no-pager
 <strong>Docker Host (from target host):</strong>
 docker ps -a | grep ${svcName}
 cd ${esc(quotedDir)} &amp;&amp; docker compose logs --tail 30
-cd ${esc(quotedDir)} &amp;&amp; docker compose up -d</pre>
+cd ${esc(quotedDir)} &amp;&amp; docker compose up -d</pre>`}
       ${updateSection}`;
   }
   document.getElementById("serviceHealthModal").classList.remove("hidden");
@@ -2761,12 +2844,12 @@ const WIZARD_TOUR_STEPS = [
   {
     secId: "wizSec2",
     title: "Step 2 of 6 — Semaphore UI Deployment",
-    body: "• <em>Deploy new Semaphore (Docker)</em>: Spins up Semaphore via Docker Compose on an existing Docker host over SSH.<br/>• <em>Deploy new Semaphore (Proxmox LXC)</em>: Provisions a fresh Debian 12 LXC on your Proxmox host with native <code>systemd</code> and the <code>ansible</code> user pre-configured.<br/>• <em>Deploy new Semaphore (TrueNAS SCALE App)</em>: Deploys Semaphore via Compose onto a TrueNAS SCALE host (defaulting to <code>truenas_admin</code>).<br/>• <em>Connect to existing / Skip</em>: Point to an already-running Semaphore URL or skip to target <code>ansible-playbook</code> CLI directly."
+    body: "• <em>Deploy new Semaphore (Docker)</em>: Spins up Semaphore via Docker Compose on an existing Docker host over SSH.<br/>• <em>Deploy new Semaphore (Proxmox LXC)</em>: Provisions a fresh Debian 12 LXC on your Proxmox host with native <code>systemd</code> and the <code>ansible</code> user pre-configured.<br/>• <em>Deploy new Semaphore (TrueNAS SCALE App)</em>: Creates a custom app through the TrueNAS API using existing host storage.<br/>• <em>Connect to existing / Skip</em>: Point to an already-running Semaphore URL or skip to target <code>ansible-playbook</code> CLI directly."
   },
   {
     secId: "wizSec3",
     title: "Step 3 of 6 — Gitea / GitHub Repository",
-    body: "• <em>Deploy new Gitea (Docker / Proxmox LXC / TrueNAS SCALE)</em>: Provisions a self-hosted Gitea instance via Docker Compose or a fresh Debian 12 Proxmox LXC and initializes it ready for playbooks.<br/>• <em>Use existing Gitea or GitHub / Skip</em>: Connect an existing Git repository URL (or get guided repo/license setup), or skip Git to export <code>.yml</code> files locally."
+    body: "• <em>Deploy new Gitea (Docker / Proxmox LXC)</em>: Provisions a self-hosted Gitea instance.<br/>• <em>Deploy new Gitea (TrueNAS Apps)</em>: Installs the community catalog app; complete administrator and token setup manually afterward.<br/>• <em>Use existing Gitea or GitHub / Skip</em>: Connect an existing Git repository URL (or get guided repo/license setup), or skip Git to export <code>.yml</code> files locally."
   },
   {
     secId: "wizSec4",
@@ -2836,10 +2919,10 @@ async function dismissWizardTutorial() {
 
 const WIZARD_STATE_FIELDS = [
   "wizMode", "wizAppAdminUser", "wizAppAdminEmail", "wizSemChoice", "wizGitChoice", "wizHasPlaybooks", "wizCliInv", "scanCidrs",
-  "wizSemTarget", "wizSemSshPort", "wizSemSshUser", "wizSemWebPort", "wizSemStoragePath",
+  "wizSemTarget", "wizSemSshPort", "wizSemSshUser", "wizSemWebPort", "wizSemStoragePath", "wizSemTrueNASUrl", "wizSemTrueNASUser",
   "wizSemLxcHost", "wizSemLxcCtid", "wizSemLxcStorage", "wizSemLxcBridge", "wizSemLxcVlan",
   "wizSemLxcIp", "wizSemLxcGw", "wizSemLxcCores", "wizSemLxcMem", "wizSemLxcDisk",
-  "wizGitTarget", "wizGitSshPort", "wizGitSshUser", "wizGitWebPort", "wizGitRepoName", "wizGitStoragePath",
+  "wizGitTarget", "wizGitSshPort", "wizGitSshUser", "wizGitWebPort", "wizGitRepoName", "wizGitStoragePath", "wizGitTrueNASUrl", "wizGitTrueNASUser",
   "wizGitLxcHost", "wizGitLxcCtid", "wizGitLxcStorage", "wizGitLxcBridge", "wizGitLxcVlan",
   "wizGitLxcIp", "wizGitLxcGw", "wizGitLxcCores", "wizGitLxcMem", "wizGitLxcDisk",
   "wizRepoExists", "wizRepoUrl", "wizGiteaUrl", "wizLicense", "wizPbPath"
@@ -2901,6 +2984,10 @@ async function deployAndContinue(semMethod, gitMethod) {
     ok = await executeStackDeploy("gitea", gitMethod, !!semMethod) && ok;
   }
   if (ok) {
+    if (semMethod === "truenas" || gitMethod === "truenas") {
+      toast("Complete the manual token and Gitea administrator setup shown in the deployment log, then continue.");
+      return;
+    }
     await saveWizardAndContinue();
   }
 }
@@ -2945,7 +3032,7 @@ function renderPreviewOnly() {
     actions.push(renderDeployBtn("semaphore", "lxc", semT, `Provision &amp; Deploy Semaphore LXC on ${esc(semT)}`, true));
   } else if (sem === "deploy-truenas") {
     semMethod = "truenas";
-    lines.push(`- Semaphore (TrueNAS SCALE on ${semT}): Custom App Compose + ZFS dataset`);
+    lines.push(`- Semaphore (TrueNAS on ${semT}): Custom App using existing host storage`);
     actions.push(renderDeployBtn("semaphore", "truenas", semT, `Deploy Semaphore to TrueNAS`, true));
   } else if (sem === "existing") {
     lines.push(`- Semaphore (Existing): ${semT || "configured URL"}`);
@@ -2961,7 +3048,7 @@ function renderPreviewOnly() {
     actions.push(renderDeployBtn("gitea", "lxc", gitT, `Provision &amp; Deploy Gitea LXC on ${esc(gitT)}`, false));
   } else if (git === "deploy-gitea-truenas") {
     gitMethod = "truenas";
-    lines.push(`- Gitea (TrueNAS SCALE on ${gitT}): Custom App Compose + ZFS dataset`);
+    lines.push(`- Gitea (TrueNAS on ${gitT}): Community catalog app using existing host storage; manual administrator setup`);
     actions.push(renderDeployBtn("gitea", "truenas", gitT, `Deploy Gitea to TrueNAS`, false));
   } else if (git === "existing-git") {
     const exists = document.getElementById("wizRepoExists")?.value || "yes";
@@ -2994,6 +3081,16 @@ function renderPreviewOnly() {
   document.getElementById("wizPreview").textContent = lines.join("\n");
 }
 
+const sshProbeGeneration = { sem: 0, git: 0 };
+
+function clearTargetSshProbe(type) {
+  sshProbeGeneration[type]++;
+  const badge = document.getElementById(type === "sem" ? "semSshProbeBadge" : "gitSshProbeBadge");
+  const help = document.getElementById(type === "sem" ? "semSshHelpBox" : "gitSshHelpBox");
+  if (badge) badge.classList.add("hidden");
+  if (help) help.textContent = "";
+}
+
 async function testTargetSsh(type) {
   const isSem = (type === "sem");
   const host = document.getElementById(isSem ? "wizSemTarget" : "wizGitTarget")?.value.trim();
@@ -3003,6 +3100,14 @@ async function testTargetSsh(type) {
   const badge = document.getElementById(isSem ? "semSshProbeBadge" : "gitSshProbeBadge");
   const help = document.getElementById(isSem ? "semSshHelpBox" : "gitSshHelpBox");
   const btn = document.getElementById(isSem ? "btnTestSemSsh" : "btnTestGitSsh");
+  const isDocker = document.getElementById(isSem ? "wizSemChoice" : "wizGitChoice").value ===
+    (isSem ? "deploy-docker" : "deploy-gitea-docker");
+  const payload = { host, port, user, password: pass };
+  if (isDocker) {
+    payload.storage_path = document.getElementById(isSem ? "wizSemStoragePath" : "wizGitStoragePath")?.value.trim() ||
+      (isSem ? "/opt/semaphore" : "/opt/gitea");
+  }
+  const generation = ++sshProbeGeneration[type];
 
   btn.disabled = true;
   btn.textContent = "Probing...";
@@ -3014,11 +3119,21 @@ async function testTargetSsh(type) {
   try {
     const res = await apiJson("/api/stack/check-ssh", {
       method: "POST",
-      body: JSON.stringify({ host, port, user, password: pass })
+      body: JSON.stringify(payload)
     });
+    if (generation !== sshProbeGeneration[type]) return;
     if (res.auth_ok) {
-      badge.className = "badge b-ok";
-      badge.textContent = "SSH Connected (Auth OK)";
+      if (isDocker) {
+        const status = res.folder?.status;
+        badge.className = "badge " + (status === "writable" ? "b-ok" : status === "parent_writable" ? "b-warn" : "b-err");
+        badge.textContent = status === "writable" ? "SSH OK · Folder Writable" :
+          status === "parent_writable" ? "SSH OK · Folder Missing" : "SSH OK · Folder Check Failed";
+        help.textContent = (res.folder?.message || "Folder access could not be verified.") +
+          " This checks the SSH user, not the service container's data permissions or Docker access.";
+      } else {
+        badge.className = "badge b-ok";
+        badge.textContent = "SSH Connected (Auth OK)";
+      }
     } else if (res.port_open) {
       badge.className = "badge b-warn";
       badge.textContent = "Port 22 Open (Auth Failed: " + res.message + ")";
@@ -3039,8 +3154,10 @@ If this is a fresh VM, bare metal, or minimal LXC, install OpenSSH from the host
 Once running, click 'Probe SSH on Host' again.</pre>`;
     }
   } catch (e) {
-    badge.className = "badge b-err";
-    badge.textContent = "Probe error: " + e.message;
+    if (generation === sshProbeGeneration[type]) {
+      badge.className = "badge b-err";
+      badge.textContent = "Probe error: " + e.message;
+    }
   } finally {
     btn.disabled = false;
     btn.textContent = "Probe SSH on Host";
@@ -3111,6 +3228,11 @@ async function executeStackDeploy(app, method, appendLog = false) {
     payload.lxc_cores = Number(document.getElementById(pfx + "LxcCores")?.value) || 2;
     payload.lxc_memory = Number(document.getElementById(pfx + "LxcMem")?.value) || 1024;
     payload.lxc_disk_gb = Number(document.getElementById(pfx + "LxcDisk")?.value) || 8;
+  } else if (method === "truenas") {
+    payload.storage_path = document.getElementById(pfx + "StoragePath")?.value.trim() || "";
+    payload.truenas_url = document.getElementById(pfx + "TrueNASUrl")?.value.trim() || "";
+    payload.truenas_user = document.getElementById(pfx + "TrueNASUser")?.value.trim() || "";
+    payload.truenas_key = document.getElementById(pfx + "TrueNASKey")?.value || "";
   } else {
     payload.storage_path = document.getElementById(pfx + "StoragePath")?.value.trim() || `/opt/${app}`;
   }
@@ -3180,6 +3302,7 @@ async function executeStackDeploy(app, method, appendLog = false) {
     }
 
     if (res && res.success) {
+      if (method === "truenas") clearTrueNASKeyDraft(app);
       deployedStacks[app] = { method, host, dir: payload.storage_path, url: res.url };
       if (badge) {
         badge.className = "badge b-ok";
@@ -3200,7 +3323,7 @@ async function executeStackDeploy(app, method, appendLog = false) {
       }
       try {
         const freshSettings = await apiJson("/api/settings");
-        loadSettingsToUi(freshSettings);
+        loadSettingsToUi(freshSettings, false);
       } catch {}
       checkServicesHealth(false);
       return true;
