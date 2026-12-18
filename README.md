@@ -275,7 +275,7 @@ The Getting Started Docker and TrueNAS deployment actions connect to the target 
 | Semaphore | `/opt/semaphore` | `compose.yaml` and the `data` bind-mount directory |
 | Gitea | `/opt/gitea` | `compose.yaml` and the `data` bind-mount directory |
 
-The current deployment screen does not provide a custom Docker deployment directory. The SSH user must be able to create and write the applicable `/opt` directory, write its `compose.yaml`, and run Docker and Compose **without an interactive sudo prompt**. The app writes `compose.yaml` in that directory and can overwrite an existing file; back up existing stacks and do not point it at a stack you need to preserve. The Semaphore Compose file contains administrator credentials, so restrict directory and file access.
+For each service, enter an absolute deployment folder path on its Docker host. The SSH user must be able to create and write that folder and run Docker and Compose **without an interactive sudo prompt**. Studio creates `compose.yaml` and the `data` bind-mount directory there; it does not need the folder mounted into the Studio container. If any standard Compose file already exists in the folder, deployment stops without overwriting it. Existing data in `data` is not deleted, but the service may modify it; use an empty folder for a new deployment. The Semaphore Compose file contains administrator credentials and is created with restricted permissions.
 
 On the target host, check the selected user's effective access with:
 
@@ -285,9 +285,9 @@ docker info >/dev/null
 docker compose version
 ```
 
-The user must also be able to connect over SSH, and `curl` and `base64` must be available on the target. For a **new** deployment directory, an administrator can create the appropriate `/opt/semaphore` or `/opt/gitea` directory with ownership and permissions for the SSH user. Inspect and back up any existing directory before changing ownership. Ensure each service's data directory is writable by its container user; the generated Gitea Compose configuration uses UID/GID `1000`.
+The user must also be able to connect over SSH, and `curl` and `base64` must be available on the target. An administrator can prepare the chosen directory with ownership and permissions for the SSH user. Inspect and back up any existing directory before changing ownership. Ensure each service's data directory is writable by its container user; the generated Gitea Compose configuration uses UID/GID `1000`. Studio does not automatically change ownership. If deployment fails after creating `compose.yaml`, inspect the folder before removing the file to retry.
 
-Access to the Docker daemon is highly privileged and commonly equivalent to root access. Grant it only to trusted users. The current deployer runs Docker commands as the SSH user and does not automatically elevate them with sudo. Its combined directory/Docker/Compose check can report “Docker or Docker Compose is not installed” when directory creation actually failed; inspect the accompanying error such as `mkdir: Permission denied`.
+Access to the Docker daemon is highly privileged and commonly equivalent to root access. Grant it only to trusted users. The deployer runs Docker commands as the SSH user and does not automatically elevate them with sudo.
 
 ---
 

@@ -27,6 +27,7 @@ const context = vm.createContext({
 });
 vm.runInContext(script, context);
 const realApiJson = context.apiJson;
+const realSyncHostsFromWizard = context.syncHostsFromWizard;
 const realRenderDetectedHostInputs = context.renderDetectedHostInputs;
 const realRenderLintFindings = context.renderLintFindings;
 
@@ -69,6 +70,61 @@ test("wizard draft restoration keeps unsaved fields without persisting credentia
   assert.equal(rebuilt[1].value, first[1].value);
   assert.equal(context.collectWizardState().wizGitToken, undefined);
   assert.equal(context.collectWizardState().wizSemToken, undefined);
+});
+
+test("Docker deployment sends and remembers each service's host folder", async () => {
+  const payloads = [];
+  context.TextDecoder = TextDecoder;
+  context.fetch = async (_url, options) => {
+    const payload = JSON.parse(options.body);
+    payloads.push(payload);
+    const bytes = new TextEncoder().encode(JSON.stringify({
+      type: "done", result: { success: true, url: "http://host:3000", dir: payload.storage_path },
+    }) + "\n");
+    let sent = false;
+    return { ok: true, body: { getReader: () => ({ read: async () => sent ? { done: true } : (sent = true, { done: false, value: bytes }) }) } };
+  };
+  vm.runInContext(`
+    toast = () => {};
+    loadSettingsToUi = () => {};
+    checkServicesHealth = () => {};
+    apiJson = async () => ({});
+  `, context);
+  element("wizSemTarget").value = "sem-host";
+  element("wizGitTarget").value = "git-host";
+  element("wizSemStoragePath").value = "/srv/sem stack";
+  element("wizGitStoragePath").value = "/srv/git stack";
+  assert.equal(await context.executeStackDeploy("semaphore", "docker"), true);
+  assert.equal(await context.executeStackDeploy("gitea", "truenas"), true);
+  assert.equal(payloads[0].storage_path, "/srv/sem stack");
+  assert.equal(payloads[1].storage_path, "/srv/git stack");
+  assert.equal(context.collectWizardState().wizSemStoragePath, "/srv/sem stack");
+  assert.equal(context.collectWizardState().wizGitStoragePath, "/srv/git stack");
+  assert.equal(context.stackDeployed("semaphore", "docker", "sem-host"), true);
+  element("wizSemStoragePath").value = "/srv/other";
+  assert.equal(context.stackDeployed("semaphore", "docker", "sem-host"), false);
+  assert.equal(await context.executeStackDeploy("gitea", "lxc"), true);
+  assert.equal("storage_path" in payloads[2], false);
+  context.apiJson = realApiJson;
+});
+
+test("wizard shows deployment paths only for Docker and TrueNAS", () => {
+  for (const id of ["wizSemDetails", "wizGitDetails", "wizExistingPlaybooks"]) {
+    element(id).querySelectorAll = () => [];
+  }
+  element("wizAnsibleCard").style = {};
+  context.syncHostsFromWizard = () => {};
+  element("wizSemChoice").value = "deploy-docker";
+  element("wizGitChoice").value = "deploy-gitea-truenas";
+  context.renderWizardOutputs();
+  assert.match(element("wizSemDetails").innerHTML, /id="wizSemStoragePath"/);
+  assert.match(element("wizGitDetails").innerHTML, /id="wizGitStoragePath"/);
+  element("wizSemChoice").value = "deploy-lxc";
+  element("wizGitChoice").value = "deploy-gitea-lxc";
+  context.renderWizardOutputs();
+  assert.doesNotMatch(element("wizSemDetails").innerHTML, /id="wizSemStoragePath"/);
+  assert.doesNotMatch(element("wizGitDetails").innerHTML, /id="wizGitStoragePath"/);
+  context.syncHostsFromWizard = realSyncHostsFromWizard;
 });
 
 test("Studio update indicator distinguishes updates, development builds, and failures", async () => {

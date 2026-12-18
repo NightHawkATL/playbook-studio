@@ -92,6 +92,87 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         response = await client.post("/api/auth/login", json={"username": "admin", "password": "test-password-for-workflows"})
         self.assertEqual(response.status_code, 200)
 
+    async def test_docker_deploy_uses_custom_host_path_and_preserves_existing_compose(self):
+        create_process = asyncio.create_subprocess_exec
+        commands = []
+
+        async def remote_process(*args, **kwargs):
+            command = args[-1]
+            commands.append(command)
+            if command.startswith("docker info"):
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"warning\n")))
+            if command.startswith("docker compose version"):
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"modern\n", b"")))
+            if " up -d" in command or command.startswith("curl "):
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+            return await create_process("/bin/sh", "-c", command, **kwargs)
+
+        with patch.object(main.asyncio, "create_subprocess_exec", side_effect=remote_process), \
+             patch.object(main.asyncio, "sleep", new_callable=AsyncMock):
+            for app in ("semaphore", "gitea"):
+                directory = Path(self.directory.name) / f"{app} space; echo safe"
+                body = main.DeployStackIn(app=app, method="docker", host="host", storage_path=str(directory))
+                result = await main._execute_stack_deploy(body)
+                self.assertTrue(result["success"], result["logs"])
+                self.assertEqual(result["dir"], str(directory))
+                self.assertTrue((directory / "data").is_dir())
+                compose = (directory / "compose.yaml").read_text()
+                self.assertIn("./data:/etc/semaphore" if app == "semaphore" else "./data:/data", compose)
+                self.assertEqual(main._load_settings_raw()["deploy_meta"][app]["dir"], str(directory))
+                retry = await main._execute_stack_deploy(body)
+                self.assertFalse(retry["success"])
+                self.assertIn("Existing Compose file", "\n".join(retry["logs"]))
+                self.assertEqual((directory / "compose.yaml").read_text(), compose)
+
+            other = Path(self.directory.name) / "existing"
+            other.mkdir()
+            (other / "docker-compose.yml").write_text("existing")
+            result = await main._execute_stack_deploy(main.DeployStackIn(
+                app="gitea", method="truenas", host="host", storage_path=str(other)))
+            self.assertFalse(result["success"])
+            self.assertEqual((other / "docker-compose.yml").read_text(), "existing")
+            self.assertFalse((other / "compose.yaml").exists())
+        self.assertTrue(any("semaphore space; echo safe" in cmd for cmd in commands))
+
+    async def test_docker_deploy_reports_directory_failure_and_rejects_bad_paths(self):
+        create_process = asyncio.create_subprocess_exec
+
+        async def remote_process(*args, **kwargs):
+            return await create_process("/bin/sh", "-c", args[-1], **kwargs)
+
+        obstruction = Path(self.directory.name) / "file"
+        obstruction.write_text("not a directory")
+        with patch.object(main.asyncio, "create_subprocess_exec", side_effect=remote_process):
+            result = await main._execute_stack_deploy(main.DeployStackIn(
+                app="semaphore", method="docker", host="host", storage_path=str(obstruction / "child")))
+        self.assertFalse(result["success"])
+        self.assertIn("Could not create deployment directory", "\n".join(result["logs"]))
+        self.assertNotIn("Docker Compose is not installed", "\n".join(result["logs"]))
+        for path in ("relative/path", "/", "//", "/tmp/bad\npath"):
+            with self.subTest(path=path), self.assertRaises(HTTPException):
+                await main._execute_stack_deploy(main.DeployStackIn(
+                    app="semaphore", method="docker", host="host", storage_path=path))
+
+    async def test_docker_deploy_does_not_replace_compose_created_after_check(self):
+        create_process = asyncio.create_subprocess_exec
+        directory = Path(self.directory.name) / "race"
+
+        async def remote_process(*args, **kwargs):
+            command = args[-1]
+            if command.startswith("docker info"):
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+            if command.startswith("docker compose version"):
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"modern\n", b"")))
+            if "set -C" in command:
+                (directory / "compose.yaml").write_text("another stack")
+            return await create_process("/bin/sh", "-c", command, **kwargs)
+
+        with patch.object(main.asyncio, "create_subprocess_exec", side_effect=remote_process):
+            result = await main._execute_stack_deploy(main.DeployStackIn(
+                app="gitea", method="docker", host="host", storage_path=str(directory)))
+        self.assertFalse(result["success"])
+        self.assertEqual((directory / "compose.yaml").read_text(), "another stack")
+
     async def test_authentication_access_csrf_logout_and_expiry(self):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test", follow_redirects=False) as client:
             self.assertEqual((await client.get("/api/health")).status_code, 200)
