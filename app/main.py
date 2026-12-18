@@ -15,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlparse, urlsplit
 
 import httpx
 import yaml
@@ -28,13 +28,14 @@ from pydantic import BaseModel
 
 from app import auth
 from app.linter import LintFinding, lint_playbook, lint_playbook_with_status
+from app.truenas import TrueNASError, TrueNASMethodError, storage_candidates, truenas_client, websocket_url
 
 DATA_DIR = Path(os.environ.get("PS_DATA_DIR", "/data"))
 DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "studio.db"
 STATIC_DIR = Path(__file__).parent / "static"
 
-SECRET_FIELDS = {"ai_api_key", "git_token", "semaphore_token", "notify_url", "notify_token", "notify_user_key", "ansible_ssh_private_key"}
+SECRET_FIELDS = {"ai_api_key", "git_token", "semaphore_token", "notify_url", "notify_token", "notify_user_key", "ansible_ssh_private_key", "truenas_semaphore_key", "truenas_gitea_key"}
 CUSTOM_LINT_RULES = {"injected-facts", "dry-run-reachability", "apt-exclude-unsupported", "reboot-unreachable", "cloudflare-user-agent", "folded-multiline-alert", "proxmox-root-ssh"}
 ANSIBLE_LINT_RULES = {"args", "command-instead-of-module", "command-instead-of-shell", "deprecated-bare-vars", "deprecated-local-action", "deprecated-module", "fqcn", "jinja", "key-order", "literal-compare", "loop-var-prefix", "name", "no-changed-when", "no-free-form", "no-handler", "no-jinja-when", "no-log-password", "no-relative-paths", "no-same-owner", "no-tabs", "only-builtins", "package-latest", "partial-become", "risky-file-permissions", "risky-octal", "risky-shell-pipe", "role-name", "run-once", "schema", "syntax-check", "var-naming", "yaml"}
 LINT_RULE_GUIDANCE = {
@@ -484,6 +485,7 @@ class SshCheckIn(BaseModel):
     port: int = 22
     user: str = "root"
     password: Optional[str] = None
+    storage_path: Optional[str] = None
 
 
 class DeployStackIn(BaseModel):
@@ -495,6 +497,9 @@ class DeployStackIn(BaseModel):
     ssh_password: Optional[str] = None
     web_port: int = 3000
     storage_path: Optional[str] = None
+    truenas_url: Optional[str] = None
+    truenas_user: Optional[str] = None
+    truenas_key: Optional[str] = None
     # Proxmox LXC provisioning options (method == "lxc")
     lxc_ctid: Optional[int] = None
     lxc_hostname: Optional[str] = None
@@ -521,6 +526,70 @@ class UpdateServiceIn(BaseModel):
     ssh_user: Optional[str] = None
     ssh_password: Optional[str] = None
     remote_dir: Optional[str] = None
+
+
+class TrueNASStorageIn(BaseModel):
+    app: str
+    url: str
+    username: str
+    api_key: Optional[str] = None
+
+
+def _truenas_credentials(app: str, url: str, username: str, supplied_key: Optional[str]) -> tuple[str, str, str]:
+    if app not in ("semaphore", "gitea"):
+        raise HTTPException(400, "Invalid deployment service.")
+    try:
+        endpoint = websocket_url(url)
+    except TrueNASError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    username = username.strip()
+    if not username:
+        raise HTTPException(400, "TrueNAS API username is required.")
+    settings = _load_settings_raw()
+    key = (supplied_key or "").strip()
+    if not key:
+        for service in (app, "gitea" if app == "semaphore" else "semaphore"):
+            saved = settings.get(f"truenas_{service}_key", "")
+            if not saved:
+                continue
+            try:
+                record = json.loads(saved)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(500, "Stored TrueNAS credentials are invalid; enter the API key again.") from exc
+            if not isinstance(record, dict):
+                raise HTTPException(500, "Stored TrueNAS credentials are invalid; enter the API key again.")
+            if record.get("endpoint") == endpoint and record.get("username") == username:
+                saved_key = record.get("key")
+                if isinstance(saved_key, str) and saved_key:
+                    key = saved_key
+                    break
+                raise HTTPException(500, "Stored TrueNAS credentials are invalid; enter the API key again.")
+        if not key:
+            raise HTTPException(400, "Enter an API key for this TrueNAS URL and user.")
+    return url.strip().rstrip("/"), username, key
+
+
+def _save_truenas_credentials(app: str, url: str, username: str, key: str) -> None:
+    save_settings({
+        f"truenas_{app}_url": url,
+        f"truenas_{app}_user": username,
+        f"truenas_{app}_key": json.dumps({"endpoint": websocket_url(url), "username": username, "key": key}),
+    })
+
+
+@app.post("/api/truenas/storage")
+async def truenas_storage(body: TrueNASStorageIn):
+    url, username, key = _truenas_credentials(body.app, body.url, body.username, body.api_key)
+    try:
+        async with truenas_client(url, username, key) as client:
+            pools = await client.call("pool.query")
+            disks = await client.call("disk.query")
+            datasets = await client.call("pool.dataset.query")
+            candidates = storage_candidates(pools, disks, datasets)
+            _save_truenas_credentials(body.app, url, username, key)
+            return {"candidates": candidates}
+    except TrueNASError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
 
 # -------------------- Routes --------------------
@@ -768,6 +837,8 @@ async def _run_service_update(body: UpdateServiceIn) -> Dict[str, Any]:
     s = _load_settings_raw()
     meta = (s.get("deploy_meta") or {}).get(body.app) or {}
     method = body.method or meta.get("method") or "lxc"
+    if method == "truenas" and meta.get("truenas_api_url"):
+        return {"success": False, "logs": ["[FAIL] Update this app from the TrueNAS Apps interface."]}
     web_port = meta.get("web_port") or (3000 if body.app == "semaphore" else 3001)
     logs: List[str] = []
 
@@ -2466,8 +2537,17 @@ def remove_scanned_host(ip: str):
 
 # -------------------- SSH Probe & Deployment Execution --------------------
 
+def _docker_deployment_path(path: str) -> str:
+    path = path.strip()
+    if (not path.startswith("/") or any(ord(char) < 32 or ord(char) == 127 for char in path)
+            or not posixpath.normpath(path).strip("/")):
+        raise HTTPException(400, "Deployment folder must be an absolute target-host path other than /.")
+    return posixpath.normpath(path)
+
+
 @app.post("/api/stack/check-ssh")
 async def check_ssh(body: SshCheckIn):
+    storage_path = _docker_deployment_path(body.storage_path) if body.storage_path is not None else None
     # Step 1: Fast TCP port 22 probe
     try:
         conn = asyncio.open_connection(body.host, body.port)
@@ -2512,13 +2592,78 @@ async def check_ssh(body: SshCheckIn):
     except Exception as e:
         auth_msg = str(e)
 
-    return {
+    result = {
         "port_open": True,
         "auth_ok": auth_ok,
         "message": auth_msg,
         "bootstrap_cmd_vm": "sudo apt update && sudo apt install -y openssh-server curl && sudo systemctl enable --now ssh",
         "bootstrap_cmd_pve_lxc": "apt update && apt install -y openssh-server sudo curl && systemctl enable --now ssh",
     }
+    if auth_ok and storage_path is not None:
+        script = f"""target={shlex.quote(storage_path)}
+probe="$target"
+status=writable
+while [ ! -e "$probe" ] && [ ! -L "$probe" ]; do
+  status=parent_writable
+  probe=$(dirname -- "$probe") || exit 1
+done
+if [ ! -d "$probe" ]; then
+  printf 'not_directory\\n%s\\n' "$probe"
+  exit 0
+fi
+if ! command -v mktemp >/dev/null 2>&1; then
+  printf 'probe_unavailable\\n%s\\n' "$probe"
+  exit 0
+fi
+tmp=$(mktemp -d -- "$probe/.playbook-studio-probe.XXXXXXXX") || {{
+  printf 'not_writable\\n%s\\n' "$probe"
+  exit 0
+}}
+file=$(mktemp -- "$probe/.playbook-studio-probe.XXXXXXXX") || file=
+write_ok=yes
+[ -n "$file" ] && printf 'probe' > "$tmp/check" || write_ok=no
+cleanup_ok=yes
+rm -f -- "$tmp/check" || cleanup_ok=no
+rmdir -- "$tmp" || cleanup_ok=no
+if [ -n "$file" ]; then rm -f -- "$file" || cleanup_ok=no; fi
+if [ "$cleanup_ok" = no ]; then
+  printf 'cleanup_failed\\n%s\\n' "$probe"
+elif [ "$write_ok" = no ]; then
+  printf 'not_writable\\n%s\\n' "$probe"
+else
+  printf '%s\\n%s\\n' "$status" "$probe"
+fi"""
+        probe_cmd = cmd[:-1] + [script]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *probe_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            )
+            stdout, stderr = await proc.communicate()
+        except OSError as exc:
+            result["folder"] = {"status": "error", "path": storage_path, "message": f"Folder probe failed: {exc}"}
+        else:
+            lines = stdout.decode("utf-8", "replace").split("\n")
+            if lines and lines[-1] == "":
+                lines.pop()
+            status = lines[0] if lines else ""
+            if proc.returncode != 0 or len(lines) != 2 or status not in {
+                "writable", "parent_writable", "not_directory", "not_writable", "probe_unavailable", "cleanup_failed"
+            }:
+                details = stderr.decode("utf-8", "replace").strip()
+                result["folder"] = {"status": "error", "path": storage_path,
+                                    "message": f"Folder probe failed: {details or 'unexpected SSH response'}"}
+            else:
+                checked_path = lines[1]
+                messages = {
+                    "writable": f"The SSH user can write to {checked_path}.",
+                    "parent_writable": f"{storage_path} does not exist. Its existing parent {checked_path} is writable; deployment must still create the folder.",
+                    "not_directory": f"{checked_path} is not a directory.",
+                    "not_writable": f"The SSH user could not write to {checked_path}.",
+                    "probe_unavailable": "Cannot test folder access because mktemp is unavailable on the target.",
+                    "cleanup_failed": f"Folder probe cleanup failed; inspect {checked_path} for .playbook-studio-probe files on the target.",
+                }
+                result["folder"] = {"status": status, "path": storage_path, "message": messages[status]}
+    return result
 
 
 async def _deploy_proxmox_lxc(body: DeployStackIn, run_remote, fernet_key: str, emit=None) -> Dict[str, Any]:
@@ -2923,18 +3068,173 @@ journalctl -u {body.app} -n 50 --no-pager
     }
 
 
+async def _execute_truenas_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any]:
+    url, username, key = _truenas_credentials(
+        body.app, body.truenas_url or "", body.truenas_user or "", body.truenas_key
+    )
+    path = (body.storage_path or "").strip()
+    if (not path.startswith("/mnt/") or posixpath.normpath(path) == "/mnt"
+            or any(ord(char) < 32 or ord(char) == 127 for char in path)):
+        raise HTTPException(400, "Choose an existing absolute storage path under /mnt on TrueNAS.")
+    path = posixpath.normpath(path)
+    if not path.startswith("/mnt/"):
+        raise HTTPException(400, "Choose an existing absolute storage path under /mnt on TrueNAS.")
+    if not 1 <= body.web_port <= 65535:
+        raise HTTPException(400, "The service port must be between 1 and 65535.")
+    admin_password = (body.app_admin_password or "").strip()
+    if body.app == "semaphore" and not admin_password:
+        raise HTTPException(400, "Enter an administrator password for the Semaphore app.")
+    paths = [path] if body.app == "semaphore" else [f"{path}/{name}" for name in ("config", "data", "postgres")]
+    logs: List[str] = []
+
+    async def log(message: str) -> None:
+        logs.append(message)
+        if emit:
+            await emit(message)
+
+    db_password = ""
+    semaphore_encryption = ""
+    creation_started = False
+    try:
+        async with truenas_client(url, username, key) as client:
+            _save_truenas_credentials(body.app, url, username, key)
+            await log("[CHECK] TrueNAS API authentication succeeded.")
+            existing = await client.call("app.query", [["name", "=", body.app]])
+            if not isinstance(existing, list):
+                raise TrueNASError("TrueNAS returned an invalid app list.")
+            if existing:
+                raise TrueNASError(f"An app named {body.app} already exists. Review it in TrueNAS Apps.")
+            for directory in paths:
+                info = await client.call("filesystem.stat", directory)
+                if not isinstance(info, dict) or info.get("type") != "DIRECTORY":
+                    raise TrueNASError(f"Storage path is not a directory: {directory}")
+                entries = await client.call("filesystem.listdir", directory)
+                if not isinstance(entries, list):
+                    raise TrueNASError(f"Could not inspect storage path: {directory}")
+                if entries:
+                    raise TrueNASError(f"Storage path is not empty: {directory}. Choose an empty path.")
+            await log("[CHECK] Existing storage paths are empty. Ownership and ACLs were not changed.")
+            host = urlsplit(url).hostname
+            if not host:
+                raise TrueNASError("Invalid TrueNAS host.")
+            service_url = f"http://{f'[{host}]' if ':' in host else host}:{body.web_port}"
+            if body.app == "semaphore":
+                app_settings = {
+                    "app_name": "semaphore",
+                    "custom_app": True,
+                    "custom_compose_config": {
+                        "services": {"semaphore": {
+                            "image": "semaphoreui/semaphore:latest",
+                            "restart": "unless-stopped",
+                            "ports": [f"{body.web_port}:3000"],
+                            "environment": {
+                                "SEMAPHORE_DB_DIALECT": "sqlite",
+                                "SEMAPHORE_DB_HOST": "/etc/semaphore/database.sqlite",
+                                "SEMAPHORE_ADMIN_NAME": "Admin",
+                                "SEMAPHORE_ADMIN_EMAIL": (body.app_admin_email or "admin@localhost").strip(),
+                                "SEMAPHORE_ADMIN_PASSWORD": admin_password,
+                                "SEMAPHORE_ADMIN": (body.app_admin_user or "admin").strip(),
+                                "SEMAPHORE_ACCESS_KEY_ENCRYPTION": (semaphore_encryption := base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()),
+                                "ANSIBLE_SSH_ARGS": "-o ServerAliveInterval=30 -o ServerAliveCountMax=3",
+                                "ANSIBLE_FORKS": "15",
+                            },
+                            "volumes": [{"type": "bind", "source": path, "target": "/etc/semaphore"}],
+                        }}
+                    },
+                }
+            else:
+                def mount(directory):
+                    return {"type": "host_path", "host_path_config": {"path": directory, "acl_enable": False}}
+
+                app_settings = {
+                    "app_name": "gitea", "catalog_app": "gitea", "train": "community",
+                    "values": {
+                        "gitea": {"db_password": (db_password := secrets.token_hex(24)), "root_url": service_url},
+                        "network": {"web_port": {"bind_mode": "published", "port_number": body.web_port}},
+                        "storage": {name: mount(directory) for name, directory in zip(
+                            ("config", "data", "postgres_data"), paths)},
+                    },
+                }
+            await log(f"[INFO] Creating {body.app} in TrueNAS Apps; this can take several minutes.")
+            creation_started = True
+            result = await client.call("app.create", app_settings, timeout=900)
+            if not isinstance(result, dict) or result.get("name") != body.app:
+                raise TrueNASError("TrueNAS returned an unexpected app creation result. Check TrueNAS Apps before retrying.")
+            meta = dict(_load_settings_raw().get("deploy_meta") or {})
+            meta[body.app] = {"method": "truenas", "truenas_api_url": url, "host": host,
+                              "dir": path, "web_port": body.web_port}
+            values = {"deploy_meta": meta, f"{body.app}_url": service_url, f"{body.app}_host": host,
+                      f"auto_update_{body.app}": False}
+            save_settings(values)
+            await log("[INFO] Studio auto-updates are disabled for this app; manage updates in TrueNAS Apps.")
+            state = result.get("state")
+            for _ in range(30):
+                if state == "RUNNING":
+                    break
+                if state in ("CRASHED", "STOPPED"):
+                    break
+                await asyncio.sleep(2)
+                apps = await client.call("app.query", [["name", "=", body.app]])
+                if not isinstance(apps, list) or len(apps) != 1 or not isinstance(apps[0], dict):
+                    raise TrueNASError("Could not verify the app state. Check TrueNAS Apps before retrying.")
+                state = apps[0].get("state")
+            if state != "RUNNING":
+                raise TrueNASError(f"App was created but is not running (state: {state or 'unknown'}). Check TrueNAS Apps before retrying.")
+            await log(f"[CHECK] {body.app} is running in TrueNAS Apps.")
+            reachable = False
+            async with httpx.AsyncClient(timeout=5.0) as http:
+                for _ in range(30):
+                    try:
+                        response = await http.get(service_url)
+                        reachable = 200 <= response.status_code < 400
+                    except httpx.RequestError:
+                        reachable = False
+                    if reachable:
+                        break
+                    await asyncio.sleep(2)
+            if not reachable:
+                raise TrueNASError("App was created but its web interface did not respond. Check TrueNAS Apps before retrying.")
+            await log(f"[CHECK] Web interface is reachable at {service_url}.")
+            if body.app == "gitea":
+                await log("[ACTION] Complete Gitea administrator setup and create a token in Gitea, then enter it in Studio.")
+            else:
+                if body.auto_configure:
+                    await _bootstrap_semaphore(
+                        service_url, log,
+                        admin_user=(body.app_admin_user or "admin").strip() or "admin",
+                        admin_pass=admin_password,
+                    )
+                    await log("[ACTION] Verify the Semaphore token and project; create a token manually if setup failed.")
+                else:
+                    await log("[ACTION] Create a Semaphore API token and enter it in Studio to complete setup.")
+            return {"success": True, "logs": logs, "url": service_url, "dir": path, "auto_configured": False}
+    except TrueNASError as exc:
+        message = (f"TrueNAS app.create failed (API error {exc.code}); inspect TrueNAS Apps for details."
+                   if isinstance(exc, TrueNASMethodError) and exc.method == "app.create" else str(exc))
+        if body.app_admin_password and body.app_admin_password.strip():
+            message = message.replace(body.app_admin_password, "[redacted]")
+            message = message.replace(body.app_admin_password.strip(), "[redacted]")
+        if db_password:
+            message = message.replace(db_password, "[redacted]")
+        if semaphore_encryption:
+            message = message.replace(semaphore_encryption, "[redacted]")
+        await log(f"[FAIL] {message}")
+        if creation_started:
+            await log("[ACTION] Check TrueNAS Apps and active jobs before retrying; creation may have continued.")
+        return {"success": False, "logs": logs}
+
+
 async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any]:
     if not body.host:
         raise HTTPException(400, "Target host is required.")
     if body.app not in ("semaphore", "gitea") or body.method not in ("docker", "truenas", "lxc"):
         raise HTTPException(400, "Invalid deployment service or method.")
+    if body.method == "truenas":
+        return await _execute_truenas_deploy(body, emit)
 
     remote_dir = (body.storage_path or "").strip() or f"/opt/{body.app}"
     if body.method != "lxc":
-        if (not remote_dir.startswith("/") or any(ord(char) < 32 or ord(char) == 127 for char in remote_dir)
-                or not posixpath.normpath(remote_dir).strip("/")):
-            raise HTTPException(400, "Deployment folder must be an absolute target-host path other than /.")
-        remote_dir = posixpath.normpath(remote_dir)
+        remote_dir = _docker_deployment_path(remote_dir)
 
     # Generate random encryption keys & tokens
     fernet_key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
@@ -3062,6 +3362,32 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
             await log(out)
         return {"success": False, "logs": logs}
     await log(f"[3/5] Wrote pre-tuned compose.yaml to {remote_dir}/compose.yaml.")
+
+    # Check the bind mount from the image's service user, including Docker's UID mapping.
+    service = "semaphore" if body.app == "semaphore" else "server"
+    container_path = "/etc/semaphore" if body.app == "semaphore" else "/data"
+    user_option = "" if body.app == "semaphore" else "--user 1000:1000 "
+    check_script = (
+        f"tmp=$(mktemp -d {shlex.quote(container_path + '/.playbook-studio-probe.XXXXXXXX')}) || exit 1; "
+        f"file=$(mktemp {shlex.quote(container_path + '/.playbook-studio-probe.XXXXXXXX')}) || file=; "
+        'ok=yes; [ -n "$file" ] && printf probe > "$tmp/check" || ok=no; '
+        'rm -f -- "$tmp/check" || ok=no; rmdir -- "$tmp" || ok=no; '
+        'if [ -n "$file" ]; then rm -f -- "$file" || ok=no; fi; '
+        f'[ "$ok" = yes ] || {{ echo {shlex.quote("Write test or cleanup failed; inspect " + container_path + " for .playbook-studio-probe files.")}; exit 1; }}'
+    )
+    await log("[CHECK] Testing data-folder access as the service container user...")
+    rc, out = await run_remote(
+        f"cd {quoted_dir} && {compose_command} run --rm --no-deps -T "
+        f"--entrypoint /bin/sh {user_option}{service} -c {shlex.quote(check_script)}"
+    )
+    if rc != 0:
+        await log(f"[FAIL] Could not verify that the {body.app} container user can write to {remote_dir}/data.")
+        await log("[ACTION] Check image availability, Docker access, and the folder's container-user permissions; "
+                  "Studio does not change existing ownership or ACLs. Inspect compose.yaml before retrying.")
+        if out:
+            await log(out)
+        return {"success": False, "logs": logs}
+    await log("[CHECK] Service container user can write to the data folder.")
 
     # 3. Pull and start container
     await log(f"[4/5] Pulling image & starting {body.app} container...")

@@ -127,6 +127,107 @@ test("wizard shows deployment paths only for Docker and TrueNAS", () => {
   context.syncHostsFromWizard = realSyncHostsFromWizard;
 });
 
+test("SSH probes check each Docker folder and keep LXC authentication-only", async () => {
+  const payloads = [];
+  let folder = { status: "writable", message: "Folder writable" };
+  context.apiJson = async (_url, options) => {
+    payloads.push(JSON.parse(options.body));
+    return { port_open: true, auth_ok: true, folder };
+  };
+  try {
+    for (const [type, prefix, choice, badge, help] of [
+      ["sem", "Sem", "deploy-docker", "semSshProbeBadge", "semSshHelpBox"],
+      ["git", "Git", "deploy-gitea-docker", "gitSshProbeBadge", "gitSshHelpBox"],
+    ]) {
+      element(`wiz${prefix}Choice`).value = choice;
+      element(`wiz${prefix}StoragePath`).value = `/srv/${type} folder`;
+      folder = { status: "writable", message: "Folder writable" };
+      await context.testTargetSsh(type);
+      assert.equal(payloads.at(-1).storage_path, `/srv/${type} folder`);
+      assert.match(element(badge).textContent, /SSH OK.*Folder Writable/);
+      assert.match(element(help).textContent, /SSH user, not the service container/);
+      folder = { status: "parent_writable", message: "Folder does not exist; parent is writable" };
+      await context.testTargetSsh(type);
+      assert.match(element(badge).className, /b-warn/);
+      assert.match(element(help).textContent, /does not exist/);
+      folder = { status: "not_writable", message: "Permission denied" };
+      await context.testTargetSsh(type);
+      assert.match(element(badge).className, /b-err/);
+      assert.match(element(help).textContent, /Permission denied/);
+      context.clearTargetSshProbe(type);
+      assert.equal(element(badge).classList.hidden, true);
+    }
+    element("wizSemChoice").value = "deploy-lxc";
+    await context.testTargetSsh("sem");
+    assert.equal("storage_path" in payloads.at(-1), false);
+    assert.equal(element("semSshProbeBadge").textContent, "SSH Connected (Auth OK)");
+    element("wizGitChoice").value = "deploy-gitea-lxc";
+    await context.testTargetSsh("git");
+    assert.equal("storage_path" in payloads.at(-1), false);
+    assert.equal(element("gitSshProbeBadge").textContent, "SSH Connected (Auth OK)");
+    element("wizGitChoice").value = "deploy-gitea-docker";
+    element("wizGitStoragePath").value = "";
+    folder = { status: "writable", message: "Folder writable" };
+    await context.testTargetSsh("git");
+    assert.equal(payloads.at(-1).storage_path, "/opt/gitea");
+  } finally {
+    context.apiJson = realApiJson;
+  }
+});
+
+test("SSH probe ignores results for edited connection details", async () => {
+  let finish;
+  context.apiJson = () => new Promise(resolve => { finish = resolve; });
+  try {
+    element("wizSemChoice").value = "deploy-docker";
+    const pending = context.testTargetSsh("sem");
+    context.clearTargetSshProbe("sem");
+    finish({ auth_ok: true, folder: { status: "writable", message: "Folder writable" } });
+    await pending;
+    assert.equal(element("semSshProbeBadge").classList.hidden, true);
+  } finally {
+    context.apiJson = realApiJson;
+  }
+});
+
+test("TrueNAS discovery and deployment use API credentials without saving them in wizard state", async () => {
+  let discovery;
+  let deployment;
+  context.apiJson = async (url, options) => {
+    if (url === "/api/truenas/storage") {
+      discovery = JSON.parse(options.body);
+      return { candidates: [{ path: "/mnt/fast/apps", media: "SSD", status: "ONLINE" }] };
+    }
+    return {};
+  };
+  element("wizSemTrueNASUrl").value = "https://nas.test";
+  element("wizSemTrueNASUser").value = "api-user";
+  element("wizSemTrueNASKey").value = "secret";
+  await context.discoverTrueNASStorage("semaphore");
+  assert.equal(discovery.api_key, "secret");
+  assert.equal(element("wizSemTrueNASKey").value, "");
+  assert.match(element("wizSemTrueNASDatasets").innerHTML, /\/mnt\/fast\/apps \(SSD, ONLINE\)/);
+  assert.equal(context.collectWizardState().wizSemTrueNASKey, undefined);
+  element("wizSemTarget").value = "nas.test";
+  element("wizSemStoragePath").value = "/mnt/fast/apps";
+  element("wizSemTrueNASKey").value = "secret";
+  context.TextDecoder = TextDecoder;
+  context.fetch = async (_url, options) => {
+    deployment = JSON.parse(options.body);
+    const bytes = new TextEncoder().encode(JSON.stringify({
+      type: "done", result: { success: true, url: "http://nas.test:3000", dir: deployment.storage_path },
+    }) + "\n");
+    let sent = false;
+    return { ok: true, body: { getReader: () => ({ read: async () => sent ? { done: true } : (sent = true, { done: false, value: bytes }) }) } };
+  };
+  assert.equal(await context.executeStackDeploy("semaphore", "truenas"), true);
+  assert.equal(deployment.truenas_url, "https://nas.test");
+  assert.equal(deployment.truenas_user, "api-user");
+  assert.equal(deployment.truenas_key, "secret");
+  assert.equal(element("wizSemTrueNASKey").value, "");
+  context.apiJson = realApiJson;
+});
+
 test("Studio update indicator distinguishes updates, development builds, and failures", async () => {
   context.apiJson = async () => ({ current_version: "v0.1.0", latest_version: "v0.2.0", update_available: true });
   await context.checkStudioUpdates();
