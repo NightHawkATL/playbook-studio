@@ -199,7 +199,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(key.decrypt(token), b"test")
 
     async def test_studio_release_updates_and_unknown_development_version(self):
-        url = "https://gitea.dom-pr.com/api/v1/repos/NightHawk-ATL/playbook-studio/releases/latest"
+        url = "https://api.github.com/repos/NightHawkATL/playbook-studio/releases/latest"
         response = httpx.Response(200, json={"tag_name": "v0.2.0"}, request=httpx.Request("GET", url))
         requests = []
 
@@ -222,14 +222,21 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 result = await main.studio_updates()
                 self.assertTrue(result["update_available"])
                 self.assertEqual(result["current_version"], "v0.1.0")
-                self.assertEqual(result["release_url"], "https://gitea.dom-pr.com/NightHawk-ATL/playbook-studio/releases/tag/v0.2.0")
+                self.assertEqual(result["release_url"], "https://github.com/NightHawkATL/playbook-studio/releases/tag/v0.2.0")
                 self.assertEqual(requests[-1], url)
+            with patch.dict(os.environ, {"PS_VERSION": "v0.2.0"}):
+                self.assertFalse((await main.studio_updates())["update_available"])
             with patch.dict(os.environ, {"PS_VERSION": "development"}):
                 self.assertIsNone((await main.studio_updates())["update_available"])
             response = httpx.Response(200, json={"tag_name": "v0.2.0-rc1"}, request=httpx.Request("GET", url))
             with self.assertRaises(HTTPException) as error:
                 await main.studio_updates()
             self.assertEqual(error.exception.status_code, 502)
+            response = httpx.Response(403, request=httpx.Request("GET", url))
+            with self.assertRaises(HTTPException) as error:
+                await main.studio_updates()
+            self.assertEqual(error.exception.status_code, 503)
+            self.assertIn("GitHub", error.exception.detail)
 
     async def test_authenticated_streaming_response(self):
         async def fake_deploy(body, emit):
