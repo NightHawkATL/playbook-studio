@@ -30,6 +30,26 @@ const realApiJson = context.apiJson;
 const realRenderDetectedHostInputs = context.renderDetectedHostInputs;
 const realRenderLintFindings = context.renderLintFindings;
 
+test("wizard draft restoration keeps unsaved fields without persisting credentials in wizard state", () => {
+  const first = [
+    { id: "wizRepoUrl", type: "text", value: "https://git.example.test/team/repo.git" },
+    { id: "wizGitToken", type: "password", value: "secret-token" },
+  ];
+  const section = { dataset: { renderedChoice: "existing-git" }, querySelectorAll: () => first };
+  const drafts = {};
+  context.rememberWizardSection(section, drafts);
+  const rebuilt = [
+    { id: "wizRepoUrl", type: "text", value: "" },
+    { id: "wizGitToken", type: "password", value: "" },
+  ];
+  section.querySelectorAll = () => rebuilt;
+  context.restoreWizardSection(section, drafts, "existing-git");
+  assert.equal(rebuilt[0].value, first[0].value);
+  assert.equal(rebuilt[1].value, first[1].value);
+  assert.equal(context.collectWizardState().wizGitToken, undefined);
+  assert.equal(context.collectWizardState().wizSemToken, undefined);
+});
+
 test("Studio update indicator distinguishes updates, development builds, and failures", async () => {
   context.apiJson = async () => ({ current_version: "v0.1.0", latest_version: "v0.2.0", update_available: true });
   await context.checkStudioUpdates();
