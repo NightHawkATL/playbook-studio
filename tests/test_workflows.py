@@ -118,6 +118,27 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 conn.execute("UPDATE auth_sessions SET expires_at=0")
             self.assertEqual((await client.get("/api/settings")).status_code, 401)
 
+    async def test_logo_and_saved_theme_on_login_and_app(self):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            login_page = await client.get("/login")
+            self.assertIn('data-theme="amber"', login_page.text)
+            self.assertIn('class="playbook-logo"', login_page.text)
+            for theme in ("blueprint", "sage", "paper"):
+                with main._db() as conn:
+                    conn.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", ("settings", json.dumps({"theme": theme})))
+                login_page = await client.get("/login")
+                self.assertIn(f'data-theme="{theme}"', login_page.text)
+                self.assertIn('class="playbook-logo"', login_page.text)
+            with main._db() as conn:
+                conn.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", ("settings", json.dumps({"theme": "amber", "accent": "#123abc"})))
+            login_page = await client.get("/login")
+            self.assertIn('style="--accent: #123abc"', login_page.text)
+            await self.login_client(client)
+            app_page = await client.get("/")
+            self.assertIn('class="playbook-logo"', app_page.text)
+            self.assertIn("var(--accent", app_page.text)
+            self.assertNotIn("<!-- PLAYBOOK_LOGO -->", app_page.text)
+
     async def test_authentication_rate_limit_reset_and_persistence(self):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
             for _ in range(main.auth.MAX_FAILURES):

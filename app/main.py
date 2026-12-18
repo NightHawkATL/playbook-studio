@@ -20,7 +20,7 @@ import httpx
 import yaml
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
+from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
 from google import genai
 from google.genai import errors as genai_errors, types as genai_types
 from pydantic import BaseModel
@@ -524,9 +524,26 @@ class UpdateServiceIn(BaseModel):
 
 # -------------------- Routes --------------------
 
+def _render_page(name: str) -> str:
+    html = (STATIC_DIR / name).read_text(encoding="utf-8")
+    logo = (STATIC_DIR / "images" / "logo.svg").read_text(encoding="utf-8")
+    html = html.replace("<!-- PLAYBOOK_LOGO -->", logo)
+    return html
+
+
 @app.get("/login")
 def login_page():
-    return FileResponse(STATIC_DIR / "login.html", headers={"Cache-Control": "no-store"})
+    with _db() as conn:
+        row = conn.execute("SELECT v FROM kv WHERE k='settings'").fetchone()
+    settings = json.loads(row["v"]) if row else {}
+    theme = settings.get("theme", "amber")
+    if theme not in ("amber", "blueprint", "sage", "paper"):
+        theme = "amber"
+    html = _render_page("login.html").replace('data-theme="amber"', f'data-theme="{theme}"')
+    accent = settings.get("accent")
+    if isinstance(accent, str) and accent.lower() != "#e09132" and re.fullmatch(r"#[0-9a-fA-F]{6}", accent):
+        html = html.replace('<html lang="en">', f'<html lang="en" style="--accent: {accent}">')
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/auth/login")
@@ -556,7 +573,7 @@ def logout(request: Request):
 
 @app.get("/")
 def serve_index():
-    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-store"})
+    return HTMLResponse(_render_page("index.html"), headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/health")
