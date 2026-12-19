@@ -88,6 +88,8 @@ The right-hand pane provides tabbed access to the playbook YAML and generated in
 
 Generate, chat refinement, and **Refine Lint Findings** send the current playbook to the configured AI provider; check it for sensitive information first. Before replacing YAML, Studio shows the AI's explanation and lets you inspect the proposed playbook. The explanation is not independently verified and may omit changes; review the YAML, variables, and behavior before approving or pushing to Git. The AI is asked to preserve existing behavior and variables, but this is not guaranteed. You can resize the chat area and proposed-YAML view, and adjust app-wide font size in Settings.
 
+When other imported playbooks are available, each generation or refinement request offers an optional style-example selection. Nothing is selected automatically; preview the full YAML and check for secrets before sending. Select at most three examples, up to 16 KiB each and 32 KiB combined. They are sent to the configured AI provider for that request only, not used to train the model. Studio asks the AI to treat examples as untrusted style references, but cannot guarantee compliance.
+
 An indeterminate indicator shows that refinement is in progress; the provider does not report a percentage. Review remaining lint findings after refinement; an AI fix is not guaranteed. When complete lint checks show that identifiable rules were cleared, you can approve remembering their identifiers for future AI prompts. This does not retrain the model or guarantee compliance. No playbook text is saved as a lesson. Use **Remembered lint rules** to view or clear them; restarting setup clears them too.
 
 <p align="center">

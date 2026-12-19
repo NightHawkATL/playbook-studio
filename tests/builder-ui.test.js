@@ -22,6 +22,7 @@ const element = id => elements[id] ||= {
 };
 const context = vm.createContext({
   AbortController,
+  TextEncoder,
   URLSearchParams,
   document: { getElementById: element, querySelectorAll: () => [] },
   window: { addEventListener() {} },
@@ -759,6 +760,114 @@ test("generation does not overwrite edits made while the AI is working", async (
   await pending;
   assert.equal(vm.runInContext("draftSession.yaml", context), "manual edit");
   assert.equal(reviewed, false);
+});
+
+test("style example selection previews safely and enforces UTF-8 limits", async () => {
+  const dialog = element("styleExamplesDialog");
+  let onClose;
+  let checked = [];
+  dialog.addEventListener = (_type, callback) => { onClose = callback; };
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; onClose(); };
+  dialog.querySelectorAll = () => checked.map(index => ({ dataset: { exampleIndex: String(index) } }));
+  const candidates = [
+    { name: "<unsafe>", path: "one.yml", yaml: "é".repeat(8193) },
+    ...Array.from({ length: 3 }, (_, i) => ({ name: `two${i}`, path: `${i}.yml`, yaml: "x".repeat(11000) })),
+  ];
+  const pending = context.chooseStyleExamples(candidates);
+  assert.match(element("styleExamplesList").innerHTML, /&lt;unsafe&gt;/);
+  assert.doesNotMatch(element("styleExamplesList").innerHTML, /ééé/);
+  let preview = { textContent: "" };
+  context.previewStyleExample({ open: true, querySelector: () => preview }, 0);
+  assert.equal(preview.textContent, candidates[0].yaml);
+  checked = [0];
+  element("styleExamplesContinue").onclick();
+  assert.match(element("styleExamplesError").textContent, /16 KiB/);
+  checked = [1, 2, 3];
+  element("styleExamplesContinue").onclick();
+  assert.match(element("styleExamplesError").textContent, /32 KiB/);
+  checked = [0, 1, 2, 3];
+  element("styleExamplesContinue").onclick();
+  assert.match(element("styleExamplesError").textContent, /3 examples/);
+  checked = [1];
+  element("styleExamplesContinue").onclick();
+  assert.deepEqual(Array.from(await pending), [candidates[1].yaml]);
+
+  const cancelled = context.chooseStyleExamples(candidates);
+  element("styleExamplesCancel").onclick();
+  assert.equal(await cancelled, null);
+});
+
+test("generation and both refinements select examples separately for each request", async () => {
+  vm.runInContext(`
+    sessions = [
+      { id: "import-one", name: "one.yml", path: "one.yml", yaml: "style one" },
+      { id: "local", name: "local.yml", path: "local.yml", yaml: "not imported" },
+      { id: "import-active", name: "active.yml", path: "active.yml", yaml: "original" }
+    ];
+    draftSession = { id: "import-active", yaml: "original", idea: "test", target: "all", path: "active.yml", specifics: {}, chat: [] };
+    activeId = "import-active";
+    renderRightPane = () => {};
+    renderChat = () => {};
+    setStep = () => {};
+    saveCurrentSession = async () => true;
+    toast = () => {};
+  `, context);
+  const originalChoose = context.chooseStyleExamples;
+  const requests = [];
+  const selections = [["style one"], [], ["style one"], null];
+  context.chooseStyleExamples = async candidates => {
+    assert.deepEqual(Array.from(candidates, item => item.name), ["one.yml"]);
+    return selections.shift();
+  };
+  context.confirmAction = async () => true;
+  context.apiJson = async (url, opts) => {
+    requests.push({ url, body: JSON.parse(opts.body) });
+    return { yaml: "proposed", reply: "Done", summary: "Done", lint: [], resolved_rules: [], rules_verified: true };
+  };
+  try {
+    await context.generatePlaybookAi();
+    assert.deepEqual(requests[0].body.style_examples, ["style one"]);
+    element("chatInput").value = "Refine";
+    await context.sendChat();
+    assert.deepEqual(requests[1].body.style_examples, []);
+    await context.refineLintFindings();
+    assert.deepEqual(requests[2].body.style_examples, ["style one"]);
+    element("chatInput").value = "Keep this request";
+    await context.sendChat();
+    assert.equal(requests.length, 3);
+    assert.equal(element("chatInput").value, "Keep this request");
+  } finally {
+    context.chooseStyleExamples = originalChoose;
+    vm.runInContext("sessions = []", context);
+  }
+});
+
+test("editing the playbook while selecting examples prevents the request", async () => {
+  const originalChoose = context.chooseStyleExamples;
+  const calls = [];
+  context.apiJson = async url => { calls.push(url); return {}; };
+  try {
+    for (const action of ["generatePlaybookAi", "sendChat", "refineLintFindings"]) {
+      vm.runInContext(`
+        sessions = [{ id: "import-style", name: "style.yml", path: "style.yml", yaml: "style" }];
+        draftSession = { id: "active", yaml: "original", idea: "test", target: "all", path: "active.yml", specifics: {}, chat: [] };
+        activeId = "active"; toast = () => {}; renderChat = () => {};
+      `, context);
+      element("chatInput").value = "Refine";
+      let finish;
+      context.chooseStyleExamples = () => new Promise(resolve => { finish = resolve; });
+      const pending = context[action]();
+      vm.runInContext('draftSession.yaml = "manual edit"', context);
+      finish(["style"]);
+      await pending;
+      assert.equal(vm.runInContext("draftSession.yaml", context), "manual edit");
+    }
+    assert.deepEqual(calls, []);
+  } finally {
+    context.chooseStyleExamples = originalChoose;
+    vm.runInContext("sessions = []", context);
+  }
 });
 
 test("the stop button cancels an active generation", async () => {
