@@ -362,16 +362,6 @@ Playbook Studio encrypts all external API tokens (AI keys, Git personal access t
 
 ---
 
-## Releases and Updates
-
-The first beta release is `v0.1.0`, with Docker Hub images for `linux/amd64` and `linux/arm64`. Settings shows the installed release version and checks the public Gitea repository for its latest published release on sign-in or reload, with a manual check available. Gitea receives the server's outbound network address. A source build without a release version reports `development` and cannot determine whether it is older. An unavailable check or a missing Gitea release is reported as unavailable, not as up to date.
-
-Drone runs tests on pushes, pull requests, and release tags. After those tests pass, a `v*` tag triggers a Docker Hub multi-architecture build for `linux/amd64` and `linux/arm64`, using the Drone secrets `DOCKER_USERNAME` and `DOCKER_PASSWORD`. Stable tags also publish `latest`; pre-release and `ci-test` tags do not. The in-app indicator checks the latest published GitHub release, not Docker Hub; publish a GitHub release after the corresponding image is available. Git tags and release metadata are separate; verify the GitHub mirror and create a GitHub release separately if needed. The runner needs a Docker socket, Buildx, and working cross-architecture build support; tag publishing gives that runner privileged access to the Docker host. Review CI and protect release tags before enabling it.
-
-Pull requests also trigger an optional Ollama review using Drone secrets `GITEA_SERVER`, `GITEA_TOKEN`, `OLLAMA_URL`, and `OLLAMA_MODEL`. The token must let the bot read PRs and post comments; `OLLAMA_URL` must be the native Ollama server base URL, and the configured model must be installed there. The review sends up to the first 24,000 characters of the diff to the configured Ollama server, not the PR description, allows 10 minutes for the Ollama request, and does not replace human review. Review failures do not fail the build; inspect the review step if no comment appears. Granting PR jobs access to these secrets can expose them to untrusted PR code, so restrict which PRs may run with secrets using controls outside the PR's own configuration.
-
----
-
 ## Connecting Your AI Backend
 
 Navigate to **Settings** &rarr; **BYO-AI Provider**:
