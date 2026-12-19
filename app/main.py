@@ -408,6 +408,10 @@ class SessionIn(BaseModel):
     prerequisites: str = ""
 
 
+class SessionTagsIn(BaseModel):
+    tags: List[str]
+
+
 class LintIn(BaseModel):
     yaml: str
 
@@ -1598,8 +1602,21 @@ def upsert_session(body: SessionIn):
     return {"saved": True}
 
 
+@app.patch("/api/sessions/{session_id}/tags")
+def update_session_tags(session_id: str, body: SessionTagsIn):
+    tags = list(dict.fromkeys(tag.strip() for tag in body.tags if tag.strip()))
+    with _db() as conn:
+        cursor = conn.execute("UPDATE sessions SET tags_json=?, updated_at=? WHERE id=?",
+                              (json.dumps(tags), int(time.time()), session_id))
+        if cursor.rowcount == 0:
+            raise HTTPException(404, "Playbook session not found.")
+    return {"tags": tags}
+
+
 @app.delete("/api/sessions/{session_id}")
-async def delete_session(session_id: str, delete_git: bool = Query(False)):
+async def delete_session(session_id: str, delete_git: bool = Query(False),
+                         expected_path: Optional[str] = None, expected_repo: Optional[str] = None,
+                         expected_branch: Optional[str] = None):
     with _db() as conn:
         row = conn.execute("SELECT path, git_pushed FROM sessions WHERE id=?", (session_id,)).fetchone()
         if not row:
@@ -1608,34 +1625,61 @@ async def delete_session(session_id: str, delete_git: bool = Query(False)):
         was_pushed = bool(row["git_pushed"])
 
     git_deleted = False
-    if delete_git and was_pushed:
+    if delete_git:
+        if not was_pushed:
+            raise HTTPException(400, "This playbook has not been marked as pushed to Git.")
         s = _load_settings_raw()
         token = s.get("git_token", "")
         repo_url = s.get("git_repo_url", "")
-        branch = s.get("git_branch", "main")
+        branch = s.get("git_branch") or "main"
         if not token or not repo_url:
             raise HTTPException(400, "Git repo URL or token not configured.")
+        if ((expected_path is not None and expected_path != file_path)
+                or (expected_repo is not None and expected_repo != repo_url)
+                or (expected_branch is not None and expected_branch != branch)):
+            raise HTTPException(409, "Playbook or Git settings changed. Review the deletion and confirm again.")
         info = _parse_git_repo(repo_url)
         clean_path = file_path.lstrip("/")
+        if (not clean_path or any(part in ("", ".", "..") for part in clean_path.split("/"))
+                or any(ord(char) < 32 or ord(char) == 127 for char in clean_path)):
+            raise HTTPException(400, "Invalid Git file path; the local playbook was kept.")
+        encoded_path = quote(clean_path, safe="/")
         is_gh = info["is_github"] == "True"
-        api_url = (f"https://api.github.com/repos/{info['owner']}/{info['repo']}/contents/{clean_path}"
-                   if is_gh else f"{info['base']}/api/v1/repos/{info['owner']}/{info['repo']}/contents/{clean_path}")
+        api_url = (f"https://api.github.com/repos/{info['owner']}/{info['repo']}/contents/{encoded_path}"
+                   if is_gh else f"{info['base']}/api/v1/repos/{info['owner']}/{info['repo']}/contents/{encoded_path}")
         headers = {"Authorization": f"{'Bearer' if is_gh else 'token'} {token}", "Accept": "application/json"}
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            gr = await client.get(api_url, headers=headers, params={"ref": branch})
-            if gr.status_code == 200:
-                sha = gr.json().get("sha")
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                gr = await client.get(api_url, headers=headers, params={"ref": branch})
+                if gr.status_code != 200:
+                    status = gr.status_code if 400 <= gr.status_code <= 599 else 502
+                    raise HTTPException(status, "Could not find or access the Git file; the local playbook was kept.")
+                try:
+                    git_file = gr.json()
+                except ValueError as exc:
+                    raise HTTPException(502, "Git returned an invalid file response; the local playbook was kept.") from exc
+                sha = git_file.get("sha") if isinstance(git_file, dict) else None
+                if not isinstance(sha, str) or not sha or git_file.get("type") != "file":
+                    raise HTTPException(502, "Git did not return a file revision; the local playbook was kept.")
                 dr = await client.request("DELETE", api_url, headers=headers, json={
                     "message": f"Delete {clean_path} via Playbook Studio",
                     "sha": sha,
                     "branch": branch,
                 })
                 if dr.status_code not in (200, 204):
-                    raise HTTPException(dr.status_code, f"Git delete failed: {dr.text}")
+                    status = dr.status_code if 400 <= dr.status_code <= 599 else 502
+                    raise HTTPException(status, "Git deletion failed; the local playbook was kept.")
                 git_deleted = True
+        except httpx.RequestError as exc:
+            raise HTTPException(502, "Git request failed. Check the repository before retrying; the local playbook was kept.") from exc
 
     with _db() as conn:
-        conn.execute("DELETE FROM sessions WHERE id=?", (session_id,))
+        cursor = conn.execute("DELETE FROM sessions WHERE id=? AND path=?", (session_id, file_path))
+        if cursor.rowcount == 0:
+            detail = "The playbook changed or was removed while deleting it."
+            if git_deleted:
+                detail += " The Git file was deleted; review the local playbook list."
+            raise HTTPException(409, detail)
     return {"deleted": True, "git_deleted": git_deleted}
 
 
