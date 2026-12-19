@@ -4,6 +4,7 @@ import json
 import os
 import shlex
 import tempfile
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -977,6 +978,215 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.status_code, 503)
             self.assertIn("temporarily unavailable", result.json()["detail"])
             self.assertNotIn("secret provider detail", result.json()["detail"])
+
+    async def test_streamed_refinement_reports_provider_phases_without_reasoning_text(self):
+        requests = []
+        real_client = httpx.AsyncClient
+
+        def sse(events):
+            return "".join("data: " + json.dumps(event) + "\n\n" for event in events)
+
+        openai_events = [
+            {"choices": [{"delta": {"reasoning_content": "private reasoning"}, "finish_reason": None}]},
+            {"choices": [{"delta": {"thinking": "private thinking"}, "finish_reason": None}]},
+            {"choices": [{"delta": {"content": "<th"}, "finish_reason": None}]},
+            {"choices": [{"delta": {"content": "ink>private text</thi"}, "finish_reason": None}]},
+            {"choices": [{"delta": {"content": "nk>Hello"}, "finish_reason": None}]},
+            {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+        ]
+        anthropic_events = [
+            {"type": "content_block_start", "content_block": {"type": "thinking"}},
+            {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "private reasoning"}},
+            {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Hello"}},
+            {"type": "message_stop"},
+        ]
+
+        def respond(request):
+            requests.append(request)
+            events = anthropic_events if "anthropic" in request.url.host else openai_events
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=sse(events))
+
+        def client(*args, **kwargs):
+            return real_client(*args, **kwargs, transport=httpx.MockTransport(respond))
+
+        with patch.object(main.httpx, "AsyncClient", side_effect=client):
+            for flavor, url in (("OpenAI-Compatible", "http://ollama.test/v1"), ("OpenAI-Compatible", "http://provider.test/v1"), ("Anthropic Claude", "")):
+                phases = []
+                async def progress(phase):
+                    phases.append(phase)
+                result = await main._call_ai({"ai_flavor": flavor, "ai_url": url, "ai_api_key": "test-key", "ai_model": "model"}, "system", [{"role": "user", "content": "prompt"}], progress)
+                self.assertEqual(result, "Hello")
+                self.assertIn("thinking", phases)
+                self.assertIn("receiving", phases)
+                self.assertNotIn("private reasoning", result)
+                self.assertNotIn("private text", result)
+        self.assertTrue(all(json.loads(request.content)["stream"] for request in requests))
+
+    async def test_gemini_refinement_stream_reports_thought_parts_without_exposing_them(self):
+        async def items():
+            yield main.genai_types.GenerateContentResponse(candidates=[main.genai_types.Candidate(
+                content=main.genai_types.Content(parts=[main.genai_types.Part(text="private reasoning", thought=True)]))])
+            yield main.genai_types.GenerateContentResponse(candidates=[main.genai_types.Candidate(
+                content=main.genai_types.Content(parts=[main.genai_types.Part(text="Hello")]), finish_reason="STOP")])
+
+        class FakeGemini:
+            def __init__(self, **kwargs):
+                self.aio = self
+                self.models = self
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                pass
+            async def generate_content_stream(self, **kwargs):
+                return items()
+
+        phases = []
+        async def progress(phase):
+            phases.append(phase)
+        with patch.object(main.genai, "Client", FakeGemini):
+            result = await main._call_gemini("test-key", "model", "system", [{"role": "user", "content": "prompt"}], progress=progress)
+        self.assertEqual(result, "Hello")
+        self.assertEqual(phases, ["thinking", "receiving"])
+
+    async def test_inline_thinking_tags_are_reported_and_removed_from_streamed_results(self):
+        phases = []
+        async def progress(phase):
+            phases.append(phase)
+        filtered = main._ThinkingTextFilter(progress)
+        output = ""
+        for chunk in ("  <th", "ink>private reasoning</thi", "nk>\n", '{"reply":"<think>literal</think>"}'):
+            output += await filtered.feed(chunk)
+        output += await filtered.finish()
+        self.assertEqual(output, '\n{"reply":"<think>literal</think>"}')
+        self.assertEqual(phases, ["thinking", "receiving"])
+
+        filtered = main._ThinkingTextFilter(progress)
+        await filtered.feed("<thought>")
+        await filtered.feed("private")
+        with self.assertRaises(HTTPException) as error:
+            await filtered.finish()
+        self.assertEqual(error.exception.status_code, 502)
+
+    async def test_streaming_unavailable_falls_back_visibly_and_incomplete_streams_fail(self):
+        real_client = httpx.AsyncClient
+        requests = []
+        mode = "fallback"
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            if mode == "fallback":
+                if requests[-1].get("stream"):
+                    return httpx.Response(400, text="Streaming is not supported")
+                return httpx.Response(200, json={"choices": [{"message": {"content": "<think>private</think>Hello"}, "finish_reason": "stop"}]})
+            if mode == "json":
+                return httpx.Response(200, json={"choices": [{"message": {"content": "<think>private</think>Hello"}, "finish_reason": "stop"}]})
+            events = {
+                "incomplete": 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n',
+                "truncated": 'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n',
+                "malformed": 'data: not-json\n\n',
+            }
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=events[mode])
+
+        def client(*args, **kwargs):
+            return real_client(*args, **kwargs, transport=httpx.MockTransport(respond))
+
+        phases = []
+        async def progress(phase):
+            phases.append(phase)
+        settings = {"ai_flavor": "OpenAI-Compatible", "ai_url": "http://provider.test/v1", "ai_api_key": "test", "ai_model": "model"}
+        with patch.object(main.httpx, "AsyncClient", side_effect=client):
+            self.assertEqual(await main._call_ai(settings, "system", [{"role": "user", "content": "prompt"}], progress), "Hello")
+            self.assertEqual(phases, ["nonstream"])
+            self.assertEqual([bool(request.get("stream")) for request in requests], [True, False])
+            mode = "json"
+            phases.clear()
+            self.assertEqual(await main._call_ai(settings, "system", [{"role": "user", "content": "prompt"}], progress), "Hello")
+            self.assertEqual(phases, ["nonstream"])
+            for mode in ("incomplete", "truncated", "malformed"):
+                with self.subTest(mode=mode), self.assertRaises(HTTPException) as error:
+                    await main._call_ai(settings, "system", [{"role": "user", "content": "prompt"}], progress)
+                self.assertEqual(error.exception.status_code, 502)
+
+    async def test_lint_refinement_keeps_event_loop_responsive_during_lint(self):
+        started = threading.Event()
+        release = threading.Event()
+        phases = []
+
+        def lint(_yaml):
+            started.set()
+            release.wait(3)
+            return [], True
+
+        async def progress(phase):
+            phases.append(phase)
+
+        with patch.object(main, "lint_playbook_with_status", side_effect=lint):
+            task = asyncio.create_task(main._refine_lint(main.AiLintIn(yaml="original"), progress))
+            try:
+                self.assertTrue(await asyncio.to_thread(started.wait, 1))
+                self.assertEqual(phases, ["checking"])
+                self.assertFalse(task.done())
+            finally:
+                release.set()
+            with self.assertRaises(HTTPException):
+                await task
+
+    async def test_refinement_status_stream_sends_status_and_cancels_provider_on_disconnect(self):
+        stopped = asyncio.Event()
+        async def run(progress):
+            try:
+                await progress("thinking")
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+        response = main._refinement_stream(run)
+        iterator = response.body_iterator.__aiter__()
+        self.assertEqual(json.loads(await anext(iterator)), {"type": "status", "phase": "thinking"})
+        await iterator.aclose()
+        self.assertTrue(stopped.is_set())
+
+        async def ai(_settings, _system, _messages, progress):
+            await progress("thinking")
+            await progress("thinking")
+            await progress("receiving")
+            return json.dumps({"yaml": "- hosts: all\n  tasks: []\n", "reply": "Done"})
+        finding = {"level": "warn", "rule": "injected-facts", "message": "Deprecated fact"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            await self.login_client(client)
+            with patch.object(main, "_call_ai", side_effect=ai), patch.object(main, "lint_playbook", return_value=[]), \
+                 patch.object(main, "lint_playbook_with_status", side_effect=[([finding], True), ([], True)]):
+                for path, body in (("/api/ai/chat/stream", {"yaml": "original", "message": "fix"}),
+                                   ("/api/ai/refine-lint/stream", {"yaml": "original"})):
+                    result = await client.post(path, json=body)
+                    self.assertEqual(result.status_code, 200)
+                    events = [json.loads(line) for line in result.text.splitlines()]
+                    expected = ["waiting", "thinking", "receiving", "validating"]
+                    if "refine-lint" in path:
+                        expected.insert(0, "checking")
+                    self.assertEqual([event["phase"] for event in events if event["type"] == "status"], expected)
+                    self.assertEqual(events[-1]["result"]["reply"], "Done")
+
+    async def test_chat_status_stream_handles_real_provider_events_without_exposing_reasoning(self):
+        main.save_settings({"ai_flavor": "OpenAI-Compatible", "ai_url": "http://provider.test/v1", "ai_model": "model", "ai_api_key": "test-key"})
+        payload = json.dumps({"yaml": "- hosts: all\n  tasks: []\n", "reply": "Done"})
+        events = [
+            {"choices": [{"delta": {"thinking": "private reasoning"}}]},
+            {"choices": [{"delta": {"content": payload}}]},
+            {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+        ]
+        wire = "".join("data: " + json.dumps(event) + "\n\n" for event in events)
+        real_client = httpx.AsyncClient
+        def client_factory(*args, **kwargs):
+            return real_client(*args, **kwargs, transport=httpx.MockTransport(
+                lambda _request: httpx.Response(200, headers={"content-type": "text/event-stream"}, text=wire)))
+        async with real_client(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            await self.login_client(client)
+            with patch.object(main.httpx, "AsyncClient", side_effect=client_factory), patch.object(main, "lint_playbook", return_value=[]):
+                result = await client.post("/api/ai/chat/stream", json={"yaml": "original", "message": "fix"})
+        self.assertNotIn("private reasoning", result.text)
+        messages = [json.loads(line) for line in result.text.splitlines()]
+        self.assertEqual([message["phase"] for message in messages if message["type"] == "status"], ["waiting", "thinking", "receiving", "validating"])
+        self.assertEqual(messages[-1]["result"]["reply"], "Done")
 
     async def test_http_model_discovery_and_anthropic_pagination(self):
         requests = []
