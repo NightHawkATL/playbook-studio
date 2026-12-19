@@ -40,14 +40,14 @@ test("notification reminder uses the saved fields required by each provider", ()
   }
 });
 
-test("notification settings link opens and focuses the provider field", () => {
+test("notification settings link opens and focuses the provider field", async () => {
   let destination;
   let scrolled = false;
   let focused = false;
   context.switchView = view => { destination = view; return true; };
   element("notificationSettings").scrollIntoView = () => { scrolled = true; };
   element("setNotifyType").focus = () => { focused = true; };
-  context.openNotificationSettings();
+  await context.openNotificationSettings();
   assert.equal(destination, "settings");
   assert.ok(scrolled && focused);
 });

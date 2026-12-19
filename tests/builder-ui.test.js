@@ -31,6 +31,44 @@ const realSyncHostsFromWizard = context.syncHostsFromWizard;
 const realRenderDetectedHostInputs = context.renderDetectedHostInputs;
 const realRenderLintFindings = context.renderLintFindings;
 
+test("centered confirmation resolves only on confirm and blocks overlapping prompts", async () => {
+  const dialog = element("confirmDialog");
+  let onClose;
+  dialog.addEventListener = (_type, callback) => { onClose = callback; };
+  dialog.showModal = () => { dialog.open = true; };
+  const pending = context.confirmAction("<b>Save changes?</b>");
+  assert.equal(element("confirmDialogMessage").textContent, "<b>Save changes?</b>");
+  assert.equal(await context.confirmAction("Another question"), false);
+  dialog.returnValue = "confirm";
+  dialog.open = false;
+  onClose();
+  assert.equal(await pending, true);
+  const cancelled = context.confirmAction("Discard changes?");
+  dialog.open = false;
+  onClose();
+  assert.equal(await cancelled, false);
+});
+
+test("declining the centered unsaved-settings confirmation preserves edits", async () => {
+  const originalConfirm = context.confirmAction;
+  const originalLoad = context.loadSettingsToUi;
+  let restores = 0;
+  context.confirmAction = async () => false;
+  context.loadSettingsToUi = () => { restores++; };
+  vm.runInContext('currentView = "settings"; settingsDirty = true;', context);
+  try {
+    assert.equal(await context.confirmLeaveSettings(), false);
+    assert.equal(restores, 0);
+    context.confirmAction = async () => true;
+    assert.equal(await context.confirmLeaveSettings(), true);
+    assert.equal(restores, 1);
+  } finally {
+    vm.runInContext('currentView = "blank"; settingsDirty = false;', context);
+    context.confirmAction = originalConfirm;
+    context.loadSettingsToUi = originalLoad;
+  }
+});
+
 test("Git test identifies GitHub repository access without claiming write access", async () => {
   const originalToast = context.toast;
   const originalHealth = context.checkServicesHealth;
@@ -401,17 +439,17 @@ test("settings can scan, show all saved hosts, and edit or remove a host", async
   assert.match(element("settingsScanStatus").textContent, /found 2 host/);
   await context.openNetworkHosts();
   assert.match(element("networkHostsList").innerHTML, /192.0.2.2/);
-  context.editNetworkHost(1);
+  await context.editNetworkHost(1);
   element("networkHostName").value = "NAS";
   element("networkHostNotes").value = "Storage";
   await context.saveNetworkHost(1);
   assert.match(element("networkHostsList").innerHTML, /NAS/);
   assert.match(element("networkHostsList").innerHTML, /Storage/);
-  context.window.confirm = () => true;
+  context.confirmAction = async () => true;
   await context.deleteNetworkHost(1);
   assert.match(element("settingsHostCount").textContent, /1 saved host/);
   assert.doesNotMatch(element("networkHostsList").innerHTML, /NAS/);
-  context.closeNetworkHosts();
+  await context.closeNetworkHosts();
 });
 
 test("settings reports failed scans and preserves unsaved host edits on save failure", async () => {
@@ -425,7 +463,7 @@ test("settings reports failed scans and preserves unsaved host edits on save fai
   await context.scanHostsFromSettings();
   assert.match(element("settingsScanStatus").textContent, /Offline/);
   assert.equal(element("settingsScanBtn").disabled, false);
-  context.editNetworkHost(0);
+  await context.editNetworkHost(0);
   element("networkHostName").value = "Unsaved";
   element("networkHostNotes").value = "Notes";
   await context.saveNetworkHost(0);
@@ -433,6 +471,27 @@ test("settings reports failed scans and preserves unsaved host edits on save fai
   assert.equal(element("networkHostName").value, "Unsaved");
   assert.equal(vm.runInContext("savedNetworkHosts[0].name", context), "");
   vm.runInContext("editingNetworkHost = null", context);
+});
+
+test("host removal stops if the saved list changes while confirmation is open", async () => {
+  vm.runInContext(`
+    networkHostUpdateInProgress = false;
+    savedNetworkHosts = [{ ip: "192.0.2.1", name: "", notes: "" }];
+    editingNetworkHost = null;
+  `, context);
+  let resolveConfirm;
+  let signalReady;
+  const ready = new Promise(resolve => { signalReady = resolve; });
+  context.confirmAction = () => new Promise(resolve => { resolveConfirm = resolve; signalReady(); });
+  let requested = false;
+  context.apiJson = async () => { requested = true; };
+  const pending = context.deleteNetworkHost(0);
+  await ready;
+  vm.runInContext('savedNetworkHosts = [{ ip: "192.0.2.2", name: "", notes: "" }]', context);
+  resolveConfirm(true);
+  await pending;
+  assert.equal(requested, false);
+  assert.equal(vm.runInContext("savedNetworkHosts[0].ip", context), "192.0.2.2");
 });
 
 test("an older host-list response cannot overwrite a saved edit", async () => {
@@ -579,7 +638,7 @@ test("lint refinement asks before saving resolved rules", async () => {
     return { rules: ["custom:injected-facts"] };
   };
   let answers = [true, false];
-  context.window.confirm = () => answers.shift();
+  context.confirmAction = async () => answers.shift();
   await context.refineLintFindings();
   assert.equal(vm.runInContext("draftSession.yaml", context), "new");
   assert.equal(element("lintRefineProgress").classList.hidden, true);
@@ -615,6 +674,22 @@ test("lint refinement does not overwrite edits made while AI is working", async 
   assert.deepEqual(calls, ["/api/ai/refine-lint"]);
 });
 
+test("lint refinement does not overwrite edits made while confirmation is open", async () => {
+  vm.runInContext('draftSession = { id: "confirm-race", yaml: "original", chat: [] }; activeId = "confirm-race";', context);
+  context.apiJson = async () => ({ yaml: "AI result", reply: "Fixed", lint: [], resolved_rules: [] });
+  let confirm;
+  let signalReady;
+  const ready = new Promise(resolve => { signalReady = resolve; });
+  context.confirmAction = () => new Promise(resolve => { confirm = resolve; signalReady(); });
+  const pending = context.refineLintFindings();
+  await ready;
+  vm.runInContext('draftSession.yaml = "user edit";', context);
+  confirm(true);
+  await pending;
+  assert.equal(vm.runInContext("draftSession.yaml", context), "user edit");
+  assert.match(element("lintRefineStatus").textContent, /not applied/);
+});
+
 test("manual refinement sends compatible prior chat roles without duplicating the request", async () => {
   vm.runInContext(`
     draftSession = { id: "chat", yaml: "old", chat: [{ role: "ai", text: "Earlier reply" }] };
@@ -626,7 +701,7 @@ test("manual refinement sends compatible prior chat roles without duplicating th
     body = JSON.parse(opts.body);
     return { yaml: "updated", reply: "Done" };
   };
-  context.window.confirm = () => true;
+  context.confirmAction = async () => true;
   await context.sendChat();
   assert.deepEqual(body.history, [{ role: "assistant", content: "Earlier reply" }]);
   assert.equal(body.message, "Fix it");
@@ -706,7 +781,7 @@ test("declining a refinement preserves the playbook and does not remember rules"
     activeId = "declined";
   `, context);
   const calls = [];
-  context.window.confirm = () => false;
+  context.confirmAction = async () => false;
   context.apiJson = async url => {
     calls.push(url);
     return { yaml: "AI result", reply: "Fixed", lint: [], rules_verified: true, resolved_rules: ["custom:injected-facts"] };
@@ -750,7 +825,7 @@ test("manual refinement progress stops before confirmation and on failure", asyn
   element("chatInput").value = "Refine";
   let resolve;
   context.apiJson = () => new Promise(done => { resolve = done; });
-  context.window.confirm = () => {
+  context.confirmAction = async () => {
     assert.equal(element("chatRefineProgress").classList.hidden, true);
     return false;
   };
@@ -775,7 +850,7 @@ test("refinement explains when no rules can be remembered", async () => {
     activeId = "no-lessons";
   `, context);
   let confirmations = 0;
-  context.window.confirm = () => { confirmations++; return true; };
+  context.confirmAction = async () => { confirmations++; return true; };
   context.apiJson = async () => ({
     yaml: "updated", reply: "Reviewed",
     lint: [{ level: "warn", message: "Warning remains" }],
