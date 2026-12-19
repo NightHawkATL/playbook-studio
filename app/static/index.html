@@ -252,10 +252,17 @@
     border-radius: 6px; padding: 18px; display: flex; flex-direction: column; gap: 12px;
   }
   .toast {
-    position: fixed; bottom: 16px; right: 16px; padding: 9px 14px; border-radius: 4px;
+    position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); padding: 9px 14px; border-radius: 4px;
+    max-width: min(440px, 90vw); overflow-wrap: anywhere; pointer-events: none;
     background: var(--card); border: 1px solid var(--accent); font-size: 12.5px; z-index: 60;
     box-shadow: 0 4px 18px rgba(0,0,0,0.35);
   }
+  .confirm-dialog {
+    position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); margin: 0;
+    box-sizing: border-box; max-height: 85vh; overflow: auto; color: var(--text);
+  }
+  .confirm-dialog:not([open]) { display: none; }
+  .confirm-dialog::backdrop { background: rgba(0,0,0,0.62); }
 </style>
 </head>
 <body data-theme="amber" data-density="comfortable">
@@ -902,7 +909,15 @@
   </div>
 </div>
 
-<div id="toast" class="toast hidden"></div>
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+<dialog id="confirmDialog" class="modal confirm-dialog" aria-labelledby="confirmDialogTitle" aria-describedby="confirmDialogMessage">
+  <div class="card-title" id="confirmDialogTitle">Confirm</div>
+  <div id="confirmDialogMessage" style="white-space:pre-wrap;overflow-wrap:anywhere;"></div>
+  <form method="dialog" style="display:flex;gap:8px;justify-content:flex-end;">
+    <button class="btn" value="cancel" autofocus>Cancel</button>
+    <button class="btn btn-primary" value="confirm">Confirm</button>
+  </form>
+</dialog>
 
 <script>
 const DEFAULT_SEED = [
@@ -1002,6 +1017,16 @@ function toast(msg) {
   clearTimeout(window._toastTimer);
   window._toastTimer = setTimeout(() => el.classList.add("hidden"), 3200);
 }
+function confirmAction(message) {
+  const dialog = document.getElementById("confirmDialog");
+  if (dialog.open) return Promise.resolve(false);
+  document.getElementById("confirmDialogMessage").textContent = message;
+  dialog.returnValue = "";
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"), { once: true });
+    dialog.showModal();
+  });
+}
 function activeSession() {
   if (draftSession && activeId === draftSession.id) return draftSession;
   return sessions.find(s => s.id === activeId) || null;
@@ -1029,7 +1054,7 @@ async function apiJson(url, opts = {}) {
 }
 
 async function signOut() {
-  if (!confirmLeaveSettings()) return;
+  if (!await confirmLeaveSettings()) return;
   try {
     await apiJson("/api/auth/logout", { method: "POST" });
     window.location.assign("/login");
@@ -1048,7 +1073,7 @@ async function initApp() {
       await apiJson("/api/sessions", { method: "POST", body: JSON.stringify(DEFAULT_SEED[0]) });
     }
     activeId = sessions[0].id;
-    switchView(s.onboarding_completed ? "studio" : "wizard");
+    await switchView(s.onboarding_completed ? "studio" : "wizard");
     renderSessions();
     renderStep();
     renderRightPane();
@@ -1063,7 +1088,7 @@ async function initApp() {
     if (err.sessionExpired) return;
     sessions = DEFAULT_SEED;
     activeId = sessions[0].id;
-    switchView("studio");
+    await switchView("studio");
     renderSessions();
     renderStep();
     renderRightPane();
@@ -1164,18 +1189,18 @@ function loadSettingsToUi(s, restoreWizard = true) {
 }
 
 function openBrandHome() { switchView(activeSession() ? "studio" : "blank"); }
-function closeActivePlaybook() {
-  if (!confirmLeaveSettings()) return;
+async function closeActivePlaybook() {
+  if (!await confirmLeaveSettings()) return;
   draftSession = null;
   activeId = null;
   setLintRefineStatus("Ready to refine all current findings.");
   renderSessions();
-  switchView("blank");
+  await switchView("blank");
 }
 
-function confirmLeaveSettings() {
+async function confirmLeaveSettings() {
   if (currentView !== "settings" || !settingsDirty) return true;
-  if (!window.confirm("You have unsaved settings. Leave and discard your changes?")) return false;
+  if (!await confirmAction("You have unsaved settings. Leave and discard your changes?")) return false;
   loadSettingsToUi(cachedSettingsMeta);
   return true;
 }
@@ -1188,17 +1213,17 @@ function cancelSettings() {
 window.addEventListener("beforeunload", event => {
   if (settingsDirty) { event.preventDefault(); event.returnValue = ""; }
 });
-window.addEventListener("popstate", event => {
+window.addEventListener("popstate", async event => {
   const destination = event.state?.studioView || "blank";
-  if (!confirmLeaveSettings()) {
+  if (!await confirmLeaveSettings()) {
     history.pushState({ studioView: currentView }, "");
     return;
   }
-  switchView(destination, false);
+  await switchView(destination, false);
 });
 
-function switchView(v, recordHistory = true) {
-  if (v !== currentView && !confirmLeaveSettings()) return false;
+async function switchView(v, recordHistory = true) {
+  if (v !== currentView && !await confirmLeaveSettings()) return false;
   if (v === "studio" && !activeSession()) v = "blank";
   if (recordHistory && v !== currentView) {
     if (!historyReady) { history.replaceState({ studioView: currentView }, ""); historyReady = true; }
@@ -1300,20 +1325,20 @@ async function saveTags() {
   } catch (e) { renderSessions(); toast("Some tags may not have saved: " + e.message); }
 }
 
-function selectSession(id) {
-  if (!confirmLeaveSettings()) return;
+async function selectSession(id) {
+  if (!await confirmLeaveSettings()) return;
   draftSession = null;
   activeId = id;
   setLintRefineStatus("Ready to refine all current findings.");
-  switchView("studio");
+  await switchView("studio");
   renderSessions();
   renderStep();
   renderRightPane();
   renderChat();
 }
 
-function newPlaybook() {
-  if (!confirmLeaveSettings()) return;
+async function newPlaybook() {
+  if (!await confirmLeaveSettings()) return;
   setLintRefineStatus("Ready to refine all current findings.");
   const id = "pb-" + Date.now();
   draftSession = {
@@ -1332,7 +1357,7 @@ function newPlaybook() {
   };
   activeId = id;
   setStep(1);
-  switchView("studio");
+  await switchView("studio");
   renderSessions();
   renderStep();
   renderRightPane();
@@ -1376,7 +1401,7 @@ async function confirmDelete(deleteGit) {
   try {
     await apiJson(`/api/sessions/${encodeURIComponent(id)}?delete_git=${deleteGit}`, { method: "DELETE" });
     sessions = sessions.filter(x => x.id !== id);
-    if (activeId === id) { activeId = null; switchView("blank"); }
+    if (activeId === id) { activeId = null; await switchView("blank"); }
     renderSessions();
     toast(deleteGit ? "Deleted locally and from Git." : "Deleted locally.");
   } catch (e) {
@@ -1518,18 +1543,18 @@ async function openNetworkHosts() {
   }
 }
 
-function closeNetworkHosts() {
-  if (networkHostUpdateInProgress || !confirmDiscardNetworkHostEdits()) return;
+async function closeNetworkHosts() {
+  if (networkHostUpdateInProgress || !await confirmDiscardNetworkHostEdits()) return;
   document.getElementById("networkHostsModal").classList.add("hidden");
   document.getElementById("manageHostsBtn").focus();
 }
 
-function confirmDiscardNetworkHostEdits() {
+async function confirmDiscardNetworkHostEdits() {
   const host = savedNetworkHosts[editingNetworkHost];
   if (!host) return true;
   const changed = document.getElementById("networkHostName").value !== (host.name || "") ||
     document.getElementById("networkHostNotes").value !== (host.notes || "");
-  return !changed || window.confirm("Discard unsaved host edits?");
+  return !changed || await confirmAction("Discard unsaved host edits?");
 }
 
 function renderNetworkHosts() {
@@ -1549,8 +1574,8 @@ function renderNetworkHosts() {
     </div>`).join("") : '<div class="muted">No saved hosts. Scan a subnet to discover hosts.</div>';
 }
 
-function editNetworkHost(index) {
-  if (networkHostUpdateInProgress || !confirmDiscardNetworkHostEdits()) return;
+async function editNetworkHost(index) {
+  if (networkHostUpdateInProgress || !await confirmDiscardNetworkHostEdits()) return;
   editingNetworkHost = index;
   renderNetworkHosts();
 }
@@ -1576,7 +1601,11 @@ async function saveNetworkHost(index) {
 
 async function deleteNetworkHost(index) {
   const host = savedNetworkHosts[index];
-  if (!host || networkHostUpdateInProgress || !confirmDiscardNetworkHostEdits() || !window.confirm(`Remove ${host.name || host.ip} from saved hosts?`)) return;
+  if (!host || networkHostUpdateInProgress || !await confirmDiscardNetworkHostEdits() || !await confirmAction(`Remove ${host.name || host.ip} from saved hosts?`)) return;
+  if (networkHostUpdateInProgress || savedNetworkHosts[index] !== host) {
+    toast("Host list changed; review it before removing a host.");
+    return;
+  }
   networkHostUpdateInProgress = true;
   networkHostRevision++;
   const status = document.getElementById("networkHostsStatus");
@@ -1989,10 +2018,11 @@ async function sendChat() {
     setRefineProgress("");
     if (typeof res.yaml !== "string" || !res.yaml.trim()) throw new Error("AI response did not contain playbook YAML.");
     if (activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed; refinement was not applied."); return; }
-    if (!window.confirm("AI refinement is ready. Update the playbook YAML?")) {
+    if (!await confirmAction("AI refinement is ready. Update the playbook YAML?")) {
       s.chat.push({ role: "ai", text: "Refinement was not applied." });
       return;
     }
+    if (activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed; refinement was not applied."); return; }
     s.yaml = res.yaml;
     renderRightPane();
     s.chat.push({ role: "ai", text: res.reply || "Updated playbook." });
@@ -2044,8 +2074,13 @@ async function refineLintFindings() {
       return;
     }
     setLintRefineStatus("AI refinement is ready. Confirm whether to update the playbook YAML.");
-    if (!window.confirm("AI refinement is ready. Update the playbook YAML?")) {
+    if (!await confirmAction("AI refinement is ready. Update the playbook YAML?")) {
       setLintRefineStatus("Refinement not applied. The playbook and remembered rules are unchanged.");
+      return;
+    }
+    if (activeSession() !== s || s.yaml !== yaml) {
+      setLintRefineStatus("Playbook changed; refinement was not applied.", "error");
+      toast("Playbook changed; refinement was not applied.");
       return;
     }
     s.yaml = res.yaml;
@@ -2066,7 +2101,11 @@ async function refineLintFindings() {
       toast("Playbook changed; no lint rules were remembered.");
       return;
     }
-    if (res.resolved_rules.length && window.confirm("Remember these resolved lint rules for future AI prompts?\n\n" + res.resolved_rules.join("\n") + "\n\nOnly rule identifiers will be stored.")) {
+    if (res.resolved_rules.length && await confirmAction("Remember these resolved lint rules for future AI prompts?\n\n" + res.resolved_rules.join("\n") + "\n\nOnly rule identifiers will be stored.")) {
+      if (activeSession() !== s || s.yaml !== res.yaml) {
+        setLintRefineStatus("Playbook changed; no lint rules were remembered.", "error");
+        return;
+      }
       try {
         await apiJson("/api/ai/lint-lessons", { method: "POST", body: JSON.stringify({ rules: res.resolved_rules }) });
         await loadLintLessons();
@@ -2106,7 +2145,7 @@ async function loadLintLessons() {
 }
 
 async function clearLintLessons() {
-  if (!window.confirm("Clear all remembered lint rules?")) return;
+  if (!await confirmAction("Clear all remembered lint rules?")) return;
   try {
     await apiJson("/api/ai/lint-lessons", { method: "DELETE" });
     await loadLintLessons();
@@ -3471,7 +3510,7 @@ async function saveWizardAndContinue() {
   if (document.getElementById("wizMode")?.value === "do-it-all" && document.getElementById("wizSemChoice")?.value !== "skip") {
     await autoConfigureExisting(true);
   }
-  switchView("settings");
+  await switchView("settings");
 }
 
 async function syncMode(val, persist = false) {
@@ -3596,8 +3635,8 @@ function updateNotificationSetupAlert(settings) {
   document.getElementById("notificationSetupAlert").classList.toggle("hidden", !!configured[settings.notify_type]);
 }
 
-function openNotificationSettings() {
-  if (switchView("settings")) {
+async function openNotificationSettings() {
+  if (await switchView("settings")) {
     document.getElementById("notificationSettings").scrollIntoView({ behavior: "smooth", block: "start" });
     document.getElementById("setNotifyType").focus({ preventScroll: true });
   }
