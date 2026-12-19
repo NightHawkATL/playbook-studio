@@ -711,6 +711,88 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(main.get_settings()["has_git_token"])
         self.assertFalse(main.get_settings()["has_ansible_ssh_private_key"])
 
+    def test_updating_tags_preserves_unsaved_playbook_fields(self):
+        main.upsert_session(main.SessionIn(id="one", name="one.yml", path="one.yml", yaml="original", tags=["old"]))
+        result = main.update_session_tags("one", main.SessionTagsIn(tags=[" linux ", "updates", "linux", ""]))
+        self.assertEqual(result["tags"], ["linux", "updates"])
+        session = main.list_sessions()[0]
+        self.assertEqual(session["yaml"], "original")
+        self.assertEqual(session["tags"], ["linux", "updates"])
+        with self.assertRaises(HTTPException) as error:
+            main.update_session_tags("missing", main.SessionTagsIn(tags=["x"]))
+        self.assertEqual(error.exception.status_code, 404)
+
+    async def test_updating_tags_through_authenticated_api(self):
+        main.upsert_session(main.SessionIn(id="one", name="one.yml", path="one.yml", yaml="contents"))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            await self.login_client(client)
+            response = await client.patch("/api/sessions/one/tags", json={"tags": ["servers"]})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {"tags": ["servers"]})
+        self.assertEqual(main.list_sessions()[0]["yaml"], "contents")
+
+    async def test_git_delete_requires_success_before_removing_local_playbook(self):
+        client = httpx.AsyncClient
+        path = "playbooks/hello #1.yml"
+        for repo in ("https://git.example.test/team/repo.git", "https://github.com/team/repo.git"):
+            main.save_settings({"git_repo_url": repo, "git_token": "fixture-token", "git_branch": "work"})
+            calls = []
+
+            def respond(request):
+                calls.append(request)
+                if request.method == "GET":
+                    return httpx.Response(200, json={"type": "file", "sha": "revision"})
+                return httpx.Response(204)
+
+            main.upsert_session(main.SessionIn(id="one", name="one.yml", path=path, git_pushed=True))
+            with patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: client(transport=httpx.MockTransport(respond), **kw)):
+                result = await main.delete_session("one", delete_git=True, expected_path=path,
+                                                   expected_repo=repo, expected_branch="work")
+            self.assertTrue(result["git_deleted"])
+            self.assertFalse(main.list_sessions())
+            self.assertEqual([request.method for request in calls], ["GET", "DELETE"])
+            self.assertIn(b"hello%20%231.yml", calls[0].url.raw_path)
+            self.assertEqual(json.loads(calls[1].content)["sha"], "revision")
+
+        main.save_settings({"git_repo_url": "https://git.example.test/team/repo.git",
+                            "git_token": "fixture-token", "git_branch": "work"})
+        cases = [
+            (lambda request: httpx.Response(404), 404),
+            (lambda request: httpx.Response(403), 403),
+            (lambda request: httpx.Response(200, json={"type": "file"}), 502),
+            (lambda request: httpx.Response(200, json={"type": "dir", "sha": "revision"}), 502),
+            (lambda request: httpx.Response(200, json={"type": "file", "sha": "revision"})
+             if request.method == "GET" else httpx.Response(403), 403),
+        ]
+        for respond, status in cases:
+            main.upsert_session(main.SessionIn(id="one", name="one.yml", path=path, git_pushed=True))
+            with patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: client(transport=httpx.MockTransport(respond), **kw)), \
+                 self.assertRaises(HTTPException) as error:
+                await main.delete_session("one", delete_git=True)
+            self.assertEqual(error.exception.status_code, status)
+            self.assertEqual(main.list_sessions()[0]["path"], path)
+
+        def disconnected(request):
+            raise httpx.ConnectError("unavailable", request=request)
+        with patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: client(transport=httpx.MockTransport(disconnected), **kw)), \
+             self.assertRaises(HTTPException) as error:
+            await main.delete_session("one", delete_git=True)
+        self.assertEqual(error.exception.status_code, 502)
+        self.assertEqual(main.list_sessions()[0]["path"], path)
+
+        with self.assertRaises(HTTPException) as error:
+            await main.delete_session("one", delete_git=True, expected_branch="different")
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual(main.list_sessions()[0]["path"], path)
+        main.upsert_session(main.SessionIn(id="one", name="one.yml", path="../other.yml", git_pushed=True))
+        with self.assertRaises(HTTPException) as error:
+            await main.delete_session("one", delete_git=True)
+        self.assertEqual(error.exception.status_code, 400)
+        self.assertEqual(main.list_sessions()[0]["path"], "../other.yml")
+        result = await main.delete_session("one", delete_git=False)
+        self.assertFalse(result["git_deleted"])
+        self.assertFalse(main.list_sessions())
+
     def test_recovery_excludes_urls_and_does_not_generate_keys(self):
         main.save_settings({"git_repo_url": "https://example.test/a/b.git", "git_token": "test-token"})
         data = main.recover_stored_tokens()

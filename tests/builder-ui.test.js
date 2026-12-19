@@ -22,6 +22,7 @@ const element = id => elements[id] ||= {
 };
 const context = vm.createContext({
   AbortController,
+  URLSearchParams,
   document: { getElementById: element, querySelectorAll: () => [] },
   window: { addEventListener() {} },
 });
@@ -30,6 +31,128 @@ const realApiJson = context.apiJson;
 const realSyncHostsFromWizard = context.syncHostsFromWizard;
 const realRenderDetectedHostInputs = context.renderDetectedHostInputs;
 const realRenderLintFindings = context.renderLintFindings;
+
+test("sidebar tag action adds and edits local tags without overwriting YAML", async () => {
+  vm.runInContext(`sessions = [{ id: "one", name: "one.yml", category: "Custom", path: "one.yml", tags: [], yaml: "unsaved YAML" }];`, context);
+  element("searchBox").value = "";
+  element("tagFilter").value = "";
+  context.renderSessions();
+  assert.match(element("sessionList").innerHTML, /editListedPlaybook\(0\)/);
+  assert.match(element("sessionList").innerHTML, /openTagManager\(0\)/);
+  context.openTagManager(0);
+  assert.match(element("tagManagerList").innerHTML, /data-tag-id="one"/);
+  const originalQuery = context.document.querySelectorAll;
+  const originalToast = context.toast;
+  context.toast = () => {};
+  const input = { dataset: { tagId: "one" }, value: "linux, updates, linux" };
+  const calls = [];
+  context.document.querySelectorAll = () => [input];
+  context.apiJson = async (url, opts) => {
+    calls.push({ url, opts });
+    return { tags: JSON.parse(opts.body).tags };
+  };
+  try {
+    await context.saveTags();
+    assert.equal(calls[0].url, "/api/sessions/one/tags");
+    assert.equal(calls[0].opts.method, "PATCH");
+    assert.deepEqual(JSON.parse(calls[0].opts.body), { tags: ["linux", "updates"] });
+    assert.equal(vm.runInContext("sessions[0].yaml", context), "unsaved YAML");
+    assert.match(element("sessionList").innerHTML, /linux, updates/);
+    input.value = "updates";
+    await context.saveTags();
+    assert.deepEqual(JSON.parse(calls[1].opts.body), { tags: ["updates"] });
+    element("tagFilter").value = "updates";
+    context.renderSessions();
+    assert.match(element("sessionList").innerHTML, /one.yml/);
+  } finally {
+    context.document.querySelectorAll = originalQuery;
+    context.apiJson = realApiJson;
+    context.toast = originalToast;
+    element("tagFilter").value = "";
+  }
+});
+
+test("remote delete requires another confirmation and sends the reviewed target", async () => {
+  vm.runInContext(`
+    sessions = [{ id: "one", name: "one.yml", category: "Custom", path: "playbooks/one.yml", git_pushed: true }];
+    activeId = null; cachedSettingsMeta = { git_repo_url: "https://git.test/team/repo", git_branch: "main" };
+  `, context);
+  let approved = false;
+  let request;
+  const originalConfirm = context.confirmAction;
+  const originalToast = context.toast;
+  context.toast = () => {};
+  context.confirmAction = async message => {
+    assert.match(message, /playbooks\/one.yml/);
+    assert.match(message, /https:\/\/git.test\/team\/repo/);
+    return approved;
+  };
+  context.apiJson = async (url, opts) => { request = { url, opts }; return { deleted: true, git_deleted: true }; };
+  try {
+    context.openDeleteModal("one");
+    await context.confirmDelete(true);
+    assert.equal(request, undefined);
+    assert.equal(vm.runInContext("sessions.length", context), 1);
+    approved = true;
+    await context.confirmDelete(true);
+    assert.equal(request.opts.method, "DELETE");
+    const params = new URLSearchParams(request.url.split("?")[1]);
+    assert.equal(params.get("expected_path"), "playbooks/one.yml");
+    assert.equal(params.get("expected_repo"), "https://git.test/team/repo");
+    assert.equal(params.get("expected_branch"), "main");
+    assert.equal(vm.runInContext("sessions.length", context), 0);
+  } finally {
+    context.apiJson = realApiJson;
+    context.confirmAction = originalConfirm;
+    context.toast = originalToast;
+  }
+});
+
+test("sidebar edit opens the selected playbook in the YAML editor", async () => {
+  vm.runInContext('sessions = [{ id: "one", name: "one.yml" }]', context);
+  const originalSelect = context.selectSession;
+  const originalTab = context.setRightTab;
+  let selected, tab, focused = false;
+  context.selectSession = async id => { selected = id; return true; };
+  context.setRightTab = value => { tab = value; };
+  element("yamlEditor").focus = () => { focused = true; };
+  try {
+    await context.editListedPlaybook(0);
+    assert.equal(selected, "one");
+    assert.equal(tab, "yaml");
+    assert.equal(focused, true);
+    context.selectSession = async () => false;
+    tab = null;
+    await context.editListedPlaybook(0);
+    assert.equal(tab, null);
+  } finally {
+    context.selectSession = originalSelect;
+    context.setRightTab = originalTab;
+  }
+});
+
+test("failed remote deletion leaves the playbook in the list", async () => {
+  vm.runInContext(`
+    sessions = [{ id: "one", name: "one.yml", category: "Custom", path: "one.yml", git_pushed: true }];
+    activeId = null; cachedSettingsMeta = { git_repo_url: "https://git.test/team/repo", git_branch: "main" };
+  `, context);
+  const originalConfirm = context.confirmAction;
+  const originalToast = context.toast;
+  let message = "";
+  context.confirmAction = async () => true;
+  context.toast = value => { message = value; };
+  context.apiJson = async () => { throw new Error("Git deletion failed"); };
+  try {
+    context.openDeleteModal("one");
+    await context.confirmDelete(true);
+    assert.equal(vm.runInContext("sessions.length", context), 1);
+    assert.match(message, /Git deletion failed/);
+  } finally {
+    context.apiJson = realApiJson;
+    context.confirmAction = originalConfirm;
+    context.toast = originalToast;
+  }
+});
 
 test("centered confirmation resolves only on confirm and blocks overlapping prompts", async () => {
   const dialog = element("confirmDialog");

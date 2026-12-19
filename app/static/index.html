@@ -98,6 +98,7 @@
   .session-title { font-weight: 600; font-size: 12.5px; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
   .session-title span.sname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .session-meta { font-size: 11px; color: var(--muted); font-family: var(--mono); display: flex; justify-content: space-between; }
+  .session-actions { display: flex; gap: 5px; margin-top: 5px; }
 
   .sidebar-footer {
     border-top: 1px solid var(--border); padding-top: 10px;
@@ -776,7 +777,7 @@
     <div id="tagManagerList"></div>
     <div style="display:flex;gap:8px;justify-content:flex-end;">
       <button class="btn" onclick="document.getElementById('tagManagerModal').classList.add('hidden')">Cancel</button>
-      <button class="btn btn-primary" onclick="saveTags()">Save Tags</button>
+      <button class="btn btn-primary" id="saveTagsBtn" onclick="saveTags()">Save Tags</button>
     </div>
   </div>
 </div>
@@ -1267,20 +1268,26 @@ function renderSessions() {
   el.innerHTML = sessions
     .filter(s => (!filter.value || (s.tags || []).includes(filter.value)) && (s.name.toLowerCase().includes(q) || s.category.toLowerCase().includes(q) || (s.tags || []).some(t => t.toLowerCase().includes(q))))
     .map(s => `
-      <div class="session-item ${s.id === activeId ? "active" : ""}" onclick="selectSession('${esc(s.id)}')">
+      <div class="session-item ${s.id === activeId ? "active" : ""}" onclick="selectSession(sessions[${sessions.indexOf(s)}].id)">
         <div class="session-title">
           <span class="sname">${esc(s.name)}</span>
-          <button class="btn-icon" title="Delete playbook" onclick="event.stopPropagation();openDeleteModal('${esc(s.id)}')">🗑</button>
+          <button class="btn-icon" title="Delete playbook" aria-label="Delete ${esc(s.name)}" onclick="event.stopPropagation();openDeleteModal(sessions[${sessions.indexOf(s)}].id)">🗑</button>
         </div>
         <div class="session-meta"><span>${esc(s.category)}</span><span>${s.git_pushed ? "git" : "local"}</span></div>
         ${(s.tags || []).length ? `<div class="muted">${esc(s.tags.join(", "))}</div>` : ""}
+        <div class="session-actions">
+          <button class="btn btn-sm" onclick="event.stopPropagation();editListedPlaybook(${sessions.indexOf(s)})" aria-label="Edit ${esc(s.name)}">Edit</button>
+          <button class="btn btn-sm" onclick="event.stopPropagation();openTagManager(${sessions.indexOf(s)})" aria-label="Edit tags for ${esc(s.name)}">Tags</button>
+        </div>
       </div>
     `).join("");
 }
 
-function openTagManager() {
-  document.getElementById("tagManagerList").innerHTML = sessions.map((s, i) =>
-    `<div class="field" style="margin:10px 0"><label>${esc(s.name)} (${esc(s.path)})</label><input class="input" data-tag-index="${i}" value="${esc((s.tags || []).join(", "))}" placeholder="linux, updates" /></div>`
+function openTagManager(index = null) {
+  const selected = index === null ? sessions : [sessions[index]].filter(Boolean);
+  if (index !== null && !selected.length) { toast("Playbook no longer exists."); return; }
+  document.getElementById("tagManagerList").innerHTML = selected.map(s =>
+    `<div class="field" style="margin:10px 0"><label>${esc(s.name)} (${esc(s.path)})</label><input class="input" data-tag-id="${esc(s.id)}" value="${esc((s.tags || []).join(", "))}" placeholder="linux, updates" /></div>`
   ).join("") || '<div class="muted">No saved playbooks.</div>';
   document.getElementById("tagManagerModal").classList.remove("hidden");
 }
@@ -1312,21 +1319,28 @@ async function importSelectedPlaybooks() {
 }
 
 async function saveTags() {
+  const button = document.getElementById("saveTagsBtn");
+  button.disabled = true;
   try {
-    for (const input of document.querySelectorAll("[data-tag-index]")) {
-      const session = sessions[Number(input.dataset.tagIndex)];
+    for (const input of document.querySelectorAll("[data-tag-id]")) {
+      const session = sessions.find(item => item.id === input.dataset.tagId);
+      if (!session) throw new Error("A playbook no longer exists; reopen the tag editor.");
       const tags = [...new Set(input.value.split(",").map(t => t.trim()).filter(Boolean))];
-      await apiJson("/api/sessions", { method: "POST", body: JSON.stringify({ ...session, tags }) });
-      session.tags = tags;
+      const result = await apiJson(`/api/sessions/${encodeURIComponent(session.id)}/tags`, {
+        method: "PATCH", body: JSON.stringify({ tags })
+      });
+      session.tags = result.tags;
     }
     renderSessions();
     document.getElementById("tagManagerModal").classList.add("hidden");
     toast("Tags saved.");
   } catch (e) { renderSessions(); toast("Some tags may not have saved: " + e.message); }
+  finally { button.disabled = false; }
 }
 
 async function selectSession(id) {
-  if (!await confirmLeaveSettings()) return;
+  if (!await confirmLeaveSettings()) return false;
+  if (!sessions.some(s => s.id === id)) { toast("Playbook no longer exists."); return false; }
   draftSession = null;
   activeId = id;
   setLintRefineStatus("Ready to refine all current findings.");
@@ -1335,6 +1349,14 @@ async function selectSession(id) {
   renderStep();
   renderRightPane();
   renderChat();
+  return true;
+}
+
+async function editListedPlaybook(index) {
+  const session = sessions[index];
+  if (!session || !await selectSession(session.id)) return;
+  setRightTab("yaml");
+  document.getElementById("yamlEditor").focus();
 }
 
 async function newPlaybook() {
@@ -1396,10 +1418,31 @@ function closeDeleteModal() {
 async function confirmDelete(deleteGit) {
   if (!pendingDeleteId) return;
   const id = pendingDeleteId;
+  const session = sessions.find(item => item.id === id);
+  if (!session) { toast("Playbook no longer exists."); closeDeleteModal(); return; }
+  const repo = cachedSettingsMeta.git_repo_url || "";
+  const branch = cachedSettingsMeta.git_branch || "main";
+  const path = session.path;
+  if (deleteGit) {
+    if (!session.git_pushed) { toast("This playbook has not been pushed to Git."); return; }
+    if (!await confirmAction(`Permanently delete "${path}" from the configured Git repository and delete the local playbook?\n\nRepository: ${repo || "(not configured)"}\nBranch: ${branch}\n\nThis creates a Git commit. Continue?`)) return;
+    if (pendingDeleteId !== id || !sessions.includes(session) || session.path !== path ||
+        (cachedSettingsMeta.git_repo_url || "") !== repo || (cachedSettingsMeta.git_branch || "main") !== branch) {
+      toast("Playbook or Git settings changed. Review the deletion again.");
+      return;
+    }
+  }
   if (generationSessionId === id) stopGeneration();
   closeDeleteModal();
   try {
-    await apiJson(`/api/sessions/${encodeURIComponent(id)}?delete_git=${deleteGit}`, { method: "DELETE" });
+    const params = new URLSearchParams({ delete_git: String(deleteGit) });
+    if (deleteGit) {
+      params.set("expected_path", path);
+      params.set("expected_repo", repo);
+      params.set("expected_branch", branch);
+    }
+    const result = await apiJson(`/api/sessions/${encodeURIComponent(id)}?${params}`, { method: "DELETE" });
+    if (deleteGit && !result.git_deleted) throw new Error("Git deletion was not confirmed; refresh the playbook list.");
     sessions = sessions.filter(x => x.id !== id);
     if (activeId === id) { activeId = null; await switchView("blank"); }
     renderSessions();
