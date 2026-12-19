@@ -17,7 +17,7 @@ const element = id => elements[id] ||= {
   },
 };
 const context = vm.createContext({
-  document: { getElementById: element },
+  document: { getElementById: element, documentElement: { style: {} } },
   window: { addEventListener() {} },
 });
 vm.runInContext(script, context);

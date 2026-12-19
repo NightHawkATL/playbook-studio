@@ -35,14 +35,16 @@
   [data-density="compact"] { --pad: 9px; }
 
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 13.5px; }
-  button, input, select, textarea { font-family: inherit; color: var(--text); }
-  .app { display: grid; grid-template-rows: 48px 1fr; height: 100vh; }
+  html { font-size: 13.5px; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); }
+  button, input, select, textarea { font-family: inherit; font-size: inherit; color: var(--text); }
+  .app { display: grid; grid-template-rows: minmax(48px, auto) minmax(0, 1fr); height: 100vh; }
 
   .topbar {
-    display: flex; align-items: center; justify-content: space-between;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
     padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--border);
   }
+  .topbar > div { flex-wrap: wrap; justify-content: flex-end; }
   .brand {
     display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: 0.2px;
     cursor: pointer; user-select: none; background: none; border: 0; padding: 4px 6px; border-radius: 4px;
@@ -55,18 +57,18 @@
   .brand-mark svg { display: block; width: 100%; height: 100%; }
   .pill {
     padding: 4px 10px; border-radius: 4px; border: 1px solid var(--border);
-    background: var(--card); font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px;
+    background: var(--card); font-size: 0.888889rem; color: var(--muted); display: inline-flex; align-items: center; gap: 6px;
   }
   .pill strong { color: var(--text); font-weight: 600; }
 
   .body { display: grid; grid-template-columns: 270px minmax(0, 1fr); min-height: 0; }
   .sidebar {
     background: var(--panel); border-right: 1px solid var(--border);
-    display: flex; flex-direction: column; min-height: 0; padding: 12px; gap: 10px;
+    display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: 12px; gap: 10px;
   }
   .btn {
     padding: 7px 12px; border-radius: 4px; border: 1px solid var(--border);
-    background: var(--card); cursor: pointer; font-weight: 600; font-size: 12.5px;
+    background: var(--card); cursor: pointer; font-weight: 600; font-size: 0.925926rem;
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   }
   .btn:hover { border-color: var(--accent); }
@@ -75,16 +77,16 @@
   .btn-primary:hover { filter: brightness(1.06); }
   .btn-danger { border-color: var(--err); color: var(--err); }
   .btn-danger:hover { background: var(--err); color: #fff; }
-  .btn-sm { padding: 4px 8px; font-size: 11.5px; }
+  .btn-sm { padding: 4px 8px; font-size: 0.851852rem; }
   .btn-icon {
-    background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 13px;
+    background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 0.962963rem;
     padding: 2px 5px; border-radius: 3px; line-height: 1;
   }
   .btn-icon:hover { color: var(--err); background: var(--input); }
 
   .input, select, textarea {
     width: 100%; background: var(--input); border: 1px solid var(--border);
-    border-radius: 4px; padding: 7px 9px; font-size: 12.5px; outline: none;
+    border-radius: 4px; padding: 7px 9px; font-size: 0.925926rem; outline: none;
   }
   .input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 
@@ -95,16 +97,16 @@
   }
   .session-item:hover { background: var(--card); }
   .session-item.active { background: var(--card); border-color: var(--accent); }
-  .session-title { font-weight: 600; font-size: 12.5px; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .session-title { font-weight: 600; font-size: 0.925926rem; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
   .session-title span.sname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .session-meta { font-size: 11px; color: var(--muted); font-family: var(--mono); display: flex; justify-content: space-between; }
+  .session-meta { font-size: 0.814815rem; color: var(--muted); font-family: var(--mono); display: flex; justify-content: space-between; }
   .session-actions { display: flex; gap: 5px; margin-top: 5px; }
 
   .sidebar-footer {
     border-top: 1px solid var(--border); padding-top: 10px;
     display: flex; flex-direction: column; gap: 8px;
   }
-  .sidebar-footer .field label { font-size: 11px; color: var(--muted); font-weight: 600; }
+  .sidebar-footer .field label { font-size: 0.814815rem; color: var(--muted); font-weight: 600; }
 
   .main { display: flex; flex-direction: column; min-height: 0; overflow: hidden; position: relative; }
   .studio-grid { display: grid; grid-template-columns: minmax(340px, 0.78fr) minmax(0, 1.22fr); flex: 1; min-height: 0; }
@@ -120,7 +122,7 @@
   .stepper > .btn { flex-shrink: 0; white-space: nowrap; }
   .step-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
   .step-tab {
-    padding: 10px 12px; font-size: 12px; font-weight: 600; color: var(--muted);
+    padding: 10px 12px; font-size: 0.888889rem; font-weight: 600; color: var(--muted);
     border-bottom: 2px solid transparent; cursor: pointer; background: none; border-top: 0; border-left: 0; border-right: 0;
   }
   .step-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
@@ -130,17 +132,17 @@
     background: var(--card); border: 1px solid var(--border); border-radius: 5px; padding: var(--pad);
     display: flex; flex-direction: column; gap: 10px;
   }
-  .card-title { font-weight: 700; font-size: 13px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-  .muted { color: var(--muted); font-size: 12px; }
+  .card-title { font-weight: 700; font-size: 0.962963rem; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .muted { color: var(--muted); font-size: 0.888889rem; }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .field { display: flex; flex-direction: column; gap: 5px; }
-  .field label { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+  .field label { font-size: 0.851852rem; color: var(--muted); font-weight: 600; }
   .ai-settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: start; }
   .ai-settings-column { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .chip {
     padding: 4px 9px; border-radius: 3px; border: 1px solid var(--border); background: var(--input);
-    font-size: 11.5px; cursor: pointer; color: var(--muted);
+    font-size: 0.851852rem; cursor: pointer; color: var(--muted);
   }
   .chip:hover { border-color: var(--accent); color: var(--text); }
   .chip:disabled { opacity: 0.4; cursor: not-allowed; }
@@ -153,10 +155,11 @@
 
   .chat-dock {
     border-top: 1px solid var(--border); background: var(--panel);
-    display: flex; flex-direction: column; max-height: 225px; min-height: 145px;
+    display: flex; flex-direction: column; height: 225px; max-height: 70vh; min-height: 145px;
+    resize: vertical; overflow: auto;
   }
   .chat-log { flex: 1; overflow-y: auto; padding: 10px var(--pad); display: flex; flex-direction: column; gap: 8px; }
-  .msg { padding: 7px 10px; border-radius: 4px; font-size: 12px; line-height: 1.45; border: 1px solid var(--border); white-space: pre-wrap; }
+  .msg { padding: 7px 10px; border-radius: 4px; font-size: 0.888889rem; line-height: 1.45; border: 1px solid var(--border); white-space: pre-wrap; }
   .msg.user { background: var(--card); align-self: flex-end; max-width: 88%; border-left: 3px solid var(--accent); }
   .msg.ai { background: var(--input); align-self: flex-start; max-width: 92%; }
   .chat-bar { display: flex; gap: 8px; padding: 8px var(--pad); border-top: 1px solid var(--border); }
@@ -171,21 +174,21 @@
   #activePathLabel { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .code-box {
     flex: 1; min-height: 0; width: 100%; border: 0; resize: none; padding: 12px;
-    background: var(--input); color: var(--text); font-family: var(--mono); font-size: 12px; line-height: 1.5; outline: none;
+    background: var(--input); color: var(--text); font-family: var(--mono); font-size: 0.888889rem; line-height: 1.5; outline: none;
   }
   .lint-panel {
     flex: 1; min-height: 0; padding: 10px 12px; overflow-y: auto;
     display: flex; flex-direction: column; gap: 6px; background: var(--panel);
   }
-  .lint-item { font-size: 11.5px; display: flex; gap: 8px; align-items: flex-start; font-family: var(--mono); line-height: 1.4; overflow-wrap: anywhere; }
+  .lint-item { font-size: 0.851852rem; display: flex; gap: 8px; align-items: flex-start; font-family: var(--mono); line-height: 1.4; overflow-wrap: anywhere; }
   .lint-link { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-align: left; text-decoration: underline; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
   .lint-actions .refine-progress { width: 100%; margin: 0; }
   .lint-actions { border-top: 1px solid var(--border); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
-  .lint-actions details { color: var(--muted); font-size: 12px; max-height: 120px; overflow-y: auto; overflow-wrap: anywhere; }
+  .lint-actions details { color: var(--muted); font-size: 0.888889rem; max-height: 120px; overflow-y: auto; overflow-wrap: anywhere; }
   .lint-actions summary { cursor: pointer; color: var(--text); font-weight: 600; }
-  .lint-status { color: var(--muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+  .lint-status { color: var(--muted); font-size: 0.888889rem; line-height: 1.4; overflow-wrap: anywhere; }
   .lint-status[data-state="error"] { color: var(--err); }
-  .badge { padding: 1px 6px; border-radius: 3px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; flex-shrink: 0; }
+  .badge { padding: 1px 6px; border-radius: 3px; font-size: 0.777778rem; font-weight: 700; text-transform: uppercase; flex-shrink: 0; }
   .ai-test-status { min-width: 0; max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; text-transform: none; flex-shrink: 1; }
   .ai-model-field, .ai-model-select { min-width: 0; }
   .ai-model-status { overflow-wrap: anywhere; }
@@ -197,12 +200,12 @@
     display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 12px; border-top: 1px solid var(--border); background: var(--card);
   }
 
-  .check-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; }
+  .check-row { display: flex; align-items: center; gap: 8px; font-size: 0.925926rem; cursor: pointer; }
   .check-row input { width: auto; accent-color: var(--accent); }
   .tip {
     display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%;
     border: 1px solid var(--border); background: var(--input); color: var(--muted);
-    font-size: 10.5px; font-weight: 700; cursor: help; flex-shrink: 0;
+    font-size: 0.777778rem; font-weight: 700; cursor: help; flex-shrink: 0;
   }
   .tip:hover { border-color: var(--accent); color: var(--accent); }
 
@@ -217,7 +220,7 @@
     display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
     gap: 8px 16px; padding-top: 10px;
   }
-  .setup-guide { font-size: 12px; line-height: 1.5; color: var(--muted); }
+  .setup-guide { font-size: 0.888889rem; line-height: 1.5; color: var(--muted); }
   .setup-guide a, .setup-guide a:visited {
     color: var(--text); font-weight: 600; text-decoration: underline;
     text-decoration-color: var(--muted); text-underline-offset: 3px;
@@ -240,10 +243,10 @@
   }
 
   .hidden { display: none !important; }
-  pre.mini { margin: 0; padding: 10px; background: var(--input); border: 1px solid var(--border); border-radius: 4px; font-family: var(--mono); font-size: 11.5px; overflow-x: auto; white-space: pre-wrap; }
-  table.scan { width: 100%; border-collapse: collapse; font-size: 12px; font-family: var(--mono); }
+  pre.mini { margin: 0; padding: 10px; background: var(--input); border: 1px solid var(--border); border-radius: 4px; font-family: var(--mono); font-size: 0.851852rem; overflow-x: auto; white-space: pre-wrap; }
+  table.scan { width: 100%; border-collapse: collapse; font-size: 0.888889rem; font-family: var(--mono); }
   table.scan th, table.scan td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
-  table.scan th { color: var(--muted); font-family: var(--sans); font-size: 11px; text-transform: uppercase; }
+  table.scan th { color: var(--muted); font-family: var(--sans); font-size: 0.814815rem; text-transform: uppercase; }
 
   .modal-backdrop {
     position: fixed; inset: 0; background: rgba(0,0,0,0.62); display: grid; place-items: center; z-index: 50;
@@ -255,7 +258,7 @@
   .toast {
     position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); padding: 9px 14px; border-radius: 4px;
     max-width: min(440px, 90vw); overflow-wrap: anywhere; pointer-events: none;
-    background: var(--card); border: 1px solid var(--accent); font-size: 12.5px; z-index: 60;
+    background: var(--card); border: 1px solid var(--accent); font-size: 0.925926rem; z-index: 60;
     box-shadow: 0 4px 18px rgba(0,0,0,0.35);
   }
   .confirm-dialog {
@@ -264,6 +267,8 @@
   }
   .confirm-dialog:not([open]) { display: none; }
   .confirm-dialog::backdrop { background: rgba(0,0,0,0.62); }
+  .confirm-dialog.review { width: 760px; }
+  .review-yaml { width: 100%; min-height: 180px; max-height: 50vh; resize: vertical; }
 </style>
 </head>
 <body data-theme="amber" data-density="comfortable">
@@ -274,9 +279,9 @@
       <span id="brandTitle">Playbook Studio</span>
     </button>
     <div style="display:flex;align-items:center;gap:8px;">
-      <button class="pill" id="topSemHealth" onclick="openServiceHealthModal('semaphore')" title="Click for Semaphore health, updates &amp; recovery" style="cursor:pointer;background:transparent;">Sem: <strong id="topSemHealthVal">—</strong><span class="badge b-warn hidden" id="topSemUpdateBadge" style="margin-left:5px;padding:1px 5px;font-size:10px;">↑ Update</span></button>
-      <button class="pill" id="topGitHealth" onclick="openServiceHealthModal('gitea')" title="Click for Gitea health, updates &amp; recovery" style="cursor:pointer;background:transparent;">Gitea: <strong id="topGitHealthVal">—</strong><span class="badge b-warn hidden" id="topGitUpdateBadge" style="margin-left:5px;padding:1px 5px;font-size:10px;">↑ Update</span></button>
-      <button class="btn btn-sm" id="btnTopCheckUpdates" onclick="checkServicesUpdates(true)" title="Check GitHub for newer Semaphore &amp; Gitea releases now" style="padding:3px 8px;font-size:11px;">Check Updates</button>
+      <button class="pill" id="topSemHealth" onclick="openServiceHealthModal('semaphore')" title="Click for Semaphore health, updates &amp; recovery" style="cursor:pointer;background:transparent;">Sem: <strong id="topSemHealthVal">—</strong><span class="badge b-warn hidden" id="topSemUpdateBadge" style="margin-left:5px;padding:1px 5px;font-size:0.740741rem;">↑ Update</span></button>
+      <button class="pill" id="topGitHealth" onclick="openServiceHealthModal('gitea')" title="Click for Gitea health, updates &amp; recovery" style="cursor:pointer;background:transparent;">Gitea: <strong id="topGitHealthVal">—</strong><span class="badge b-warn hidden" id="topGitUpdateBadge" style="margin-left:5px;padding:1px 5px;font-size:0.740741rem;">↑ Update</span></button>
+      <button class="btn btn-sm" id="btnTopCheckUpdates" onclick="checkServicesUpdates(true)" title="Check GitHub for newer Semaphore &amp; Gitea releases now" style="padding:3px 8px;font-size:0.814815rem;">Check Updates</button>
       <button class="btn btn-sm hidden" id="studioUpdateBadge" onclick="switchView('settings')" title="A Playbook Studio update is available">Studio Update</button>
       <span class="pill">Mode: <strong id="topModeLabel">Hold my hands</strong></span>
       <span class="pill">AI: <strong id="topAiLabel">OpenAI-Compatible</strong></span>
@@ -311,7 +316,7 @@
       <!-- 0. BLANK -->
       <div id="view-blank" class="empty-state hidden">
         <div class="empty-card">
-          <div class="card-title" style="font-size:16px;">No Playbook Open</div>
+          <div class="card-title" style="font-size:1.185185rem;">No Playbook Open</div>
           <div class="muted">Select a saved playbook on the left, start a new draft, or open Getting Started to configure Semaphore, Gitea/GitHub, and your AI provider.</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
             <button class="btn btn-primary" onclick="newPlaybook()">+ New Playbook</button>
@@ -550,7 +555,7 @@
                 <div class="field">
                   <label style="display:flex;justify-content:space-between;align-items:center;">
                     <span>API Key / Token <span class="muted" id="aiKeyStatus"></span></span>
-                    <button type="button" class="btn btn-sm" id="openWebUiKeyGuideBtn" onclick="document.getElementById('openWebUiKeyModal').classList.remove('hidden')" style="padding:2px 8px;font-size:11px;">Open WebUI Key Steps</button>
+                    <button type="button" class="btn btn-sm" id="openWebUiKeyGuideBtn" onclick="document.getElementById('openWebUiKeyModal').classList.remove('hidden')" style="padding:2px 8px;font-size:0.814815rem;">Open WebUI Key Steps</button>
                   </label>
                   <input class="input" type="password" id="setAiKey" placeholder="sk-... (or 'ollama' for direct Ollama)" oninput="markUnsaved(); invalidateAiModels()" />
                 </div>
@@ -601,7 +606,7 @@
                 <div class="field">
                   <label>Default Ansible SSH User</label>
                   <input class="input" id="setAnsibleUser" value="ansible" oninput="markUnsaved()" />
-                  <div class="muted" style="font-size:11px;margin-top:3px;">Defaults to <code>ansible</code> (automatically created with sudo &amp; your default SSH key on newly deployed LXCs).</div>
+                  <div class="muted" style="font-size:0.814815rem;margin-top:3px;">Defaults to <code>ansible</code> (automatically created with sudo &amp; your default SSH key on newly deployed LXCs).</div>
                 </div>
                 <div class="field">
                   <label>Default SSH Port</label>
@@ -636,7 +641,7 @@
                   <button class="btn btn-sm" onclick="copyDefaultPublicKey()">Copy Public Key</button>
                   <button class="btn btn-sm" onclick="openSshKeyRecoveryModal()">Recover Private Key</button>
                 </div>
-                <div class="muted" style="font-size:11px;margin-top:4px;">Stored encrypted in Playbook Studio. Anyone with access to the recovery API can retrieve this key.</div>
+                <div class="muted" style="font-size:0.814815rem;margin-top:4px;">Stored encrypted in Playbook Studio. Anyone with access to the recovery API can retrieve this key.</div>
               </div>
             </div>
 
@@ -712,6 +717,15 @@
                   <select id="setDensity" onchange="applyAppearance(true)">
                     <option value="comfortable">Comfortable</option>
                     <option value="compact">Compact</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="setFontScale">Font Size</label>
+                  <select id="setFontScale" onchange="applyFontScale(true)">
+                    <option value="100">Default</option>
+                    <option value="115">Larger (115%)</option>
+                    <option value="130">Large (130%)</option>
+                    <option value="145">Extra large (145%)</option>
                   </select>
                 </div>
               </div>
@@ -813,11 +827,11 @@
     <div class="muted">This key is stored encrypted in Playbook Studio. Anyone with access to the recovery API can retrieve it.</div>
     <div class="field">
       <label>Public Key (add to target <code>~/.ssh/authorized_keys</code>)</label>
-      <textarea class="input" id="recPubKey" rows="2" readonly style="font-family:monospace;font-size:11px;"></textarea>
+      <textarea class="input" id="recPubKey" rows="2" readonly style="font-family:monospace;font-size:0.814815rem;"></textarea>
     </div>
     <div class="field">
       <label>Private Key (Ed25519)</label>
-      <textarea class="input" id="recPrivKey" rows="7" readonly style="font-family:monospace;font-size:11px;"></textarea>
+      <textarea class="input" id="recPrivKey" rows="7" readonly style="font-family:monospace;font-size:0.814815rem;"></textarea>
     </div>
     <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
       <button class="btn" onclick="copyRecoveredKey('recPubKey', 'Public key')">Copy Public Key</button>
@@ -885,10 +899,10 @@
     <span id="wizTourTitle">Step 1 of 6</span>
     <button class="btn btn-sm" onclick="dismissWizardTutorial()">Skip / Close</button>
   </div>
-  <div id="wizTourBody" style="font-size:12.5px;line-height:1.5;color:var(--text);"></div>
+  <div id="wizTourBody" style="font-size:0.925926rem;line-height:1.5;color:var(--text);"></div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:8px;">
     <button class="btn btn-sm" id="wizTourBack" onclick="stepWizardTour(-1)">← Back</button>
-    <span class="muted" style="font-size:11px;">Fill in the highlighted section or click Next</span>
+    <span class="muted" style="font-size:0.814815rem;">Fill in the highlighted section or click Next</span>
     <button class="btn btn-sm btn-primary" id="wizTourNext" onclick="stepWizardTour(1)">Next →</button>
   </div>
 </div>
@@ -896,7 +910,7 @@
 <div id="openWebUiKeyModal" class="modal-backdrop hidden">
   <div class="modal" style="max-width:560px;width:92%;">
     <div class="card-title">How to Get an Open WebUI API Key</div>
-    <div style="font-size:13px;line-height:1.55;display:flex;flex-direction:column;gap:8px;">
+    <div style="font-size:0.962963rem;line-height:1.55;display:flex;flex-direction:column;gap:8px;">
       <div><strong>1. Enable API Keys (Admin):</strong> In Open WebUI's admin <strong>Settings → Authentication</strong>, turn <strong>API Keys</strong> on and save.</div>
       <div><strong>2. Grant permission if needed:</strong> For a non-admin account, an administrator must enable the <strong>API Keys</strong> feature permission for its group under <strong>Settings → Groups</strong>.</div>
       <div><strong>3. Find or create a key:</strong> Click your profile icon → <strong>Settings → Profile</strong>, then click <strong>Show</strong> beside <strong>Secrets</strong>. Use a previously saved key, or select <strong>Create new secret key</strong> and copy it when shown. Later, only a partial hint is visible.</div>
@@ -914,9 +928,17 @@
 <dialog id="confirmDialog" class="modal confirm-dialog" aria-labelledby="confirmDialogTitle" aria-describedby="confirmDialogMessage">
   <div class="card-title" id="confirmDialogTitle">Confirm</div>
   <div id="confirmDialogMessage" style="white-space:pre-wrap;overflow-wrap:anywhere;"></div>
+  <div id="confirmReview" class="hidden">
+    <strong>AI explanation (not independently verified)</strong>
+    <div id="confirmReviewExplanation" style="white-space:pre-wrap;overflow-wrap:anywhere;"></div>
+    <details id="confirmReviewYaml">
+      <summary>Inspect proposed YAML</summary>
+      <textarea id="confirmReviewYamlText" class="input review-yaml" readonly spellcheck="false" aria-label="Proposed playbook YAML"></textarea>
+    </details>
+  </div>
   <form method="dialog" style="display:flex;gap:8px;justify-content:flex-end;">
     <button class="btn" value="cancel" autofocus>Cancel</button>
-    <button class="btn btn-primary" value="confirm">Confirm</button>
+    <button class="btn btn-primary" id="confirmDialogAccept" value="confirm">Confirm</button>
   </form>
 </dialog>
 
@@ -1018,10 +1040,16 @@ function toast(msg) {
   clearTimeout(window._toastTimer);
   window._toastTimer = setTimeout(() => el.classList.add("hidden"), 3200);
 }
-function confirmAction(message) {
+function confirmAction(message, review = null) {
   const dialog = document.getElementById("confirmDialog");
   if (dialog.open) return Promise.resolve(false);
   document.getElementById("confirmDialogMessage").textContent = message;
+  document.getElementById("confirmReview").classList.toggle("hidden", !review);
+  dialog.classList.toggle("review", !!review);
+  document.getElementById("confirmReviewExplanation").textContent = review?.explanation || "The AI did not provide an explanation. Inspect the proposed YAML before applying.";
+  document.getElementById("confirmReviewYamlText").value = review?.yaml || "";
+  document.getElementById("confirmReviewYaml").open = false;
+  document.getElementById("confirmDialogAccept").textContent = review ? "Apply changes" : "Confirm";
   dialog.returnValue = "";
   return new Promise(resolve => {
     dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"), { once: true });
@@ -1137,6 +1165,8 @@ function loadSettingsToUi(s, restoreWizard = true) {
   document.getElementById("setTitle").value = s.title || "Playbook Studio";
   document.getElementById("setTheme").value = s.theme || "amber";
   document.getElementById("setDensity").value = s.density || "comfortable";
+  document.getElementById("setFontScale").value = s.font_scale ?? 100;
+  applyFontScale(false);
   document.getElementById("setAccent").value = s.accent || "#e09132";
   document.getElementById("sideMode").value = s.mode || "hold-hands";
   document.getElementById("wizMode").value = s.mode || "hold-hands";
@@ -1780,6 +1810,7 @@ function renderStep() {
         <label class="check-row"><input type="checkbox" ${sp.autoReboot ? "checked" : ""} onchange="toggleSpec('autoReboot', this.checked)" /> Auto-reboot hosts when required (keep Proxmox hypervisors manual) <span class="tip" title="Reboots VMs/containers automatically while leaving hypervisors manual.">?</span></label>
         <label class="check-row"><input type="checkbox" ${sp.behindCloudflare ? "checked" : ""} onchange="toggleSpec('behindCloudflare', this.checked)" /> Endpoint behind Cloudflare Tunnel <span class="tip" title="Adds custom User-Agent header so Cloudflare does not block Python requests with 403.">?</span></label>
         <label class="check-row"><input type="checkbox" ${sp.summaryNotify ? "checked" : ""} onchange="toggleSpec('summaryNotify', this.checked)" /> Send single combined notification summary <span class="tip" title="Posts one combined summary card from localhost instead of one alert per host.">?</span></label>
+        <div class="muted">Generate sends the current YAML to your configured AI provider. Review it for sensitive information first.</div>
         <div id="generationError" role="alert" class="hidden" style="color:var(--err);margin:10px 0;"></div>
         <details id="generationResponseBox" class="hidden">
           <summary>Show AI response</summary>
@@ -1853,6 +1884,7 @@ async function generatePlaybookAi() {
   const error = document.getElementById("generationError");
   const responseBox = document.getElementById("generationResponseBox");
   const responseText = document.getElementById("generationResponse");
+  const yaml = s.yaml;
   error.classList.add("hidden");
   error.textContent = "";
   responseBox.classList.add("hidden");
@@ -1868,11 +1900,16 @@ async function generatePlaybookAi() {
       signal: controller.signal,
       body: JSON.stringify({
         idea: s.idea, target: s.target, path: s.path,
-        specifics: s.specifics, detected_hosts: s.detected_hosts || []
+        specifics: s.specifics, detected_hosts: s.detected_hosts || [], current_yaml: yaml
       })
     });
     if (controller.signal.aborted) return;
     if (typeof res.yaml !== "string" || !res.yaml.trim()) throw new Error("AI response did not contain playbook YAML.");
+    if (activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed; generation was not applied."); return; }
+    stop.classList.add("hidden");
+    topStop.classList.add("hidden");
+    if (!await confirmAction("Review the proposed playbook before replacing the current YAML. The explanation may omit changes; inspect the YAML before applying.", { explanation: res.summary, yaml: res.yaml })) return;
+    if (controller.signal.aborted || activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed or generation stopped; generation was not applied."); return; }
     s.yaml = res.yaml;
     if (res.prerequisites) s.prerequisites = res.prerequisites;
     s.chat.push({ role: "ai", text: res.summary || "Generated playbook from Step 1 & Step 2." });
@@ -2061,7 +2098,7 @@ async function sendChat() {
     setRefineProgress("");
     if (typeof res.yaml !== "string" || !res.yaml.trim()) throw new Error("AI response did not contain playbook YAML.");
     if (activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed; refinement was not applied."); return; }
-    if (!await confirmAction("AI refinement is ready. Update the playbook YAML?")) {
+    if (!await confirmAction("Review the proposed refinement before replacing the current YAML. The explanation may omit changes; inspect the YAML before applying.", { explanation: res.reply, yaml: res.yaml })) {
       s.chat.push({ role: "ai", text: "Refinement was not applied." });
       return;
     }
@@ -2117,7 +2154,7 @@ async function refineLintFindings() {
       return;
     }
     setLintRefineStatus("AI refinement is ready. Confirm whether to update the playbook YAML.");
-    if (!await confirmAction("AI refinement is ready. Update the playbook YAML?")) {
+    if (!await confirmAction("Review the proposed refinement before replacing the current YAML. The explanation may omit changes; inspect the YAML before applying.", { explanation: res.reply, yaml: res.yaml })) {
       setLintRefineStatus("Refinement not applied. The playbook and remembered rules are unchanged.");
       return;
     }
@@ -2749,7 +2786,7 @@ function openServiceHealthModal(svc) {
         <strong>Software Version &amp; Updates</strong>
         ${updBadge}
       </div>
-      <div class="muted" style="font-size:12px;">Installed: <code>${esc(curVer)}</code> · Latest Release: <code>${esc(latVer)}</code></div>
+      <div class="muted" style="font-size:0.888889rem;">Installed: <code>${esc(curVer)}</code> · Latest Release: <code>${esc(latVer)}</code></div>
       <div class="row">
         <div class="field">
           <label>Auto-Update Schedule</label>
@@ -3724,6 +3761,7 @@ async function persistSettings(silent = false, completeOnboarding = false) {
     title: document.getElementById("setTitle").value || "Playbook Studio",
     theme: document.getElementById("setTheme").value,
     density: document.getElementById("setDensity").value,
+    font_scale: Number(document.getElementById("setFontScale").value),
     accent: document.getElementById("setAccent").value,
     mode: document.getElementById("sideMode").value,
     ansible_user: document.getElementById("setAnsibleUser").value || "root",
@@ -3842,6 +3880,17 @@ async function ensureGiteaRepoFromUi() {
     toast(res.message || ("Repo ready: " + res.repo_url));
   } catch (e) {
     toast("Repo setup failed: " + e.message);
+  }
+}
+
+async function applyFontScale(autoSave = false) {
+  const scale = Number(document.getElementById("setFontScale").value);
+  document.documentElement.style.fontSize = `${13.5 * scale / 100}px`;
+  if (autoSave) {
+    try {
+      await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ font_scale: scale }) });
+      cachedSettingsMeta.font_scale = scale;
+    } catch (e) { toast("Font size save failed: " + e.message); }
   }
 }
 

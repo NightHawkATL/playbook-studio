@@ -172,6 +172,22 @@ test("centered confirmation resolves only on confirm and blocks overlapping prom
   assert.equal(await cancelled, false);
 });
 
+test("review displays the explanation and proposed YAML as text before approval", async () => {
+  const dialog = element("confirmDialog");
+  let onClose;
+  dialog.addEventListener = (_type, callback) => { onClose = callback; };
+  dialog.showModal = () => { dialog.open = true; };
+  const pending = context.confirmAction("Review", { explanation: "<b>Changed</b>", yaml: "<script>unsafe</script>" });
+  assert.equal(element("confirmReviewExplanation").textContent, "<b>Changed</b>");
+  assert.equal(element("confirmReviewYamlText").value, "<script>unsafe</script>");
+  assert.equal(element("confirmReview").classList.hidden, false);
+  assert.equal(element("confirmDialogAccept").textContent, "Apply changes");
+  dialog.open = false;
+  dialog.returnValue = "cancel";
+  onClose();
+  assert.equal(await pending, false);
+});
+
 test("declining the centered unsaved-settings confirmation preserves edits", async () => {
   const originalConfirm = context.confirmAction;
   const originalLoad = context.loadSettingsToUi;
@@ -688,6 +704,7 @@ test("generation displays a persistent error for missing YAML and updates the pr
     renderChat = () => {};
     setStep = n => { activeStep = n; };
     saveCurrentSession = async () => true;
+    confirmAction = async () => true;
     apiJson = async () => ({});
   `, context);
   await context.generatePlaybookAi();
@@ -700,6 +717,48 @@ test("generation displays a persistent error for missing YAML and updates the pr
   assert.equal(element("yamlEditor").value, "- hosts: all\n  tasks: []\n");
   assert.equal(vm.runInContext("activeStep", context), 3);
   assert.equal(element("generationError").classList.hidden, true);
+});
+
+test("generation sends existing YAML for review and never replaces it after cancellation or edits", async () => {
+  vm.runInContext(`
+    draftSession = { id: "generation-review", yaml: "existing variables", idea: "test", target: "all", path: "test.yml", specifics: {}, chat: [] };
+    activeId = "generation-review";
+  `, context);
+  let body, reviewed;
+  context.apiJson = async (_url, opts) => {
+    body = JSON.parse(opts.body);
+    return { yaml: "proposed YAML", summary: "Changed a task" };
+  };
+  context.confirmAction = async (_message, review) => { reviewed = review; return false; };
+  await context.generatePlaybookAi();
+  assert.equal(body.current_yaml, "existing variables");
+  assert.equal(reviewed.explanation, "Changed a task");
+  assert.equal(reviewed.yaml, "proposed YAML");
+  assert.equal(vm.runInContext("draftSession.yaml", context), "existing variables");
+
+  context.confirmAction = async () => {
+    vm.runInContext('draftSession.yaml = "manual edit";', context);
+    return true;
+  };
+  await context.generatePlaybookAi();
+  assert.equal(vm.runInContext("draftSession.yaml", context), "manual edit");
+});
+
+test("generation does not overwrite edits made while the AI is working", async () => {
+  vm.runInContext(`
+    draftSession = { id: "generation-race", yaml: "original", idea: "test", target: "all", path: "test.yml", specifics: {}, chat: [] };
+    activeId = "generation-race";
+  `, context);
+  let resolve;
+  context.apiJson = () => new Promise(done => { resolve = done; });
+  let reviewed = false;
+  context.confirmAction = async () => { reviewed = true; return true; };
+  const pending = context.generatePlaybookAi();
+  vm.runInContext('draftSession.yaml = "manual edit";', context);
+  resolve({ yaml: "AI result" });
+  await pending;
+  assert.equal(vm.runInContext("draftSession.yaml", context), "manual edit");
+  assert.equal(reviewed, false);
 });
 
 test("the stop button cancels an active generation", async () => {
@@ -824,11 +883,44 @@ test("manual refinement sends compatible prior chat roles without duplicating th
     body = JSON.parse(opts.body);
     return { yaml: "updated", reply: "Done" };
   };
-  context.confirmAction = async () => true;
+  context.confirmAction = async (_message, review) => {
+    assert.equal(review.explanation, "Done");
+    assert.equal(review.yaml, "updated");
+    assert.equal(vm.runInContext("draftSession.yaml", context), "old");
+    return true;
+  };
   await context.sendChat();
   assert.deepEqual(body.history, [{ role: "assistant", content: "Earlier reply" }]);
   assert.equal(body.message, "Fix it");
   assert.equal(vm.runInContext("draftSession.yaml", context), "updated");
+});
+
+test("manual refinement does not overwrite edits made during review", async () => {
+  vm.runInContext('draftSession = { id: "chat-race", yaml: "original", chat: [] }; activeId = "chat-race";', context);
+  element("chatInput").value = "Refine";
+  context.apiJson = async () => ({ yaml: "AI result", reply: "Changed a task" });
+  context.confirmAction = async () => {
+    vm.runInContext('draftSession.yaml = "manual edit";', context);
+    return true;
+  };
+  await context.sendChat();
+  assert.equal(vm.runInContext("draftSession.yaml", context), "manual edit");
+});
+
+test("font size changes the root scale and is saved", async () => {
+  const oldRoot = context.document.documentElement;
+  context.document.documentElement = { style: {} };
+  vm.runInContext("cachedSettingsMeta = {}", context);
+  element("setFontScale").value = "130";
+  let body;
+  context.apiJson = async (_url, opts) => { body = JSON.parse(opts.body); return { saved: true }; };
+  try {
+    await context.applyFontScale(true);
+    assert.equal(context.document.documentElement.style.fontSize, "17.55px");
+    assert.deepEqual(body, { font_scale: 130 });
+  } finally {
+    context.document.documentElement = oldRoot;
+  }
 });
 
 test("older lint responses do not replace findings for the current YAML", async () => {
