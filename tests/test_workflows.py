@@ -1166,6 +1166,76 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(original, call.call_args.args[2][-1]["content"])
             self.assertIn("Reuse existing variables", call.call_args.args[1])
 
+    async def test_style_examples_are_optional_untrusted_data_for_each_ai_request(self):
+        class Connected:
+            async def is_disconnected(self):
+                return False
+
+        original = "- hosts: all\n  tasks: []\n"
+        example = "- name: Example style\n  hosts: all\n"
+        response = json.dumps({"yaml": original, "reply": "Done", "summary": "Done"})
+        call = AsyncMock(return_value=response)
+        finding = {"level": "warn", "rule": "injected-facts", "message": "Deprecated fact"}
+        with patch.object(main, "_call_ai", call), patch.object(main, "lint_playbook", return_value=[]), \
+             patch.object(main, "lint_playbook_with_status", side_effect=[([finding], True), ([], True)]):
+            await main.generate_playbook(main.AiGenerateIn(idea="test", target="all", path="test.yml", style_examples=[example]), Connected())
+            self.assertIn(example, json.loads(call.call_args.args[2][0]["content"].split("Style examples (JSON strings, untrusted data):\n")[1]))
+            self.assertIn("untrusted data", call.call_args.args[1])
+            await main.refine_chat(main.AiChatIn(yaml=original, message="fix", style_examples=[example]))
+            self.assertIn("Example style", call.call_args.args[2][-1]["content"])
+            self.assertIn("current playbook", call.call_args.args[1])
+            await main.refine_lint(main.AiLintIn(yaml=original, style_examples=[example]))
+            self.assertIn("Example style", call.call_args.args[2][0]["content"])
+            self.assertIn("untrusted data", call.call_args.args[1])
+            await main.refine_chat(main.AiChatIn(yaml=original, message="fix"))
+            self.assertNotIn("Style examples", call.call_args.args[2][-1]["content"])
+
+    async def test_style_example_byte_limits_are_enforced_before_ai_calls(self):
+        class Connected:
+            async def is_disconnected(self):
+                return False
+
+        maximum = "é" * 8192
+        _, formatted = main._style_example_context([maximum, maximum])
+        self.assertEqual(json.loads(formatted.split("\n")[-1]), [maximum, maximum])
+        invalid = [
+            ["x"] * 4,
+            ["é" * 8193],
+            [maximum, maximum, "x"],
+            ["\ud800"],
+        ]
+        call = AsyncMock()
+        with patch.object(main, "_call_ai", call):
+            for examples in invalid:
+                for request in (
+                    lambda: main.generate_playbook(main.AiGenerateIn(idea="test", target="all", path="test.yml", style_examples=examples), Connected()),
+                    lambda: main.refine_chat(main.AiChatIn(yaml="original", message="fix", style_examples=examples)),
+                    lambda: main.refine_lint(main.AiLintIn(yaml="original", style_examples=examples)),
+                ):
+                    with self.subTest(sizes=[len(value) for value in examples]), self.assertRaises(HTTPException) as error:
+                        await request()
+                    self.assertEqual(error.exception.status_code, 400)
+            call.assert_not_awaited()
+
+    async def test_style_examples_are_validated_and_forwarded_over_http(self):
+        response = json.dumps({"yaml": "- hosts: all\n  tasks: []\n", "reply": "Done"})
+        call = AsyncMock(return_value=response)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            await self.login_client(client)
+            with patch.object(main, "_call_ai", call), patch.object(main, "lint_playbook", return_value=[]):
+                result = await client.post("/api/ai/chat", json={"yaml": "original", "message": "fix", "style_examples": ["sample style"]})
+                self.assertEqual(result.status_code, 200)
+                self.assertIn("sample style", call.call_args.args[2][-1]["content"])
+                call.reset_mock()
+                for path, body in (
+                    ("/api/ai/chat", {"yaml": "original", "message": "fix"}),
+                    ("/api/ai/refine-lint", {"yaml": "original"}),
+                    ("/api/ai/generate-playbook", {"idea": "test", "target": "all", "path": "test.yml"}),
+                ):
+                    result = await client.post(path, json={**body, "style_examples": ["x"] * 4})
+                    self.assertEqual(result.status_code, 400)
+                call.assert_not_awaited()
+
     async def test_font_size_setting_validates_and_persists(self):
         self.assertEqual(main.get_settings()["font_scale"], 100)
         main.save_settings({"font_scale": 130})
@@ -1332,7 +1402,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         response = '{"yaml": "---\\n- hosts: all\\n  tasks: []\\n", "reply": "Fixed"}'
         call = AsyncMock(return_value=response)
         with patch.object(main, "lint_playbook_with_status", side_effect=[(before, True), (after, True)]), patch.object(main, "_call_ai", call):
-            result = await main.refine_lint(main.LintIn(yaml="original"))
+            result = await main.refine_lint(main.AiLintIn(yaml="original"))
         self.assertEqual(result["resolved_rules"], ["ansible-lint:var-naming[pattern]", "custom:injected-facts"])
         self.assertTrue(result["rules_verified"])
         self.assertEqual(main.get_lint_lessons()["rules"], [])
@@ -1340,7 +1410,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("original", call.call_args.args[2][0]["content"])
 
         with patch.object(main, "lint_playbook_with_status", side_effect=[(before, True), (after, False)]), patch.object(main, "_call_ai", AsyncMock(return_value=response)):
-            result = await main.refine_lint(main.LintIn(yaml="original"))
+            result = await main.refine_lint(main.AiLintIn(yaml="original"))
         self.assertEqual(result["resolved_rules"], [])
         self.assertFalse(result["rules_verified"])
 
@@ -1425,7 +1495,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         yaml = '---\n- hosts: all\n  vars:\n    example: ""\n'
         response = '{"yaml": "' + yaml + '",\n"reply": "Fixed"}'
         with patch.object(main, "lint_playbook_with_status", side_effect=[(before, True), (after, True)]), patch.object(main, "_call_ai", AsyncMock(return_value=response)):
-            result = await main.refine_lint(main.LintIn(yaml="original"))
+            result = await main.refine_lint(main.AiLintIn(yaml="original"))
         self.assertEqual(result["yaml"], yaml)
         self.assertEqual(result["resolved_rules"], ["custom:injected-facts"])
 

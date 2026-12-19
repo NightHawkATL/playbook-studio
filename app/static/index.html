@@ -941,6 +941,17 @@
     <button class="btn btn-primary" id="confirmDialogAccept" value="confirm">Confirm</button>
   </form>
 </dialog>
+<dialog id="styleExamplesDialog" class="modal confirm-dialog review" aria-labelledby="styleExamplesTitle">
+  <div class="card-title" id="styleExamplesTitle">Optional style examples</div>
+  <div>Choose imported playbooks for this request only. Their full YAML will be sent to your configured AI provider. Review for secrets first. Examples guide style, not behavior, and do not train the model.</div>
+  <div class="muted">Select up to 3 examples, at most 16 KiB each and 32 KiB total. Nothing is selected by default.</div>
+  <div id="styleExamplesList"></div>
+  <div id="styleExamplesError" role="alert" style="color:var(--err);"></div>
+  <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+    <button class="btn" type="button" id="styleExamplesCancel">Cancel request</button>
+    <button class="btn btn-primary" type="button" id="styleExamplesContinue">Continue</button>
+  </div>
+</dialog>
 
 <script>
 const DEFAULT_SEED = [
@@ -1029,6 +1040,7 @@ let hostScanStatus = "";
 let networkScanInProgress = false;
 let hostScanLoading = false;
 let semaphoreSetupApproval = null;
+let styleExampleCandidates = [];
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
@@ -1059,6 +1071,49 @@ function confirmAction(message, review = null) {
 function activeSession() {
   if (draftSession && activeId === draftSession.id) return draftSession;
   return sessions.find(s => s.id === activeId) || null;
+}
+
+function getStyleExampleCandidates(s) {
+  return sessions.filter(item => item.id !== s.id && item.id.startsWith("import-") && typeof item.yaml === "string" && item.yaml.trim())
+    .map(item => ({ name: item.name, path: item.path, yaml: item.yaml }));
+}
+
+function previewStyleExample(details, index) {
+  if (details.open && styleExampleCandidates[index]) details.querySelector("pre").textContent = styleExampleCandidates[index].yaml;
+}
+
+function chooseStyleExamples(candidates) {
+  const dialog = document.getElementById("styleExamplesDialog");
+  if (dialog.open) return Promise.resolve(null);
+  styleExampleCandidates = candidates;
+  const encoder = new TextEncoder();
+  document.getElementById("styleExamplesList").innerHTML = candidates.map((item, index) => `
+    <div class="field" style="margin:8px 0;">
+      <label class="check-row"><input type="checkbox" data-example-index="${index}" /> ${esc(item.name)} (${esc(item.path)}, ${encoder.encode(item.yaml).length} bytes)</label>
+      <details ontoggle="previewStyleExample(this, ${index})"><summary>Preview YAML</summary><pre class="mini"></pre></details>
+    </div>`).join("");
+  const error = document.getElementById("styleExamplesError");
+  error.textContent = "";
+  let selected = null;
+  document.getElementById("styleExamplesCancel").onclick = () => dialog.close();
+  document.getElementById("styleExamplesContinue").onclick = () => {
+    const choices = [...dialog.querySelectorAll("input[data-example-index]:checked")]
+      .map(input => candidates[Number(input.dataset.exampleIndex)].yaml);
+    const sizes = choices.map(yaml => encoder.encode(yaml).length);
+    if (choices.length > 3) { error.textContent = "Select at most 3 examples."; return; }
+    if (sizes.some(size => size > 16 * 1024)) { error.textContent = "Each example must be at most 16 KiB."; return; }
+    if (sizes.reduce((total, size) => total + size, 0) > 32 * 1024) { error.textContent = "Examples must total at most 32 KiB."; return; }
+    selected = choices;
+    dialog.close();
+  };
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => {
+      styleExampleCandidates = [];
+      document.getElementById("styleExamplesList").innerHTML = "";
+      resolve(selected);
+    }, { once: true });
+    dialog.showModal();
+  });
 }
 
 async function apiJson(url, opts = {}) {
@@ -1895,12 +1950,25 @@ async function generatePlaybookAi() {
   stop.classList.remove("hidden");
   topStop.classList.remove("hidden");
   try {
+    let styleExamples = [];
+    const candidates = getStyleExampleCandidates(s);
+    if (candidates.length) {
+      btn.textContent = "Select examples...";
+      stop.classList.add("hidden");
+      topStop.classList.add("hidden");
+      styleExamples = await chooseStyleExamples(candidates);
+      if (styleExamples === null) return;
+      if (controller.signal.aborted || activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed; generation was not started."); return; }
+      btn.textContent = "Generating...";
+      stop.classList.remove("hidden");
+      topStop.classList.remove("hidden");
+    }
     const res = await apiJson("/api/ai/generate-playbook", {
       method: "POST",
       signal: controller.signal,
       body: JSON.stringify({
         idea: s.idea, target: s.target, path: s.path,
-        specifics: s.specifics, detected_hosts: s.detected_hosts || [], current_yaml: yaml
+        specifics: s.specifics, detected_hosts: s.detected_hosts || [], current_yaml: yaml, style_examples: styleExamples
       })
     });
     if (controller.signal.aborted) return;
@@ -2086,14 +2154,22 @@ async function sendChat() {
   const yaml = s.yaml;
   const history = s.chat.filter(m => m.role === "user" || m.role === "ai")
     .map(m => ({ role: m.role === "ai" ? "assistant" : "user", content: m.text }));
-  s.chat.push({ role: "user", text: txt });
-  inp.value = "";
-  renderChat();
-  setRefining(true, "chat");
+  setRefining(true);
   try {
+    let styleExamples = [];
+    const candidates = getStyleExampleCandidates(s);
+    if (candidates.length) {
+      styleExamples = await chooseStyleExamples(candidates);
+      if (styleExamples === null) return;
+      if (activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed; refinement was not started."); return; }
+    }
+    s.chat.push({ role: "user", text: txt });
+    inp.value = "";
+    renderChat();
+    setRefineProgress("chat");
     const res = await apiJson("/api/ai/chat", {
       method: "POST",
-      body: JSON.stringify({ yaml, history, message: txt })
+      body: JSON.stringify({ yaml, history, message: txt, style_examples: styleExamples })
     });
     setRefineProgress("");
     if (typeof res.yaml !== "string" || !res.yaml.trim()) throw new Error("AI response did not contain playbook YAML.");
@@ -2138,14 +2214,30 @@ async function refineLintFindings() {
   if (generationController) { toast("Wait for generation to finish."); return; }
   const yaml = s.yaml;
   const btn = document.getElementById("refineLintBtn");
-  setRefining(true, "lint");
+  setRefining(true);
   btn.textContent = "Refining…";
   btn.ariaBusy = "true";
-  setLintRefineStatus("Checking findings and waiting for the AI. This may take a few minutes.", "busy");
   try {
+    let styleExamples = [];
+    const candidates = getStyleExampleCandidates(s);
+    if (candidates.length) {
+      setLintRefineStatus("Choose optional style examples before refinement.", "busy");
+      styleExamples = await chooseStyleExamples(candidates);
+      if (styleExamples === null) {
+        setLintRefineStatus("Refinement cancelled before sending.");
+        return;
+      }
+      if (activeSession() !== s || s.yaml !== yaml) {
+        setLintRefineStatus("Playbook changed; refinement was not started.", "error");
+        toast("Playbook changed; refinement was not started.");
+        return;
+      }
+    }
+    setRefineProgress("lint");
+    setLintRefineStatus("Checking findings and waiting for the AI. This may take a few minutes.", "busy");
     const res = await apiJson("/api/ai/refine-lint", {
       method: "POST",
-      body: JSON.stringify({ yaml }),
+      body: JSON.stringify({ yaml, style_examples: styleExamples }),
     });
     setRefineProgress("");
     if (activeSession() !== s || s.yaml !== yaml) {
