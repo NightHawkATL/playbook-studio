@@ -1150,6 +1150,32 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["yaml"], "- hosts: all\n  tasks: []\n")
         self.assertEqual(result["summary"], "Done")
 
+    async def test_ai_requests_preserve_existing_playbook_context(self):
+        class Connected:
+            async def is_disconnected(self):
+                return False
+
+        original = "- hosts: all\n  vars:\n    existing_token: keep_me\n  tasks: []\n"
+        response = json.dumps({"yaml": original, "reply": "No changes", "summary": "No changes"})
+        call = AsyncMock(return_value=response)
+        with patch.object(main, "_call_ai", call), patch.object(main, "lint_playbook", return_value=[]):
+            await main.generate_playbook(main.AiGenerateIn(idea="update", target="all", path="test.yml", current_yaml=original), Connected())
+            self.assertIn(original, call.call_args.args[2][0]["content"])
+            self.assertIn("Reuse its variables", call.call_args.args[1])
+            await main.refine_chat(main.AiChatIn(yaml=original, message="fix one task"))
+            self.assertIn(original, call.call_args.args[2][-1]["content"])
+            self.assertIn("Reuse existing variables", call.call_args.args[1])
+
+    async def test_font_size_setting_validates_and_persists(self):
+        self.assertEqual(main.get_settings()["font_scale"], 100)
+        main.save_settings({"font_scale": 130})
+        self.assertEqual(main.get_settings()["font_scale"], 130)
+        self.assertIn("font-size: 18.2px;", main.login_page().body.decode())
+        for value in (0, 999, True, "130"):
+            with self.subTest(value=value), self.assertRaises(HTTPException):
+                main.save_settings({"font_scale": value})
+        self.assertEqual(main.get_settings()["font_scale"], 130)
+
     async def test_generation_reports_provider_timeout(self):
         class Connected:
             async def is_disconnected(self):
