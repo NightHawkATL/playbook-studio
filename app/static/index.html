@@ -180,6 +180,10 @@
     flex: 1; min-height: 0; padding: 10px 12px; overflow-y: auto;
     display: flex; flex-direction: column; gap: 6px; background: var(--panel);
   }
+  .lint-checking { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
+  .lint-spinner { width: 14px; height: 14px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: lint-spin 0.8s linear infinite; }
+  @keyframes lint-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .lint-spinner { animation: none; } }
   .lint-item { font-size: 0.851852rem; display: flex; gap: 8px; align-items: flex-start; font-family: var(--mono); line-height: 1.4; overflow-wrap: anywhere; }
   .lint-link { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-align: left; text-decoration: underline; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
   .lint-actions .refine-progress { width: 100%; margin: 0; }
@@ -347,6 +351,7 @@
 
           <div class="chat-dock">
             <div class="chat-log" id="chatLog"></div>
+            <div class="lint-status hidden" id="chatRefineStatus" role="status" aria-live="polite" style="margin:0 12px 6px;"></div>
             <progress class="refine-progress hidden" id="chatRefineProgress" aria-label="AI refinement in progress"></progress>
             <div class="chat-bar">
               <input class="input" id="chatInput" placeholder="Paste Ansible/Semaphore output or ask for a refinement..." onkeydown="if(event.key==='Enter')sendChat()" />
@@ -374,6 +379,7 @@
           </div>
           <section class="lint-workspace" aria-labelledby="lintHeading">
             <div class="pane-tabs"><strong id="lintHeading">Lint &amp; Refinement</strong></div>
+            <div class="lint-checking muted hidden" id="lintChecking" role="status" aria-live="polite"><span class="lint-spinner" aria-hidden="true"></span>Checking playbook...</div>
             <div class="lint-panel" id="lintPanel"></div>
             <div class="lint-actions">
               <button class="btn btn-sm" id="refineLintBtn" onclick="refineLintFindings()">Refine Lint Findings</button>
@@ -1117,10 +1123,12 @@ function chooseStyleExamples(candidates) {
 }
 
 async function apiJson(url, opts = {}) {
-  const r = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-    ...opts,
+  const { onProgress, ...requestOpts } = opts;
+  const r = await fetch(onProgress ? url + "/stream" : url, {
+    headers: { "Content-Type": "application/json", ...(requestOpts.headers || {}) },
+    ...requestOpts,
   });
+  if (r.ok && onProgress) return readRefinementStream(r, onProgress);
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
     if (r.status === 401 && url !== "/api/auth/login") {
@@ -1135,6 +1143,39 @@ async function apiJson(url, opts = {}) {
     throw error;
   }
   return data;
+}
+
+async function readRefinementStream(response, onProgress) {
+  if (!response.body || !response.headers.get("content-type")?.includes("application/x-ndjson")) {
+    throw new Error("The server returned an invalid refinement stream.");
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "", result, complete = false;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      let end;
+      while ((end = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 1);
+        if (!line) continue;
+        const event = JSON.parse(line);
+        if (event.type === "status" && ["checking", "waiting", "thinking", "receiving", "nonstream", "validating"].includes(event.phase)) onProgress(event.phase);
+        else if (event.type === "error") throw new Error(event.message || "AI refinement failed.");
+        else if (event.type === "result" && result === undefined && event.result && typeof event.result === "object") result = event.result;
+        else throw new Error("The server returned an invalid refinement event.");
+      }
+      if (done) break;
+    }
+    if (buffer.trim() || result === undefined) throw new Error("The refinement stream ended before completion.");
+    complete = true;
+    return result;
+  } finally {
+    if (!complete) await reader.cancel();
+    reader.releaseLock();
+  }
 }
 
 async function signOut() {
@@ -2071,6 +2112,7 @@ function onYamlEdit() {
 async function lintYamlServer(yaml) {
   const session = activeSession();
   const requestId = ++lintRequestId;
+  document.getElementById("lintChecking").classList.remove("hidden");
   try {
     const res = await apiJson("/api/lint", { method: "POST", body: JSON.stringify({ yaml }) });
     if (requestId !== lintRequestId || activeSession() !== session || session?.yaml !== yaml) return;
@@ -2078,6 +2120,8 @@ async function lintYamlServer(yaml) {
   } catch {
     if (requestId !== lintRequestId || activeSession() !== session || session?.yaml !== yaml) return;
     renderLintFindings([{ level: "warn", message: "Backend linter offline — start FastAPI server for full ansible-lint." }]);
+  } finally {
+    if (requestId === lintRequestId) document.getElementById("lintChecking").classList.add("hidden");
   }
 }
 
@@ -2167,9 +2211,11 @@ async function sendChat() {
     inp.value = "";
     renderChat();
     setRefineProgress("chat");
+    setAiRefineStatus("chat", "waiting");
     const res = await apiJson("/api/ai/chat", {
       method: "POST",
-      body: JSON.stringify({ yaml, history, message: txt, style_examples: styleExamples })
+      body: JSON.stringify({ yaml, history, message: txt, style_examples: styleExamples }),
+      onProgress: phase => setAiRefineStatus("chat", phase),
     });
     setRefineProgress("");
     if (typeof res.yaml !== "string" || !res.yaml.trim()) throw new Error("AI response did not contain playbook YAML.");
@@ -2192,6 +2238,7 @@ async function sendChat() {
 }
 
 function setRefineProgress(source) {
+  document.getElementById("chatRefineStatus").classList.toggle("hidden", source !== "chat");
   document.getElementById("chatRefineProgress").classList.toggle("hidden", source !== "chat");
   document.getElementById("lintRefineProgress").classList.toggle("hidden", source !== "lint");
 }
@@ -2206,6 +2253,20 @@ function setLintRefineStatus(message, state = "") {
   const status = document.getElementById("lintRefineStatus");
   status.textContent = message;
   status.dataset.state = state;
+}
+
+function setAiRefineStatus(source, phase) {
+  const messages = {
+    preparing: "Preparing refinement.",
+    checking: "Checking lint findings.",
+    waiting: "Waiting for the AI provider. This may take a few minutes.",
+    thinking: "The provider reports that the model is thinking.",
+    receiving: "Receiving output from the AI provider.",
+    nonstream: "Live status is unavailable; using a standard response.",
+    validating: "Checking the AI response and lint findings.",
+  };
+  if (source === "chat") document.getElementById("chatRefineStatus").textContent = messages[phase];
+  else setLintRefineStatus(messages[phase], "busy");
 }
 
 async function refineLintFindings() {
@@ -2234,10 +2295,11 @@ async function refineLintFindings() {
       }
     }
     setRefineProgress("lint");
-    setLintRefineStatus("Checking findings and waiting for the AI. This may take a few minutes.", "busy");
+    setAiRefineStatus("lint", "preparing");
     const res = await apiJson("/api/ai/refine-lint", {
       method: "POST",
       body: JSON.stringify({ yaml, style_examples: styleExamples }),
+      onProgress: phase => setAiRefineStatus("lint", phase),
     });
     setRefineProgress("");
     if (activeSession() !== s || s.yaml !== yaml) {

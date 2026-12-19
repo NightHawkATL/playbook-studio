@@ -23,6 +23,7 @@ const element = id => elements[id] ||= {
 const context = vm.createContext({
   AbortController,
   TextEncoder,
+  TextDecoder,
   URLSearchParams,
   document: { getElementById: element, querySelectorAll: () => [] },
   window: { addEventListener() {} },
@@ -1042,14 +1043,34 @@ test("older lint responses do not replace findings for the current YAML", async 
   context.renderLintFindings = findings => rendered.push(findings[0].message);
   context.apiJson = () => new Promise(resolve => pending.push(resolve));
   const first = context.lintYamlServer("old");
+  assert.equal(element("lintChecking").classList.hidden, false);
   vm.runInContext('draftSession.yaml = "new";', context);
   const second = context.lintYamlServer("new");
-  pending[1]({ findings: [{ message: "new findings" }] });
-  await second;
   pending[0]({ findings: [{ message: "old findings" }] });
   await first;
+  assert.equal(element("lintChecking").classList.hidden, false);
+  pending[1]({ findings: [{ message: "new findings" }] });
+  await second;
+  assert.equal(element("lintChecking").classList.hidden, true);
   assert.deepEqual(rendered, ["new findings"]);
+  const third = context.lintYamlServer("new");
+  vm.runInContext('draftSession.yaml = "newer";', context);
+  const fourth = context.lintYamlServer("newer");
+  pending[3]({ findings: [{ message: "newer findings" }] });
+  await fourth;
+  pending[2]({ findings: [{ message: "stale findings" }] });
+  await third;
+  assert.equal(element("lintChecking").classList.hidden, true);
+  assert.deepEqual(rendered, ["new findings", "newer findings"]);
   context.renderLintFindings = realRenderLintFindings;
+});
+
+test("lint checking indicator stops when the request fails", async () => {
+  vm.runInContext('draftSession = { id: "lint-error", yaml: "playbook" }; activeId = "lint-error";', context);
+  context.apiJson = async () => { throw new Error("Offline"); };
+  await context.lintYamlServer("playbook");
+  assert.equal(element("lintChecking").classList.hidden, true);
+  assert.match(element("lintPanel").innerHTML, /linter offline/i);
 });
 
 test("lint findings select only current, valid playbook lines", () => {
@@ -1132,13 +1153,62 @@ test("lint refinement shows progress and leaves errors visible", async () => {
   assert.equal(element("refineLintBtn").disabled, true);
   assert.equal(element("lintRefineProgress").classList.hidden, false);
   assert.equal(element("chatRefineProgress").classList.hidden, true);
-  assert.match(element("lintRefineStatus").textContent, /waiting for the AI/);
+  assert.match(element("lintRefineStatus").textContent, /preparing refinement/i);
   reject(new Error("Provider timed out"));
   await pending;
   assert.equal(element("refineLintBtn").disabled, false);
   assert.equal(element("lintRefineProgress").classList.hidden, true);
   assert.match(element("lintRefineStatus").textContent, /Provider timed out/);
   assert.equal(element("lintRefineStatus").dataset.state, "error");
+});
+
+test("refinement status events are decoded across chunks and errors remain visible", async () => {
+  const encoder = new TextEncoder();
+  const text = '{"type":"status","phase":"thinking"}\n{"type":"status","phase":"receiving"}\n{"type":"result","result":{"yaml":"café"}}\n';
+  const bytes = encoder.encode(text);
+  const cafe = bytes.indexOf(195);
+  const chunks = [bytes.slice(0, 13), bytes.slice(13, cafe + 1), bytes.slice(cafe + 1)];
+  let cancelled = false;
+  const response = {
+    headers: { get: () => "application/x-ndjson" },
+    body: { getReader: () => ({
+      async read() { return chunks.length ? { value: chunks.shift(), done: false } : { done: true }; },
+      async cancel() { cancelled = true; },
+      releaseLock() {},
+    }) },
+  };
+  const phases = [];
+  const result = await context.readRefinementStream(response, phase => phases.push(phase));
+  assert.deepEqual(phases, ["thinking", "receiving"]);
+  assert.equal(result.yaml, "café");
+  assert.equal(cancelled, false);
+
+  const errorBytes = [encoder.encode('{"type":"error","message":"Provider failed"}\n')];
+  response.body.getReader = () => ({
+    async read() { return errorBytes.length ? { value: errorBytes.shift(), done: false } : { done: true }; },
+    async cancel() { cancelled = true; },
+    releaseLock() {},
+  });
+  await assert.rejects(context.readRefinementStream(response, () => {}), /Provider failed/);
+  assert.equal(cancelled, true);
+});
+
+test("chat and lint display provider phases only while refinement is active", async () => {
+  vm.runInContext('draftSession = { id: "phases", yaml: "original", chat: [] }; activeId = "phases"; sessions = [];', context);
+  context.confirmAction = async () => false;
+  context.apiJson = async (url, opts) => {
+    const status = element(url.endsWith("/chat") ? "chatRefineStatus" : "lintRefineStatus");
+    opts.onProgress("thinking");
+    assert.match(status.textContent, /provider reports.*thinking/i);
+    opts.onProgress("receiving");
+    assert.match(status.textContent, /receiving output/i);
+    return { yaml: "proposed", reply: "Done", lint: [], resolved_rules: [] };
+  };
+  element("chatInput").value = "Refine";
+  await context.sendChat();
+  assert.equal(element("chatRefineStatus").classList.hidden, true);
+  await context.refineLintFindings();
+  assert.match(element("lintRefineStatus").textContent, /not applied/i);
 });
 
 test("manual refinement progress stops before confirmation and on failure", async () => {

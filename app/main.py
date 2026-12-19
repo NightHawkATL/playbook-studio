@@ -3,6 +3,7 @@ import base64
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 import posixpath
 import re
@@ -14,7 +15,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 from urllib.parse import quote, urlparse, urlsplit
 
 import httpx
@@ -34,6 +35,8 @@ DATA_DIR = Path(os.environ.get("PS_DATA_DIR", "/data"))
 DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "studio.db"
 STATIC_DIR = Path(__file__).parent / "static"
+logger = logging.getLogger(__name__)
+ProgressCallback = Callable[[str], Awaitable[None]]
 
 SECRET_FIELDS = {"ai_api_key", "git_token", "semaphore_token", "notify_url", "notify_token", "notify_user_key", "ansible_ssh_private_key", "truenas_semaphore_key", "truenas_gitea_key"}
 CUSTOM_LINT_RULES = {"injected-facts", "dry-run-reachability", "apt-exclude-unsupported", "reboot-unreachable", "cloudflare-user-agent", "folded-multiline-alert", "proxmox-root-ssh"}
@@ -304,7 +307,7 @@ def _gemini_api_error(exc: genai_errors.APIError) -> HTTPException:
     return HTTPException(502, f"Gemini API request failed (HTTP {exc.code}). Check the key and model settings.")
 
 
-async def _call_gemini(api_key: str, model: str, system_prompt: str, messages: List[Dict[str, str]], timeout_seconds: int = 120) -> str:
+async def _call_gemini(api_key: str, model: str, system_prompt: str, messages: List[Dict[str, str]], timeout_seconds: int = 120, progress: Optional[ProgressCallback] = None) -> str:
     contents = [
         genai_types.Content(
             role="model" if message["role"] == "assistant" else "user",
@@ -330,7 +333,16 @@ async def _call_gemini(api_key: str, model: str, system_prompt: str, messages: L
                         if reason.value == "MAX_TOKENS":
                             raise HTTPException(502, "Gemini response was truncated. Increase the output limit or simplify the request.")
                         raise HTTPException(502, f"Gemini did not complete the response ({reason.value}).")
-                if chunk.text:
+                if progress:
+                    candidates = chunk.candidates or []
+                    parts = candidates[0].content.parts if candidates and candidates[0].content else []
+                    for part in parts or []:
+                        if part.thought:
+                            await progress("thinking")
+                        elif part.text:
+                            await progress("receiving")
+                            chunks.append(part.text)
+                elif chunk.text:
                     chunks.append(chunk.text)
     except genai_errors.APIError as exc:
         raise _gemini_api_error(exc) from exc
@@ -340,7 +352,183 @@ async def _call_gemini(api_key: str, model: str, system_prompt: str, messages: L
     return result
 
 
-async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[Dict[str, str]]) -> str:
+class StreamingUnsupported(Exception):
+    pass
+
+
+async def _sse_data(response: httpx.Response) -> AsyncIterator[str]:
+    data = []
+    async for line in response.aiter_lines():
+        if not line:
+            if data:
+                yield "\n".join(data)
+                data = []
+        elif line.startswith("data:"):
+            data.append(line[5:].removeprefix(" "))
+
+
+class _ThinkingTextFilter:
+    def __init__(self, progress: ProgressCallback):
+        self.progress = progress
+        self.state = "prefix"
+        self.buffer = ""
+        self.end_tag = ""
+
+    async def feed(self, text: str) -> str:
+        while True:
+            if self.state == "answer":
+                if text:
+                    await self.progress("receiving")
+                return text
+            self.buffer += text
+            if self.state == "prefix":
+                stripped = self.buffer.lstrip()
+                lower = stripped.lower()
+                tags = ("<think>", "<thought>")
+                if not stripped or any(len(lower) < len(tag) and tag.startswith(lower) for tag in tags):
+                    return ""
+                tag = next((tag for tag in tags if lower.startswith(tag)), None)
+                if not tag:
+                    answer, self.buffer = self.buffer, ""
+                    self.state = "answer"
+                    await self.progress("receiving")
+                    return answer
+                self.end_tag = "</" + tag[1:]
+                text, self.buffer = stripped[len(tag):], ""
+                self.state = "thinking"
+                await self.progress("thinking")
+            else:
+                end = self.buffer.lower().find(self.end_tag)
+                if end < 0:
+                    self.buffer = self.buffer[-(len(self.end_tag) - 1):]
+                    return ""
+                text = self.buffer[end + len(self.end_tag):]
+                self.buffer = ""
+                self.state = "prefix"
+
+    async def finish(self) -> str:
+        if self.state == "thinking":
+            raise HTTPException(502, "AI response ended inside a thinking block.")
+        if self.state == "prefix" and self.buffer:
+            await self.progress("receiving")
+            return self.buffer
+        return ""
+
+
+async def _strip_inline_thinking(text: str) -> str:
+    async def no_progress(_phase: str) -> None:
+        return None
+
+    text_filter = _ThinkingTextFilter(no_progress)
+    return await text_filter.feed(text) + await text_filter.finish()
+
+
+async def _stream_provider(client: httpx.AsyncClient, url: str, headers: Dict[str, str],
+                           payload: Dict[str, Any], anthropic: bool, progress: ProgressCallback) -> str:
+    async with client.stream("POST", url, headers=headers, json={**payload, "stream": True}) as response:
+        if response.status_code >= 400:
+            detail = (await response.aread()).decode("utf-8", errors="replace").lower()
+            if response.status_code in (400, 405, 422) and "stream" in detail and any(
+                phrase in detail for phrase in ("not supported", "unsupported", "does not support")
+            ):
+                raise StreamingUnsupported()
+            raise HTTPException(response.status_code, f"AI provider rejected the streaming request (HTTP {response.status_code}).")
+        if "application/json" in response.headers.get("content-type", "").lower():
+            await progress("nonstream")
+            try:
+                result = json.loads(await response.aread())
+                if anthropic:
+                    if result.get("stop_reason") == "max_tokens":
+                        raise HTTPException(502, "AI response was truncated.")
+                    text = "".join(part.get("text", "") for part in result["content"] if part.get("type") == "text")
+                else:
+                    choice = result["choices"][0]
+                    if choice.get("finish_reason") == "length":
+                        raise HTTPException(502, "AI response was truncated.")
+                    text = choice["message"]["content"]
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+                raise HTTPException(502, "AI provider returned an invalid response.") from exc
+            if not isinstance(text, str) or not text.strip():
+                raise HTTPException(502, "AI provider returned no text.")
+            text = await _strip_inline_thinking(text)
+            if not text.strip():
+                raise HTTPException(502, "AI provider returned no text.")
+            return text
+        if "text/event-stream" not in response.headers.get("content-type", "").lower():
+            raise HTTPException(502, "AI provider returned an unsupported streaming response.")
+        chunks = []
+        text_filter = _ThinkingTextFilter(progress)
+        complete = False
+        async for data in _sse_data(response):
+            if data == "[DONE]":
+                complete = True
+                break
+            try:
+                event = json.loads(data)
+            except json.JSONDecodeError as exc:
+                raise HTTPException(502, "AI provider returned an invalid streaming event.") from exc
+            if not isinstance(event, dict):
+                raise HTTPException(502, "AI provider returned an invalid streaming event.")
+            if event.get("error") or event.get("type") == "error":
+                raise HTTPException(502, "AI provider reported a streaming error.")
+            if anthropic:
+                kind = event.get("type")
+                block = event.get("content_block") or {}
+                delta = event.get("delta") or {}
+                if not isinstance(block, dict) or not isinstance(delta, dict):
+                    raise HTTPException(502, "AI provider returned an invalid streaming event.")
+                if kind == "content_block_start" and block.get("type") in ("thinking", "redacted_thinking"):
+                    await progress("thinking")
+                elif kind == "content_block_delta" and delta.get("type") == "thinking_delta":
+                    await progress("thinking")
+                elif kind == "content_block_start" and block.get("type") == "text" and block.get("text"):
+                    if not isinstance(block["text"], str):
+                        raise HTTPException(502, "AI provider returned unsupported response content.")
+                    chunks.append(await text_filter.feed(block["text"]))
+                elif kind == "content_block_delta" and delta.get("type") == "text_delta" and delta.get("text"):
+                    if not isinstance(delta["text"], str):
+                        raise HTTPException(502, "AI provider returned unsupported response content.")
+                    chunks.append(await text_filter.feed(delta["text"]))
+                elif kind == "message_delta" and delta.get("stop_reason") not in (None, "end_turn", "stop_sequence"):
+                    if delta["stop_reason"] == "max_tokens":
+                        raise HTTPException(502, "AI response was truncated.")
+                    raise HTTPException(502, "AI provider did not complete the response.")
+                elif kind == "message_stop":
+                    complete = True
+                    break
+            else:
+                choices = event.get("choices") or []
+                if not isinstance(choices, list):
+                    raise HTTPException(502, "AI provider returned an invalid streaming event.")
+                for choice in choices[:1]:
+                    if not isinstance(choice, dict):
+                        raise HTTPException(502, "AI provider returned an invalid streaming event.")
+                    reason = choice.get("finish_reason")
+                    if reason == "length":
+                        raise HTTPException(502, "AI response was truncated.")
+                    if reason and reason != "stop":
+                        raise HTTPException(502, "AI provider did not complete the response.")
+                    if reason == "stop":
+                        complete = True
+                    delta = choice.get("delta") or {}
+                    if not isinstance(delta, dict):
+                        raise HTTPException(502, "AI provider returned an invalid streaming event.")
+                    if delta.get("reasoning_content") or delta.get("reasoning") or delta.get("thinking"):
+                        await progress("thinking")
+                    if delta.get("content"):
+                        if not isinstance(delta["content"], str):
+                            raise HTTPException(502, "AI provider returned unsupported response content.")
+                        chunks.append(await text_filter.feed(delta["content"]))
+        if not complete:
+            raise HTTPException(502, "AI response stream ended before completion.")
+        chunks.append(await text_filter.finish())
+        text = "".join(chunks)
+        if not text.strip():
+            raise HTTPException(502, "AI provider returned no text.")
+        return text
+
+
+async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[Dict[str, str]], progress: Optional[ProgressCallback] = None) -> str:
     flavor = settings.get("ai_flavor", "OpenAI-Compatible")
     model = settings.get("ai_model", "").strip()
     api_key = settings.get("ai_api_key", "").strip()
@@ -348,6 +536,8 @@ async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[
         raise HTTPException(400, "AI API key is not configured in Settings.")
 
     if flavor == "Google Gemini":
+        if progress:
+            return await _call_gemini(api_key, model, system_prompt, messages, settings.get("ai_response_timeout", 120), progress)
         return await _call_gemini(api_key, model, system_prompt, messages, settings.get("ai_response_timeout", 120))
 
     timeout = httpx.Timeout(120.0, read=settings.get("ai_response_timeout", 120))
@@ -364,17 +554,40 @@ async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[
                 "system": system_prompt,
                 "messages": [{"role": m["role"], "content": m["content"]} for m in messages],
             }
+            if progress:
+                try:
+                    return await _stream_provider(client, "https://api.anthropic.com/v1/messages", headers, payload, True, progress)
+                except StreamingUnsupported:
+                    await progress("nonstream")
             r = await client.post("https://api.anthropic.com/v1/messages", headers=headers, json=payload)
             if r.status_code >= 400:
+                if progress:
+                    raise HTTPException(r.status_code, f"Anthropic request failed (HTTP {r.status_code}).")
                 raise HTTPException(r.status_code, f"Anthropic error: {r.text}")
+            if progress:
+                try:
+                    content = "".join(part.get("text", "") for part in r.json()["content"] if part.get("type") == "text")
+                except (KeyError, TypeError, AttributeError) as exc:
+                    raise HTTPException(502, "AI provider returned an invalid response.") from exc
+                content = await _strip_inline_thinking(content)
+                if not content.strip():
+                    raise HTTPException(502, "AI provider returned no text.")
+                return content
             return r.json()["content"][0]["text"]
 
         base = _openai_base_url(settings)
 
         headers = {"Authorization": f"Bearer {api_key or 'ollama'}", "Content-Type": "application/json"}
         full_msgs = [{"role": "system", "content": system_prompt}] + messages
+        if progress:
+            try:
+                return await _stream_provider(client, f"{base}/chat/completions", headers, {"model": model, "messages": full_msgs, "temperature": 0.2}, False, progress)
+            except StreamingUnsupported:
+                await progress("nonstream")
         r = await client.post(f"{base}/chat/completions", headers=headers, json={"model": model, "messages": full_msgs, "temperature": 0.2})
         if r.status_code >= 400:
+            if progress:
+                raise HTTPException(r.status_code, f"AI provider request failed (HTTP {r.status_code}).")
             hint = " (Check API Base URL: Open WebUI usually requires '/api', Ollama/LiteLLM requires '/v1')" if r.status_code == 405 else ""
             raise HTTPException(r.status_code, f"AI API error: {r.text}{hint}")
         response = r.json()
@@ -388,6 +601,10 @@ async def _call_ai(settings: Dict[str, Any], system_prompt: str, messages: List[
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, str) or not content.strip():
             raise HTTPException(502, "AI provider returned no text. Check the model and Open WebUI configuration.")
+        if progress:
+            content = await _strip_inline_thinking(content)
+            if not content.strip():
+                raise HTTPException(502, "AI provider returned no text.")
         return content
 
 
@@ -1530,6 +1747,10 @@ Escape newlines inside JSON strings as \\n."""
 
 @app.post("/api/ai/chat")
 async def refine_chat(body: AiChatIn):
+    return await _refine_chat(body)
+
+
+async def _refine_chat(body: AiChatIn, progress: Optional[ProgressCallback] = None):
     example_instruction, example_data = _style_example_context(body.style_examples)
     s = _load_settings_raw()
     guard = _ai_guardrails(s)
@@ -1542,9 +1763,13 @@ Read the current YAML first. Preserve its behavior, tasks, variable names and va
         "role": "user",
         "content": f"Current YAML:\n```yaml\n{body.yaml}\n```\n\nRequest / Error log:\n{body.message}{example_data}",
     }]
-    txt = await _call_ai(s, sys_p, msgs)
+    if progress:
+        await progress("waiting")
+    txt = await _call_ai(s, sys_p, msgs, progress) if progress else await _call_ai(s, sys_p, msgs)
+    if progress:
+        await progress("validating")
     res = _extract_playbook_response(txt, "reply")
-    res["lint"] = lint_playbook(res.get("yaml", ""))
+    res["lint"] = await asyncio.to_thread(lint_playbook, res.get("yaml", "")) if progress else lint_playbook(res.get("yaml", ""))
     return res
 
 
@@ -1576,8 +1801,14 @@ def clear_lint_lessons():
 
 @app.post("/api/ai/refine-lint")
 async def refine_lint(body: AiLintIn):
+    return await _refine_lint(body)
+
+
+async def _refine_lint(body: AiLintIn, progress: Optional[ProgressCallback] = None):
     example_instruction, example_data = _style_example_context(body.style_examples)
-    before, before_complete = lint_playbook_with_status(body.yaml)
+    if progress:
+        await progress("checking")
+    before, before_complete = await asyncio.to_thread(lint_playbook_with_status, body.yaml) if progress else lint_playbook_with_status(body.yaml)
     actionable = [f for f in before if f["level"] in ("warn", "err") and f["rule"] not in ("linter-unavailable", "linter-incomplete")]
     if not actionable:
         if not before_complete:
@@ -1591,7 +1822,12 @@ Escape newlines inside JSON strings as \\n."""
     system += example_instruction
     message = f"Current YAML:\n```yaml\n{body.yaml}\n```\n\nLint findings:\n" + "\n".join(f"- {f['message']}" for f in actionable) + example_data
     try:
-        txt = await _call_ai(settings, system, [{"role": "user", "content": message}])
+        messages = [{"role": "user", "content": message}]
+        if progress:
+            await progress("waiting")
+        txt = await _call_ai(settings, system, messages, progress) if progress else await _call_ai(settings, system, messages)
+        if progress:
+            await progress("validating")
         res = _extract_playbook_response(txt, "reply")
     except httpx.TimeoutException as exc:
         raise HTTPException(504, "AI provider timed out while refining lint findings. Check the connection or increase the AI response timeout in Settings for slower models.") from exc
@@ -1603,12 +1839,71 @@ Escape newlines inside JSON strings as \\n."""
         raise HTTPException(502, "AI response did not contain playbook YAML.")
     if "reply" in res and not isinstance(res["reply"], str):
         raise HTTPException(502, "AI response contained an invalid explanation.")
-    after, after_complete = lint_playbook_with_status(res["yaml"])
+    after, after_complete = await asyncio.to_thread(lint_playbook_with_status, res["yaml"]) if progress else lint_playbook_with_status(res["yaml"])
     identifiable = all(f["rule"] != "ansible-lint" or _lint_rule_ids([f]) for f in before + after)
     verified = before_complete and after_complete and identifiable
     resolved = sorted(_lint_rule_ids(before) - _lint_rule_ids(after)) if verified else []
     return {"yaml": res["yaml"], "reply": res.get("reply", ""), "lint": after,
             "resolved_rules": resolved, "rules_verified": verified}
+
+
+def _refinement_stream(run: Callable[[ProgressCallback], Awaitable[Dict[str, Any]]]) -> StreamingResponse:
+    async def events():
+        queue: asyncio.Queue = asyncio.Queue(maxsize=8)
+        last_phase = None
+
+        async def progress(phase: str) -> None:
+            nonlocal last_phase
+            if phase != last_phase:
+                last_phase = phase
+                await queue.put({"type": "status", "phase": phase})
+
+        async def runner() -> None:
+            cancelled = False
+            try:
+                await queue.put({"type": "result", "result": await run(progress)})
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            except HTTPException as exc:
+                detail = exc.detail if isinstance(exc.detail, str) else "AI refinement failed."
+                await queue.put({"type": "error", "message": detail})
+            except httpx.TimeoutException:
+                await queue.put({"type": "error", "message": "AI provider timed out while refining. Check the connection or increase the AI response timeout in Settings."})
+            except httpx.RequestError:
+                await queue.put({"type": "error", "message": "Could not reach the AI provider."})
+            except json.JSONDecodeError:
+                await queue.put({"type": "error", "message": "AI response was not valid JSON."})
+            except Exception as exc:
+                logger.error("Refinement stream failed: %s", type(exc).__name__)
+                await queue.put({"type": "error", "message": "AI refinement failed unexpectedly. Check the server logs."})
+            finally:
+                if not cancelled:
+                    await queue.put(None)
+
+        task = asyncio.create_task(runner())
+        try:
+            while True:
+                event = await queue.get()
+                if event is None:
+                    break
+                yield json.dumps(event) + "\n"
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    return StreamingResponse(events(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/ai/chat/stream")
+async def refine_chat_stream(body: AiChatIn):
+    return _refinement_stream(lambda progress: _refine_chat(body, progress))
+
+
+@app.post("/api/ai/refine-lint/stream")
+async def refine_lint_stream(body: AiLintIn):
+    return _refinement_stream(lambda progress: _refine_lint(body, progress))
 
 
 @app.post("/api/lint")
