@@ -192,6 +192,7 @@
   .lint-actions summary { cursor: pointer; color: var(--text); font-weight: 600; }
   .lint-status { color: var(--muted); font-size: 0.888889rem; line-height: 1.4; overflow-wrap: anywhere; }
   .lint-status[data-state="error"] { color: var(--err); }
+  #sessionSaveStatus[data-state="error"] { color: var(--err); }
   .badge { padding: 1px 6px; border-radius: 3px; font-size: 0.777778rem; font-weight: 700; text-transform: uppercase; flex-shrink: 0; }
   .ai-test-status { min-width: 0; max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; text-transform: none; flex-shrink: 1; }
   .ai-model-field, .ai-model-select { min-width: 0; }
@@ -366,15 +367,16 @@
               <div style="display:flex;gap:6px;">
                 <button class="btn btn-sm btn-primary" id="tabYaml" onclick="setRightTab('yaml')">Playbook YAML</button>
                 <button class="btn btn-sm" id="tabSetup" onclick="setRightTab('setup')">Inventory / Vars</button>
+                <button class="btn btn-sm" id="saveSessionBtn" onclick="saveCurrentSession(true)">Save Session</button>
               </div>
               <span class="muted" id="activePathLabel"></span>
             </div>
+            <div class="muted" id="sessionSaveStatus" role="status" aria-live="polite" style="padding:4px 12px;">Changes save automatically.</div>
             <textarea class="code-box" id="yamlEditor" spellcheck="false" oninput="onYamlEdit()"></textarea>
             <div class="export-bar">
               <button class="btn btn-sm btn-primary" onclick="copyYaml()">Copy</button>
               <button class="btn btn-sm" onclick="downloadYaml()">Download .yml</button>
               <button class="btn btn-sm" id="editorPushGit" onclick="pushToGit()">Push to Git</button>
-              <button class="btn btn-sm" onclick="saveCurrentSession(true)">Save Session</button>
             </div>
           </div>
           <section class="lint-workspace" aria-labelledby="lintHeading">
@@ -401,7 +403,7 @@
           <div class="card" style="border-color:var(--muted);">
             <div class="card-title">Getting Started - Complete &#10003;</div>
             <div class="muted">Setup is complete. Change connection settings in Settings, or restart setup if you need to begin again.</div>
-            <div class="muted">For each playbook, push the reviewed YAML to Git, then use Configure in Semaphore to review its project, inventory, variables, and task template. Studio does not start a task; existing Semaphore schedules and integrations are unaffected.</div>
+            <div class="muted">Review each playbook and use your configured Git and Semaphore services as needed, or run it with the Ansible CLI. Studio does not start a task; existing Semaphore schedules and integrations are unaffected.</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button class="btn btn-danger" onclick="document.getElementById('restartSetupModal').classList.remove('hidden')">Restart Setup</button>
               <button class="btn" onclick="switchView('settings')">See Settings</button>
@@ -421,7 +423,7 @@
               </div>
             </div>
             <div class="muted">Configure where Semaphore, Gitea/GitHub, and your playbooks live. Choices carry directly into Settings.</div>
-            <div class="muted">Connect both services and verify the repository and Semaphore project in Settings. After generating and pushing a playbook, review its inventory, variables, secrets, and task template in the builder. Choose Skip for Ansible CLI-only use.</div>
+            <div class="muted">Choose Semaphore and Git independently. Verify each selected service in Settings, and review playbook inventory, variables, secrets, and task templates before running.</div>
             <div class="field" style="margin-top:6px;">
               <label>Automation Mode</label>
               <select id="wizMode" onchange="syncMode(this.value, true); renderPreviewOnly();">
@@ -481,8 +483,8 @@
             <div class="card-title">Connection and playbook handoff checklist</div>
             <div class="muted" id="wizardHandoffGuide">Save configuration first, then test both connections and use Setup / Verify Repo and Auto-Configure in Settings as needed. Your first network scan can suggest SSH hosts for a playbook; you choose which hosts or existing Semaphore inventory to use. Configure each playbook after its Git push.</div>
             <div id="wizardConnectionButtons" style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button class="btn btn-sm" onclick="testSemaphoreConnection()">Test Semaphore</button>
-              <button class="btn btn-sm" onclick="testGiteaConnection()">Test Git</button>
+              <button class="btn btn-sm" id="wizardTestSemaphore" onclick="testSemaphoreConnection()">Test Semaphore</button>
+              <button class="btn btn-sm" id="wizardTestGit" onclick="testGiteaConnection()">Test Git</button>
             </div>
           </div>
 
@@ -1024,6 +1026,7 @@ let activeStep = 1;
 let rightTab = "yaml";
 let currentView = "blank";
 let pendingDeleteId = null;
+const sessionSaveStates = new Map();
 let lintTimer = null;
 let lintRequestId = 0;
 let lintFindingSession = null;
@@ -1180,6 +1183,7 @@ async function readRefinementStream(response, onProgress) {
 
 async function signOut() {
   if (!await confirmLeaveSettings()) return;
+  if (!await flushPendingSessions()) return;
   try {
     await apiJson("/api/auth/logout", { method: "POST" });
     window.location.assign("/login");
@@ -1298,7 +1302,7 @@ function loadSettingsToUi(s, restoreWizard = true) {
   document.getElementById("notifyUserKeyStatus").textContent = s.has_notify_user_key ? "(saved ✓)" : "(not set)";
   updateNotificationFields();
   refreshSettingsChecks(s);
-  document.getElementById("editorPushGit").classList.toggle("hidden", s.wizard_state?.wizSemChoice === "skip");
+  document.getElementById("editorPushGit").classList.toggle("hidden", s.wizard_state?.wizGitChoice === "skip");
   updateNotificationSetupAlert(s);
   applyAppearance(false);
   if (s.accent && s.accent !== "#e09132") applyCustomAccent(false);
@@ -1318,6 +1322,7 @@ function loadSettingsToUi(s, restoreWizard = true) {
 function openBrandHome() { switchView(activeSession() ? "studio" : "blank"); }
 async function closeActivePlaybook() {
   if (!await confirmLeaveSettings()) return;
+  if (!await flushActiveSession()) return;
   draftSession = null;
   activeId = null;
   setLintRefineStatus("Ready to refine all current findings.");
@@ -1338,7 +1343,9 @@ function cancelSettings() {
 }
 
 window.addEventListener("beforeunload", event => {
-  if (settingsDirty) { event.preventDefault(); event.returnValue = ""; }
+  if (settingsDirty || [...sessionSaveStates.values()].some(state => state.revision > state.savedRevision || state.saving)) {
+    event.preventDefault(); event.returnValue = "";
+  }
 });
 window.addEventListener("popstate", async event => {
   const destination = event.state?.studioView || "blank";
@@ -1436,7 +1443,13 @@ async function importSelectedPlaybooks() {
   btn.disabled = true;
   try {
     const result = await apiJson("/api/git/import", { method: "POST", body: JSON.stringify({ paths }) });
-    sessions = await apiJson("/api/sessions");
+    const loaded = await apiJson("/api/sessions");
+    const current = activeSession();
+    sessions = loaded.map(item => {
+      const previous = sessions.find(session => session.id === item.id);
+      const state = sessionSaveStates.get(item.id);
+      return previous && (previous === current || state?.saving || state?.revision > state?.savedRevision) ? previous : item;
+    });
     renderSessions();
     document.getElementById("importModal").classList.add("hidden");
     toast(`Imported ${result.imported} playbook(s); ${result.skipped.length} existing path(s) skipped.`);
@@ -1455,7 +1468,9 @@ async function saveTags() {
       const result = await apiJson(`/api/sessions/${encodeURIComponent(session.id)}/tags`, {
         method: "PATCH", body: JSON.stringify({ tags })
       });
+      if (!sessions.includes(session)) throw new Error("A playbook no longer exists; reopen the tag editor.");
       session.tags = result.tags;
+      markSessionChanged(session);
     }
     renderSessions();
     document.getElementById("tagManagerModal").classList.add("hidden");
@@ -1467,8 +1482,10 @@ async function saveTags() {
 async function selectSession(id) {
   if (!await confirmLeaveSettings()) return false;
   if (!sessions.some(s => s.id === id)) { toast("Playbook no longer exists."); return false; }
+  if (!await flushActiveSession()) return false;
   draftSession = null;
   activeId = id;
+  updateSessionSaveStatus();
   setLintRefineStatus("Ready to refine all current findings.");
   await switchView("studio");
   renderSessions();
@@ -1487,6 +1504,7 @@ async function editListedPlaybook(index) {
 
 async function newPlaybook() {
   if (!await confirmLeaveSettings()) return;
+  if (!await flushActiveSession()) return;
   setLintRefineStatus("Ready to refine all current findings.");
   const id = "pb-" + Date.now();
   draftSession = {
@@ -1499,11 +1517,12 @@ async function newPlaybook() {
     detected_hosts: [],
     customFileEdited: false,
     specifics: { reachability: true, nonInteractive: true, autoReboot: false, firmwareCheck: false, behindCloudflare: false, summaryNotify: true },
-    chat: [{ role: "ai", text: "Describe your playbook in Step 1. Nothing is saved to the sidebar until you save or generate." }],
+    chat: [{ role: "ai", text: "Describe your playbook in Step 1. Changes are saved automatically." }],
     yaml: "---\n- name: Check host reachability\n  hosts: all\n  gather_facts: false\n  tasks:\n    - name: Reachability check block\n      block:\n        - name: Wait up to 10s for SSH connection\n          ansible.builtin.wait_for_connection:\n            timeout: 10\n          check_mode: false\n",
     git_pushed: false
   };
   activeId = id;
+  updateSessionSaveStatus();
   setStep(1);
   await switchView("studio");
   renderSessions();
@@ -1512,19 +1531,94 @@ async function newPlaybook() {
   renderChat();
 }
 
+function sessionSaveState(s) {
+  if (!sessionSaveStates.has(s.id)) sessionSaveStates.set(s.id, { session: s, revision: 0, savedRevision: 0, timer: null, saving: null, error: "", deleting: false });
+  const state = sessionSaveStates.get(s.id);
+  state.session = s;
+  return state;
+}
+
+function updateSessionSaveStatus() {
+  const s = activeSession();
+  const state = s && sessionSaveStates.get(s.id);
+  const status = document.getElementById("sessionSaveStatus");
+  status.textContent = state?.error ? "Autosave failed: " + state.error + ". Use Save Session to retry."
+    : state?.saving ? "Saving session..."
+    : state && state.revision > state.savedRevision ? "Changes waiting to save..."
+    : "Changes save automatically.";
+  status.dataset.state = state?.error ? "error" : "";
+}
+
+function markSessionChanged(s) {
+  if (!s) return;
+  const state = sessionSaveState(s);
+  if (state.deleting) return;
+  state.revision++;
+  state.error = "";
+  if (state.timer === null) state.timer = setTimeout(() => { state.timer = null; flushSessionSave(s); }, 1000);
+  if (activeSession() === s) updateSessionSaveStatus();
+}
+
+async function flushSessionSave(s) {
+  const state = sessionSaveState(s);
+  if (state.deleting) return false;
+  if (state.saving) return state.saving;
+  if (state.savedRevision >= state.revision) return true;
+  state.saving = Promise.resolve().then(async () => {
+    try {
+      while (state.savedRevision < state.revision) {
+        const revision = state.revision;
+        await apiJson("/api/sessions", { method: "POST", body: JSON.stringify(s) });
+        state.savedRevision = revision;
+        state.error = "";
+        if (!sessions.some(item => item.id === s.id)) sessions.unshift(s);
+        if (draftSession && s.id === draftSession.id) draftSession = null;
+        renderSessions();
+      }
+      return true;
+    } catch (e) {
+      state.error = e.message;
+      toast("Session save failed: " + e.message);
+      return false;
+    } finally {
+      state.saving = null;
+      if (activeSession() === s) updateSessionSaveStatus();
+    }
+  });
+  if (activeSession() === s) updateSessionSaveStatus();
+  return state.saving;
+}
+
 async function saveCurrentSession(showToast = false, s = activeSession()) {
   if (!s) return false;
-  try {
-    await apiJson("/api/sessions", { method: "POST", body: JSON.stringify(s) });
-    if (!sessions.some(item => item.id === s.id)) sessions.unshift(s);
-    if (draftSession && s.id === draftSession.id) draftSession = null;
-    renderSessions();
-    if (showToast) toast("Playbook session saved.");
-    return true;
-  } catch (e) {
-    toast("Save failed: " + e.message);
-    return false;
+  const state = sessionSaveState(s);
+  if (state.deleting) return false;
+  clearTimeout(state.timer);
+  state.timer = null;
+  state.revision++;
+  const saved = await flushSessionSave(s);
+  if (saved && showToast) toast("Playbook session saved.");
+  return saved;
+}
+
+async function flushActiveSession() {
+  const s = activeSession();
+  const state = s && sessionSaveStates.get(s.id);
+  if (!state || (state.revision <= state.savedRevision && !state.saving)) return true;
+  clearTimeout(state.timer);
+  state.timer = null;
+  return flushSessionSave(s);
+}
+
+async function flushPendingSessions() {
+  for (const state of sessionSaveStates.values()) {
+    if (state.deleting) { toast("Wait for playbook deletion to finish before signing out."); return false; }
+    if (state.revision <= state.savedRevision && !state.saving) continue;
+    clearTimeout(state.timer);
+    state.timer = null;
+    if (!await flushSessionSave(state.session)) return false;
   }
+  return true;
 }
 
 function openDeleteModal(id) {
@@ -1560,6 +1654,11 @@ async function confirmDelete(deleteGit) {
   }
   if (generationSessionId === id) stopGeneration();
   closeDeleteModal();
+  const saveState = sessionSaveState(session);
+  saveState.deleting = true;
+  clearTimeout(saveState.timer);
+  saveState.timer = null;
+  if (saveState.saving) await saveState.saving;
   try {
     const params = new URLSearchParams({ delete_git: String(deleteGit) });
     if (deleteGit) {
@@ -1570,10 +1669,13 @@ async function confirmDelete(deleteGit) {
     const result = await apiJson(`/api/sessions/${encodeURIComponent(id)}?${params}`, { method: "DELETE" });
     if (deleteGit && !result.git_deleted) throw new Error("Git deletion was not confirmed; refresh the playbook list.");
     sessions = sessions.filter(x => x.id !== id);
+    sessionSaveStates.delete(id);
     if (activeId === id) { activeId = null; await switchView("blank"); }
     renderSessions();
     toast(deleteGit ? "Deleted locally and from Git." : "Deleted locally.");
   } catch (e) {
+    saveState.deleting = false;
+    if (saveState.revision > saveState.savedRevision) markSessionChanged(session);
     toast("Delete failed: " + e.message);
   }
 }
@@ -1622,6 +1724,7 @@ function onIdeaInput(val) {
   renderDetectedHostInputs();
   document.querySelectorAll(".starter-chip").forEach(chip => { chip.disabled = !!val.trim(); });
   if (rightTab === "setup") renderRightPane();
+  markSessionChanged(s);
 }
 
 function renderDetectedHostInputs() {
@@ -1843,15 +1946,17 @@ function addScannedHost(index) {
     return;
   }
   s.detected_hosts.push({ name: host.ip, ip: host.ip });
+  markSessionChanged(s);
   renderDetectedHostInputs();
   if (rightTab === "setup") renderRightPane();
 }
-function addHost() { activeSession().detected_hosts.push({ name: "", ip: "" }); renderDetectedHostInputs(); }
-function removeHost(idx) { activeSession().detected_hosts.splice(idx, 1); renderDetectedHostInputs(); if (rightTab === "setup") renderRightPane(); }
+function addHost() { const s = activeSession(); s.detected_hosts.push({ name: "", ip: "" }); markSessionChanged(s); renderDetectedHostInputs(); }
+function removeHost(idx) { const s = activeSession(); s.detected_hosts.splice(idx, 1); markSessionChanged(s); renderDetectedHostInputs(); if (rightTab === "setup") renderRightPane(); }
 function updateHostEntry(idx, key, val) {
   const s = activeSession();
   if (!s?.detected_hosts[idx]) return;
   s.detected_hosts[idx][key] = val;
+  markSessionChanged(s);
   if (rightTab === "setup") renderRightPane();
 }
 
@@ -1861,6 +1966,7 @@ function renderStep() {
   const el = document.getElementById("stepContent");
   const mode = document.getElementById("sideMode").value;
   const cliOnly = cachedSettingsMeta.wizard_state?.wizSemChoice === "skip";
+  const gitEnabled = cachedSettingsMeta.wizard_state?.wizGitChoice !== "skip";
 
   if (activeStep === 1) {
     el.innerHTML = `
@@ -1925,7 +2031,7 @@ function renderStep() {
       <div class="card">
         <div class="card-title">Step 3 — ${cliOnly ? "Ansible CLI" : "Ansible / Semaphore"} Setup <span class="badge b-warn">${esc(modeLabel)}</span></div>
         <div class="muted">${esc(s.prerequisites || (cliOnly ? "Prepare an inventory and any variables required by the playbook." : "Ensure your Variable Group, Key Store, and Inventory include the required SSH user and tokens."))}</div>
-        <div class="muted">${cliOnly ? "Review the playbook's variable names and prepare your CLI inventory." : `Review the playbook's actual variable names and inventory. After pushing to Git, ${mode === "tell-me" ? "configure these in Semaphore manually" : "use Configure in Semaphore to review the setup"}.`}</div>
+        <div class="muted">${cliOnly ? "Review the playbook's variable names and prepare your CLI inventory." : !gitEnabled ? "Review the playbook's variable names and inventory. Configure Git before using the Semaphore handoff." : `Review the playbook's actual variable names and inventory. After pushing to Git, ${mode === "tell-me" ? "configure these in Semaphore manually" : "use Configure in Semaphore to review the setup"}.`}</div>
         ${mode === "hold-hands" && !cliOnly ? `<div style="display:flex;gap:8px;"><button class="btn btn-sm" onclick="testSemaphoreConnection()">Test Semaphore Connection</button></div>` : ""}
         <div style="display:flex;justify-content:space-between;">
           <button class="btn" onclick="setStep(2)">← Back</button>
@@ -1936,12 +2042,12 @@ function renderStep() {
     el.innerHTML = `
       <div class="card">
         <div class="card-title">Step 4 — Review, Lint &amp; Push</div>
-        <div class="muted">Inspect the YAML and Guardrail Lint panel on the right, then ${cliOnly ? "download the playbook" : "push to Git or download"}.</div>
+        <div class="muted">Inspect the YAML and Guardrail Lint panel on the right, then ${gitEnabled ? "push to Git or download" : "download the playbook"}.</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          ${cliOnly ? "" : `<button class="btn btn-primary" onclick="pushToGit()">Push ${esc(s.path)} to Git</button>`}
+          ${gitEnabled ? `<button class="btn btn-primary" onclick="pushToGit()">Push ${esc(s.path)} to Git</button>` : ""}
           <button class="btn" onclick="downloadYaml()">Download .yml</button>
         </div>
-        ${cliOnly ? `<div class="muted">Use your CLI inventory and review the playbook before running <code>ansible-playbook -i &lt;inventory&gt; &lt;downloaded-playbook.yml&gt;</code>.</div>` : `
+        ${cliOnly ? `<div class="muted">Use your CLI inventory and review the playbook before running <code>ansible-playbook -i &lt;inventory&gt; &lt;downloaded-playbook.yml&gt;</code>.</div>` : !gitEnabled ? `<div class="muted">Git setup is skipped. Configure a Git repository before using the Semaphore handoff.</div>` : `
         ${(mode === "do-it-all" || document.getElementById("setShowNextSteps").checked) ? `<div class="card">
           <div class="card-title">Next Steps</div>
           <div>Review and lint the YAML and inventory. Push the playbook to the configured Git branch before running it in Semaphore, or download it for the Ansible CLI.</div>
@@ -2060,6 +2166,7 @@ function updatePlaybookLocation(field, value) {
   }
   document.getElementById("activePathLabel").textContent = s.path;
   if (rightTab === "setup") renderRightPane();
+  markSessionChanged(s);
 }
 
 function updateField(k, v) {
@@ -2068,8 +2175,9 @@ function updateField(k, v) {
   s[k] = v;
   document.getElementById("activePathLabel").textContent = s.path;
   if (rightTab === "setup") renderRightPane();
+  markSessionChanged(s);
 }
-function toggleSpec(k, v) { activeSession().specifics[k] = v; }
+function toggleSpec(k, v) { const s = activeSession(); s.specifics[k] = v; markSessionChanged(s); }
 function selectInventoryGroup(value) {
   if (value === "__new__") {
     const name = window.prompt("New inventory group name (letters, numbers, and underscores):");
@@ -2103,10 +2211,12 @@ function renderRightPane() {
 }
 
 function onYamlEdit() {
-  if (rightTab !== "yaml" || !activeSession()) return;
-  activeSession().yaml = document.getElementById("yamlEditor").value;
+  const s = activeSession();
+  if (rightTab !== "yaml" || !s) return;
+  s.yaml = document.getElementById("yamlEditor").value;
+  markSessionChanged(s);
   clearTimeout(lintTimer);
-  lintTimer = setTimeout(() => lintYamlServer(activeSession().yaml), 400);
+  lintTimer = setTimeout(() => { if (activeSession() === s) lintYamlServer(s.yaml); }, 400);
 }
 
 async function lintYamlServer(yaml) {
@@ -2198,6 +2308,7 @@ async function sendChat() {
   const yaml = s.yaml;
   const history = s.chat.filter(m => m.role === "user" || m.role === "ai")
     .map(m => ({ role: m.role === "ai" ? "assistant" : "user", content: m.text }));
+  let chatChanged = false;
   setRefining(true);
   try {
     let styleExamples = [];
@@ -2208,6 +2319,8 @@ async function sendChat() {
       if (activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed; refinement was not started."); return; }
     }
     s.chat.push({ role: "user", text: txt });
+    chatChanged = true;
+    markSessionChanged(s);
     inp.value = "";
     renderChat();
     setRefineProgress("chat");
@@ -2232,6 +2345,7 @@ async function sendChat() {
   } catch (e) {
     s.chat.push({ role: "ai", text: "Error: " + e.message });
   } finally {
+    if (chatChanged && (draftSession === s || sessions.includes(s))) markSessionChanged(s);
     setRefining(false);
     renderChat();
   }
@@ -2617,12 +2731,13 @@ function renderWizardOutputs() {
   rememberWizardSection(gitDetails, wizardSectionDrafts.git);
   rememberWizardSection(playbookDetails, wizardSectionDrafts.playbooks);
   const sem = document.getElementById("wizSemChoice").value;
-  const git = sem === "skip" ? "skip" : document.getElementById("wizGitChoice").value;
-  document.getElementById("wizGitChoice").disabled = sem === "skip";
-  document.getElementById("wizardConnectionButtons").classList.toggle("hidden", sem === "skip");
+  const git = document.getElementById("wizGitChoice").value;
+  document.getElementById("wizardTestSemaphore").classList.toggle("hidden", sem === "skip");
+  document.getElementById("wizardTestGit").classList.toggle("hidden", git === "skip");
+  document.getElementById("wizardConnectionButtons").classList.toggle("hidden", sem === "skip" && git === "skip");
   document.getElementById("wizardHandoffGuide").textContent = sem === "skip"
-    ? "CLI-only: prepare an inventory and download your playbooks. The network scan can suggest SSH hosts; you choose which ones to add."
-    : "Save configuration first, then test both connections and use Setup / Verify Repo and Auto-Configure in Settings as needed. Your first network scan can suggest SSH hosts for a playbook; you choose which hosts or existing Semaphore inventory to use. Configure each playbook after its Git push.";
+    ? `CLI-only: prepare an inventory and ${git === "skip" ? "download your playbooks" : "push your playbooks to Git or download them"}. The network scan can suggest SSH hosts; you choose which ones to add.`
+    : "Save configuration first, then test the selected connections in Settings as needed. Your first network scan can suggest SSH hosts for a playbook; review its inventory and variables before running it.";
   const hasPb = document.getElementById("wizHasPlaybooks").checked;
   const skipBoth = (sem === "skip" && git === "skip");
 
@@ -2901,7 +3016,7 @@ function syncHostsFromWizard() {
   const semT = document.getElementById("wizSemTarget")?.value || "";
   if (sem === "existing") document.getElementById("setSemUrl").value = semT;
   else if (sem !== "skip" && sem !== "deploy-lxc" && semT) document.getElementById("setSemHost").value = semT;
-  const repoUrl = sem === "skip" ? "" : document.getElementById("wizRepoUrl")?.value;
+  const repoUrl = document.getElementById("wizRepoUrl")?.value;
   if (repoUrl !== undefined) document.getElementById("setGitRepoUrl").value = repoUrl;
   renderPreviewOnly();
 }
@@ -3243,7 +3358,7 @@ async function saveWizardConfig() {
     const wizardState = collectWizardState();
     await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ wizard_state: wizardState }) });
     cachedSettingsMeta.wizard_state = wizardState;
-    document.getElementById("editorPushGit").classList.toggle("hidden", wizardState.wizSemChoice === "skip");
+    document.getElementById("editorPushGit").classList.toggle("hidden", wizardState.wizGitChoice === "skip");
   } catch (e) { toast("Wizard save failed: " + e.message); return; }
   toast("Wizard configuration saved. API tokens are encrypted; deployment passwords are not stored.");
 }
@@ -3274,7 +3389,7 @@ function stackDeployed(app, method, host) {
 
 function renderPreviewOnly() {
   const sem = document.getElementById("wizSemChoice").value;
-  const git = sem === "skip" ? "skip" : document.getElementById("wizGitChoice").value;
+  const git = document.getElementById("wizGitChoice").value;
   const mode = document.getElementById("wizMode")?.value || "hold-hands";
   const semT = document.getElementById("wizSemTarget")?.value || "target-host";
   const gitT = document.getElementById("wizGitTarget")?.value || "target-host";
@@ -3739,7 +3854,7 @@ async function saveWizardAndContinue() {
     const wizardState = collectWizardState();
     await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ wizard_state: wizardState }) });
     cachedSettingsMeta.wizard_state = wizardState;
-    document.getElementById("editorPushGit").classList.toggle("hidden", wizardState.wizSemChoice === "skip");
+    document.getElementById("editorPushGit").classList.toggle("hidden", wizardState.wizGitChoice === "skip");
   } catch (e) { toast("Wizard save failed: " + e.message); return; }
   if (document.getElementById("wizMode")?.value === "do-it-all" && document.getElementById("wizSemChoice")?.value !== "skip") {
     await autoConfigureExisting(true);
@@ -3936,8 +4051,7 @@ async function persistSettings(silent = false, completeOnboarding = false) {
     apt_cache_host: document.getElementById("setAptCache").value,
     show_next_steps: document.getElementById("setShowNextSteps").checked,
   };
-  if (currentView === "wizard" && document.getElementById("wizSemChoice").value !== "skip" &&
-      document.getElementById("wizGitChoice").value === "existing-git") {
+  if (currentView === "wizard" && document.getElementById("wizGitChoice").value === "existing-git") {
     if (document.getElementById("wizRepoExists")?.value === "no") {
       payload.gitea_url = document.getElementById("wizGiteaUrl")?.value.trim() || "";
       payload.git_repo_url = "";

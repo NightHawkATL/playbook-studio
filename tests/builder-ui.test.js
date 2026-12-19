@@ -7,6 +7,10 @@ const test = require("node:test");
 const html = fs.readFileSync(path.join(__dirname, "../app/static/index.html"), "utf8");
 const script = html.split("<script>")[1].split("</script>")[0].replace(/initApp\(\);\s*$/, "");
 const elements = {};
+const timers = new Map();
+let nextTimer = 1;
+const setTimer = fn => { const id = nextTimer++; timers.set(id, fn); return id; };
+const clearTimer = id => timers.delete(id);
 const element = id => elements[id] ||= {
   value: "",
   textContent: "",
@@ -25,14 +29,134 @@ const context = vm.createContext({
   TextEncoder,
   TextDecoder,
   URLSearchParams,
+  setTimeout: setTimer,
+  clearTimeout: clearTimer,
   document: { getElementById: element, querySelectorAll: () => [] },
-  window: { addEventListener() {} },
+  window: { addEventListener() {}, setTimeout: setTimer },
 });
 vm.runInContext(script, context);
 const realApiJson = context.apiJson;
 const realSyncHostsFromWizard = context.syncHostsFromWizard;
 const realRenderDetectedHostInputs = context.renderDetectedHostInputs;
 const realRenderLintFindings = context.renderLintFindings;
+
+test("autosave serializes overlapping edits and saves the latest playbook and chat", async () => {
+  vm.runInContext(`
+    sessions = []; draftSession = { id: "autosave", name: "test.yml", category: "Custom", path: "test.yml", yaml: "old", chat: [] };
+    activeId = "autosave"; rightTab = "yaml";
+  `, context);
+  const pending = [];
+  context.apiJson = (_url, options) => new Promise(resolve => pending.push({ body: JSON.parse(options.body), resolve }));
+  element("yamlEditor").value = "first";
+  context.onYamlEdit();
+  const timer = vm.runInContext('sessionSaveStates.get("autosave").timer', context);
+  assert.ok(timers.has(timer));
+  timers.get(timer)();
+  await Promise.resolve();
+  assert.equal(pending[0].body.yaml, "first");
+  element("yamlEditor").value = "latest";
+  context.onYamlEdit();
+  vm.runInContext('draftSession.chat.push({ role: "user", text: "hello" }); markSessionChanged(draftSession);', context);
+  const saving = context.flushActiveSession();
+  pending[0].resolve({ saved: true });
+  await new Promise(setImmediate);
+  assert.equal(pending.length, 2);
+  assert.equal(pending[1].body.yaml, "latest");
+  assert.equal(pending[1].body.chat[0].text, "hello");
+  pending[1].resolve({ saved: true });
+  assert.equal(await saving, true);
+  assert.equal(vm.runInContext('sessions[0].yaml', context), "latest");
+  assert.equal(vm.runInContext('draftSession', context), null);
+  assert.match(element("sessionSaveStatus").textContent, /automatically/);
+  context.apiJson = realApiJson;
+});
+
+test("failed autosave remains visible and blocks losing an unsaved draft until retry", async () => {
+  vm.runInContext(`
+    sessions = []; draftSession = { id: "autosave-failure", name: "draft.yml", category: "Custom", path: "draft.yml", yaml: "changed", chat: [] };
+    activeId = "autosave-failure";
+  `, context);
+  const originalToast = context.toast;
+  context.toast = () => {};
+  context.apiJson = async () => { throw new Error("Offline"); };
+  context.markSessionChanged(vm.runInContext("draftSession", context));
+  assert.equal(await context.flushActiveSession(), false);
+  assert.match(element("sessionSaveStatus").textContent, /failed.*Offline/i);
+  await context.closeActivePlaybook();
+  assert.equal(vm.runInContext("activeId", context), "autosave-failure");
+  context.apiJson = async () => ({ saved: true });
+  assert.equal(await context.flushActiveSession(), true);
+  assert.equal(vm.runInContext('sessions[0].yaml', context), "changed");
+  context.toast = originalToast;
+  context.apiJson = realApiJson;
+});
+
+test("deleting a playbook waits for an in-flight autosave", async () => {
+  vm.runInContext(`
+    sessions = [{ id: "delete-saving", name: "test.yml", category: "Custom", path: "test.yml", yaml: "changed", chat: [] }];
+    draftSession = null; activeId = "delete-saving"; pendingDeleteId = "delete-saving";
+  `, context);
+  const originalToast = context.toast;
+  const originalSwitch = context.switchView;
+  context.toast = () => {};
+  context.switchView = async () => true;
+  const calls = [];
+  let finishSave;
+  context.apiJson = async (_url, options) => {
+    calls.push(options.method);
+    if (options.method === "POST") return new Promise(resolve => { finishSave = resolve; });
+    return { deleted: true };
+  };
+  context.markSessionChanged(vm.runInContext("sessions[0]", context));
+  const saving = context.flushActiveSession();
+  await Promise.resolve();
+  const deleting = context.confirmDelete(false);
+  assert.deepEqual(calls, ["POST"]);
+  finishSave({ saved: true });
+  await saving;
+  await deleting;
+  assert.deepEqual(calls, ["POST", "DELETE"]);
+  assert.equal(vm.runInContext("sessions.length", context), 0);
+  context.toast = originalToast;
+  context.switchView = originalSwitch;
+  context.apiJson = realApiJson;
+});
+
+test("sign out waits for pending session saves and stops on failure", async () => {
+  vm.runInContext(`
+    sessionSaveStates.clear();
+    sessions = [{ id: "signout", name: "test.yml", category: "Custom", path: "test.yml", yaml: "old", chat: [] }];
+    sessionSaveState(sessions[0]);
+    sessions = [{ id: "signout", name: "test.yml", category: "Custom", path: "test.yml", yaml: "changed", chat: [] }];
+    draftSession = null; activeId = "signout"; currentView = "studio";
+  `, context);
+  const originalToast = context.toast;
+  context.toast = () => {};
+  let destination = "";
+  context.window.location = { assign: url => { destination = url; } };
+  const calls = [];
+  context.apiJson = async (url) => {
+    calls.push(url);
+    if (url === "/api/sessions") throw new Error("Offline");
+    return {};
+  };
+  context.markSessionChanged(vm.runInContext("sessions[0]", context));
+  await context.signOut();
+  assert.deepEqual(calls, ["/api/sessions"]);
+  assert.equal(destination, "");
+  let savedYaml;
+  context.apiJson = async (url, options) => {
+    calls.push(url);
+    if (url === "/api/sessions") savedYaml = JSON.parse(options.body).yaml;
+    return {};
+  };
+  await context.signOut();
+  assert.deepEqual(calls, ["/api/sessions", "/api/sessions", "/api/auth/logout"]);
+  assert.equal(destination, "/login");
+  assert.equal(savedYaml, "changed");
+  context.toast = originalToast;
+  context.apiJson = realApiJson;
+});
 
 test("sidebar tag action adds and edits local tags without overwriting YAML", async () => {
   vm.runInContext(`sessions = [{ id: "one", name: "one.yml", category: "Custom", path: "one.yml", tags: [], yaml: "unsaved YAML" }];`, context);
@@ -306,6 +430,56 @@ test("wizard shows deployment paths only for Docker and TrueNAS", () => {
   context.syncHostsFromWizard = realSyncHostsFromWizard;
 });
 
+test("wizard keeps Git independent when Semaphore is skipped", () => {
+  for (const id of ["wizSemDetails", "wizGitDetails", "wizExistingPlaybooks"]) {
+    element(id).querySelectorAll = () => [];
+  }
+  element("wizAnsibleCard").style = {};
+  element("wizSemChoice").value = "skip";
+  element("wizGitChoice").value = "existing-git";
+  element("wizRepoExists").value = "yes";
+  element("wizRepoUrl").value = "https://git.example.test/team/playbooks.git";
+  context.renderWizardOutputs();
+  assert.notEqual(element("wizGitChoice").disabled, true);
+  assert.match(element("wizGitDetails").innerHTML, /wizRepoExists/);
+  assert.equal(element("wizardTestSemaphore").classList.hidden, true);
+  assert.equal(element("wizardTestGit").classList.hidden, false);
+  assert.equal(element("setGitRepoUrl").value, "https://git.example.test/team/playbooks.git");
+  assert.match(element("wizardHandoffGuide").textContent, /push.*Git/i);
+  element("wizGitChoice").value = "skip";
+  context.renderWizardOutputs();
+  assert.equal(element("wizardConnectionButtons").classList.hidden, true);
+  assert.match(element("wizardHandoffGuide").textContent, /download/);
+});
+
+test("wizard saves Git configuration even when Semaphore is skipped", async () => {
+  const originalLoad = context.loadSettingsToUi;
+  const originalHealth = context.checkServicesHealth;
+  context.loadSettingsToUi = () => {};
+  context.checkServicesHealth = () => {};
+  vm.runInContext('currentView = "wizard"; cachedSettingsMeta = {};', context);
+  element("wizSemChoice").value = "skip";
+  element("wizGitChoice").value = "existing-git";
+  element("wizRepoExists").value = "no";
+  element("wizGiteaUrl").value = "https://git.example.test";
+  element("setAiResponseTimeout").value = "120";
+  let payload;
+  context.apiJson = async (_url, options) => {
+    if (options?.method === "POST") payload = JSON.parse(options.body);
+    return {};
+  };
+  try {
+    assert.equal(await context.persistSettings(true), true);
+    assert.equal(payload.gitea_url, "https://git.example.test");
+    assert.equal(payload.git_repo_url, "");
+  } finally {
+    vm.runInContext('currentView = "blank";', context);
+    context.loadSettingsToUi = originalLoad;
+    context.checkServicesHealth = originalHealth;
+    context.apiJson = realApiJson;
+  }
+});
+
 test("SSH probes check each Docker folder and keep LXC authentication-only", async () => {
   const payloads = [];
   let folder = { status: "writable", message: "Folder writable" };
@@ -467,13 +641,17 @@ test("Semaphore handoff follows the selected mode and CLI-only setting", () => {
   vm.runInContext('cachedSettingsMeta.wizard_state.wizSemChoice = "skip"', context);
   context.renderStep();
   assert.doesNotMatch(element("stepContent").innerHTML, /Configure in Semaphore/);
-  assert.doesNotMatch(element("stepContent").innerHTML, /Push .* to Git/);
+  assert.match(element("stepContent").innerHTML, /Push .* to Git/);
   assert.match(element("stepContent").innerHTML, /ansible-playbook/);
+  vm.runInContext('cachedSettingsMeta.wizard_state = { wizSemChoice: "existing", wizGitChoice: "skip" }', context);
+  context.renderStep();
+  assert.doesNotMatch(element("stepContent").innerHTML, /Push .* to Git|Configure in Semaphore/);
+  assert.match(element("stepContent").innerHTML, /Git setup is skipped/);
   element("wizSemChoice").value = "skip";
   element("wizGitChoice").value = "deploy-gitea-docker";
   element("wizMode").value = "do-it-all";
   context.renderPreviewOnly();
-  assert.doesNotMatch(element("deployActionArea").innerHTML, /Gitea/);
+  assert.match(element("deployActionArea").innerHTML, /Gitea/);
 });
 
 test("scanned hosts are added only when selected and are not duplicated", () => {
