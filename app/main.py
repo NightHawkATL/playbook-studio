@@ -3095,7 +3095,28 @@ def _finish_deployment_attempt(attempt_id: str, succeeded: bool, interrupted: bo
     with _db() as conn:
         conn.execute("DELETE FROM deployment_target_claims WHERE attempt_id=?", (attempt_id,))
         if succeeded:
-            conn.execute("DELETE FROM deployment_attempts WHERE id=? AND status='active'", (attempt_id,))
+            row = conn.execute(
+                "SELECT method, resource_json FROM deployment_attempts WHERE id=? AND status='active'",
+                (attempt_id,),
+            ).fetchone()
+            if row and row["method"] == "docker" and row["resource_json"]:
+                resource = json.loads(row["resource_json"])
+                if resource.get("host") and resource.get("dir"):
+                    failures = conn.execute(
+                        "SELECT id, resource_json FROM deployment_attempts "
+                        "WHERE method='docker' AND status='failed' AND resource_json IS NOT NULL"
+                    ).fetchall()
+                    for failure in failures:
+                        previous = json.loads(failure["resource_json"])
+                        if (str(previous.get("host", "")).strip().lower() == str(resource["host"]).strip().lower()
+                                and previous.get("ssh_port") == resource.get("ssh_port")
+                                and previous.get("dir") == resource["dir"]):
+                            conn.execute("UPDATE deployment_attempts SET status='superseded' WHERE id=?",
+                                         (failure["id"],))
+            conn.execute(
+                "UPDATE deployment_attempts SET status='succeeded', resource_json=COALESCE(resource_json, '{}') "
+                "WHERE id=? AND status='active'", (attempt_id,)
+            )
         else:
             conn.execute("UPDATE deployment_attempts SET status=? WHERE id=? AND status='active'",
                          ("interrupted" if interrupted else "failed", attempt_id))
@@ -4555,6 +4576,19 @@ def _failed_attempts(conn: sqlite3.Connection, attempt_ids: Optional[List[str]] 
     return attempts
 
 
+def _start_over_deployments(conn: sqlite3.Connection) -> tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
+    successful = _failed_attempts(conn, status="succeeded")
+    recorded_apps = {item["app"] for item in successful}
+    meta = _load_settings_raw().get("deploy_meta") or {}
+    unverified = [
+        {"app": app, "method": details.get("method", "unknown")}
+        for app, details in meta.items()
+        if app in ("semaphore", "gitea") and isinstance(details, dict)
+        and app not in recorded_apps and isinstance(details.get("method", "unknown"), str)
+    ] if isinstance(meta, dict) else []
+    return successful, unverified
+
+
 @app.get("/api/settings/start-over/attempts")
 def start_over_attempts():
     _recover_if_idle()
@@ -4562,8 +4596,10 @@ def start_over_attempts():
         active = bool(conn.execute(
             "SELECT 1 FROM deployment_attempts WHERE status IN ('active', 'cleaning') LIMIT 1"
         ).fetchone() or conn.execute("SELECT 1 FROM kv WHERE k='setup_reset_in_progress'").fetchone())
+        successful, unverified = _start_over_deployments(conn)
         return {"active": active, "attempts": _failed_attempts(conn),
                 "interrupted": _failed_attempts(conn, status="interrupted"),
+                "successful": successful, "unverified": unverified,
                 "mode": _load_settings_raw()["mode"]}
 
 
@@ -4573,9 +4609,11 @@ def review_start_over(body: StartOverReviewIn):
         _recover_interrupted_operations()
         with _db() as conn:
             attempts = _failed_attempts(conn, body.attempt_ids)
+            successful, unverified = _start_over_deployments(conn)
     if not body.delete_data and any(item["method"] == "lxc" for item in attempts):
         raise HTTPException(400, "Removing a Proxmox LXC also deletes its root disk; approve data deletion to continue.")
-    review = {"attempts": attempts, "delete_data": body.delete_data,
+    review = {"attempts": attempts, "successful": successful, "unverified": unverified,
+              "delete_data": body.delete_data,
               "mode": _load_settings_raw()["mode"]}
     return {"review_token": FERNET.encrypt(json.dumps(review, sort_keys=True).encode()).decode(), **review}
 
@@ -4813,8 +4851,10 @@ async def _start_over_locked(body: StartOverIn):
         ).fetchone() or conn.execute("SELECT 1 FROM kv WHERE k='setup_reset_in_progress'").fetchone():
             raise HTTPException(409, "Wait for deployment or cleanup to finish before restarting setup.")
         attempts = _failed_attempts(conn, body.attempt_ids)
+        successful, unverified = _start_over_deployments(conn)
         mode = _load_settings_raw()["mode"]
-        if review != {"attempts": attempts, "delete_data": body.delete_data, "mode": mode}:
+        if review != {"attempts": attempts, "successful": successful, "unverified": unverified,
+                      "delete_data": body.delete_data, "mode": mode}:
             raise HTTPException(409, "The cleanup selection changed; review it again.")
         if not body.delete_data and any(item["method"] == "lxc" for item in attempts):
             raise HTTPException(400, "Removing a Proxmox LXC also deletes its root disk.")
