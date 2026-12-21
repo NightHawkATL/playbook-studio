@@ -1568,3 +1568,86 @@ test("refinement explains when no rules can be remembered", async () => {
   assert.match(element("lintRefineStatus").textContent, /1 lint finding\(s\) remain/);
   assert.match(element("lintRefineStatus").textContent, /nothing was remembered/);
 });
+
+test("start over refuses an active deployment and permits reset without cleanup", async () => {
+  const calls = [];
+  let active = true;
+  let reloaded = false;
+  context.location = { reload() { reloaded = true; } };
+  context.apiJson = async (url, options) => {
+    calls.push({ url, body: options?.body && JSON.parse(options.body) });
+    if (url.endsWith("/attempts")) return { active, attempts: [] };
+    if (url.endsWith("/review")) return { review_token: "review" };
+    return { reset: true };
+  };
+  context.confirmAction = async () => true;
+  await context.openStartOver();
+  assert.equal(element("startOverConfirm").disabled, true);
+  assert.match(element("startOverStatus").textContent, /active deployment/);
+  active = false;
+  await context.openStartOver();
+  assert.equal(element("startOverConfirm").disabled, false);
+  await context.restartSetup();
+  assert.deepEqual(calls.at(-1).body.attempt_ids, []);
+  assert.equal(calls.at(-1).body.delete_data, false);
+  assert.equal(reloaded, true);
+});
+
+test("start over requires separate approval before deleting selected data", async () => {
+  const attempt = { id: "a".repeat(32), app: "semaphore", method: "docker",
+    resource: { host: "host", dir: "/deploy", volume: "managed" } };
+  const calls = [];
+  let confirmations = 0;
+  context.apiJson = async (url, options) => {
+    calls.push({ url, body: options?.body && JSON.parse(options.body) });
+    if (url.endsWith("/attempts")) return { active: false, attempts: [attempt] };
+    if (url.endsWith("/review")) return { review_token: "review" };
+    return { reset: true };
+  };
+  context.confirmAction = async () => {
+    assert.equal(element("startOverCancel").disabled, true);
+    return ++confirmations === 1;
+  };
+  await context.openStartOver();
+  element(`startOverAttempt-${attempt.id}`).checked = true;
+  element(`startOverPassword-${attempt.id}`).value = "test-password";
+  element("startOverDeleteData").checked = true;
+  await context.restartSetup();
+  assert.equal(confirmations, 2);
+  assert.equal(element("startOverCancel").disabled, false);
+  assert.equal(calls.some(call => call.url === "/api/settings/start-over"), false);
+  assert.match(element("startOverStatus").textContent, /nothing was reset/);
+  context.confirmAction = async () => true;
+  await context.restartSetup();
+  assert.equal(calls.at(-1).body.ssh_passwords[attempt.id], "test-password");
+  assert.equal(calls.at(-1).body.delete_data, true);
+});
+
+test("start over warns that interrupted operations require manual inspection", async () => {
+  const attempt = { id: "b".repeat(32), app: "gitea", method: "truenas",
+    resource: { app_name: "managed-app", truenas_url: "https://nas", dir: "/mnt/data" } };
+  let message = "";
+  context.apiJson = async url => url.endsWith("/attempts")
+    ? { active: false, attempts: [], interrupted: [attempt] } : { review_token: "review" };
+  context.confirmAction = async text => { message = text; return false; };
+  await context.openStartOver();
+  assert.match(element("startOverAttempts").innerHTML, /Interrupted operations.*manual/i);
+  await context.restartSetup();
+  assert.match(message, /Interrupted operations require manual inspection/);
+});
+
+test("start over displays cleanup failures without reloading", async () => {
+  let reloaded = false;
+  context.location = { reload() { reloaded = true; } };
+  context.apiJson = async url => {
+    if (url.endsWith("/attempts")) return { active: false, attempts: [] };
+    if (url.endsWith("/review")) return { review_token: "review" };
+    throw new Error("Unverified resource");
+  };
+  context.confirmAction = async () => true;
+  await context.openStartOver();
+  await context.restartSetup();
+  assert.equal(reloaded, false);
+  assert.match(element("startOverStatus").textContent, /settings were preserved.*resources may already have been removed.*Unverified resource/);
+  assert.equal(element("startOverConfirm").disabled, false);
+});
