@@ -182,7 +182,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 if method == "filesystem.stat":
                     return {"type": "DIRECTORY"}
                 if method == "app.create":
-                    return {"name": "semaphore", "state": "RUNNING"}
+                    return {"name": args[0]["app_name"], "state": "RUNNING"}
                 raise AssertionError(method)
 
         @asynccontextmanager
@@ -201,6 +201,35 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["success"])
         self.assertIn("web interface did not respond", " ".join(result["logs"]))
         self.assertEqual(main._load_settings_raw()["deploy_meta"]["semaphore"]["method"], "truenas")
+        attempts = main.start_over_attempts()["attempts"]
+        self.assertEqual(len(attempts), 1)
+        self.assertTrue(attempts[0]["resource"]["app_name"].startswith("playbook-studio-semaphore-"))
+        self.assertNotIn("key", json.dumps(attempts))
+
+    async def test_truenas_unexpected_create_result_requires_manual_inspection(self):
+        class FakeClient:
+            async def call(self, method, *args, **kwargs):
+                if method in ("app.query", "filesystem.listdir"):
+                    return []
+                if method == "filesystem.stat":
+                    return {"type": "DIRECTORY"}
+                if method == "app.create":
+                    return 123
+                raise AssertionError(method)
+
+        @asynccontextmanager
+        async def fake_client(*args):
+            yield FakeClient()
+
+        with patch.object(main, "truenas_client", fake_client):
+            result = await main._execute_stack_deploy(main.DeployStackIn(
+                app="semaphore", method="truenas", host="nas", storage_path="/mnt/pool/sem",
+                truenas_url="https://nas.test", truenas_user="admin", truenas_key="key",
+                app_admin_password="password"))
+        self.assertFalse(result["success"])
+        state = main.start_over_attempts()
+        self.assertEqual(state["attempts"], [])
+        self.assertEqual(len(state["interrupted"]), 1)
 
     def test_truenas_storage_candidates_do_not_guess_unknown_disks(self):
         pools = [
@@ -1283,6 +1312,257 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(main.get_settings()["onboarding_completed"])
         self.assertFalse(main.get_settings()["has_git_token"])
         self.assertFalse(main.get_settings()["has_ansible_ssh_private_key"])
+
+    def failed_attempt(self, attempt_id, method, resource):
+        body = main.DeployStackIn(app="semaphore", method=method, host="example.test")
+        main._begin_deployment_attempt(attempt_id, body)
+        main._set_attempt_resource(attempt_id, resource)
+        main._finish_deployment_attempt(attempt_id, False)
+
+    async def test_start_over_reset_only_preserves_playbooks_and_does_not_clean_resources(self):
+        attempt_id = "a" * 32
+        self.failed_attempt(attempt_id, "docker", {"host": "example.test"})
+        main.save_settings({"onboarding_completed": True, "git_token": "test-token"})
+        main.upsert_session(main.SessionIn(id="one", name="one.yml", path="one.yml", yaml="contents"))
+        review = main.review_start_over(main.StartOverReviewIn(attempt_ids=[]))
+        with patch.object(main, "_cleanup_failed_docker", new_callable=AsyncMock) as cleanup:
+            result = await main.start_over(main.StartOverIn(attempt_ids=[], review_token=review["review_token"]))
+        self.assertTrue(result["reset"])
+        cleanup.assert_not_awaited()
+        self.assertEqual(main.list_sessions()[0]["yaml"], "contents")
+        self.assertFalse(main.get_settings()["has_git_token"])
+        self.assertEqual(main.start_over_attempts()["attempts"], [])
+
+    async def test_start_over_authenticated_http_flow(self):
+        main.save_settings({"git_token": "test-token"})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            response = await client.get("/api/settings/start-over/attempts")
+            self.assertEqual(response.status_code, 401)
+            await self.login_client(client)
+            response = await client.post("/api/settings/start-over/review",
+                                         json={"attempt_ids": [], "delete_data": False})
+            self.assertEqual(response.status_code, 200)
+            response = await client.post("/api/settings/start-over", json={
+                "attempt_ids": [], "delete_data": False, "review_token": response.json()["review_token"]
+            })
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.json()["reset"])
+        self.assertFalse(main.get_settings()["has_git_token"])
+
+    async def test_start_over_binds_review_to_selection_and_data_choice(self):
+        first, second = "a" * 32, "b" * 32
+        self.failed_attempt(first, "docker", {"host": "one"})
+        self.failed_attempt(second, "docker", {"host": "two"})
+        review = main.review_start_over(main.StartOverReviewIn(attempt_ids=[first]))
+        for ids, delete_data in (([second], False), ([first], True)):
+            with self.subTest(ids=ids, delete_data=delete_data):
+                with self.assertRaises(HTTPException) as error:
+                    await main.start_over(main.StartOverIn(
+                        attempt_ids=ids, delete_data=delete_data, review_token=review["review_token"]
+                    ))
+                self.assertEqual(error.exception.status_code, 409)
+        with self.assertRaises(HTTPException):
+            main.review_start_over(main.StartOverReviewIn(attempt_ids=[first, first]))
+        with self.assertRaises(HTTPException):
+            await main.start_over(main.StartOverIn(attempt_ids=[first], review_token="invalid"))
+        self.assertEqual(len(main.start_over_attempts()["attempts"]), 2)
+
+    async def test_start_over_keeps_settings_and_reports_remaining_attempts_after_partial_failure(self):
+        first, second = "a" * 32, "b" * 32
+        self.failed_attempt(first, "docker", {"host": "one"})
+        self.failed_attempt(second, "docker", {"host": "two"})
+        main.save_settings({"git_token": "test-token"})
+        review = main.review_start_over(main.StartOverReviewIn(attempt_ids=[first, second]))
+        with patch.object(main, "_cleanup_failed_docker", new_callable=AsyncMock,
+                          side_effect=[None, HTTPException(409, "unverified")]):
+            with self.assertRaises(HTTPException):
+                await main.start_over(main.StartOverIn(
+                    attempt_ids=[first, second], review_token=review["review_token"]
+                ))
+        self.assertTrue(main.get_settings()["has_git_token"])
+        state = main.start_over_attempts()
+        self.assertFalse(state["active"])
+        self.assertEqual(state["attempts"], [])
+        self.assertEqual([item["id"] for item in state["interrupted"]], [second])
+
+    async def test_start_over_blocks_concurrent_deployments_and_restart(self):
+        attempt_id = "a" * 32
+        body = main.DeployStackIn(app="semaphore", method="docker", host="example.test")
+        with main._setup_operation_lock(exclusive=False):
+            main._begin_deployment_attempt(attempt_id, body)
+            self.assertTrue(main.start_over_attempts()["active"])
+            with self.assertRaises(HTTPException):
+                main.restart_setup()
+            with self.assertRaises(HTTPException):
+                main.review_start_over(main.StartOverReviewIn(attempt_ids=[]))
+            main._finish_deployment_attempt(attempt_id, False)
+        review = main.review_start_over(main.StartOverReviewIn(attempt_ids=[]))
+        with main._setup_operation_lock(exclusive=True):
+            with main._db() as conn:
+                conn.execute("INSERT INTO kv (k, v) VALUES ('setup_reset_in_progress', '1')")
+            with self.assertRaises(HTTPException):
+                main._begin_deployment_attempt(attempt_id, body)
+            with self.assertRaises(HTTPException):
+                await main.start_over(main.StartOverIn(attempt_ids=[], review_token=review["review_token"]))
+
+    async def test_interrupted_operations_require_manual_inspection_but_do_not_block_reset(self):
+        attempt_id = "a" * 32
+        body = main.DeployStackIn(app="semaphore", method="docker", host="example.test")
+        main._begin_deployment_attempt(attempt_id, body)
+        main._set_attempt_resource(attempt_id, {"host": "example.test", "dir": "/deploy"})
+        with main._db() as conn:
+            conn.execute("INSERT INTO kv (k, v) VALUES ('setup_reset_in_progress', '1')")
+        state = main.start_over_attempts()
+        self.assertFalse(state["active"])
+        self.assertEqual(state["attempts"], [])
+        self.assertEqual(state["interrupted"][0]["id"], attempt_id)
+        with self.assertRaises(HTTPException):
+            main.review_start_over(main.StartOverReviewIn(attempt_ids=[attempt_id]))
+        review = main.review_start_over(main.StartOverReviewIn(attempt_ids=[]))
+        with patch.object(main, "_cleanup_failed_docker", new_callable=AsyncMock) as cleanup:
+            await main.start_over(main.StartOverIn(attempt_ids=[], review_token=review["review_token"]))
+        cleanup.assert_not_awaited()
+
+    async def test_exception_after_recording_deployment_requires_manual_inspection(self):
+        body = main.DeployStackIn(app="semaphore", method="docker", host="example.test")
+
+        async def interrupted(_body, attempt_id, _emit):
+            main._set_attempt_resource(attempt_id, {"host": "example.test", "dir": "/deploy"})
+            raise HTTPException(503, "connection lost")
+
+        with patch.object(main, "_execute_stack_deploy_attempt", side_effect=interrupted):
+            with self.assertRaises(HTTPException):
+                await main._execute_stack_deploy(body)
+        state = main.start_over_attempts()
+        self.assertEqual(state["attempts"], [])
+        self.assertEqual(len(state["interrupted"]), 1)
+
+    async def test_cleanup_excludes_new_deployments_until_it_finishes(self):
+        attempt_id = "a" * 32
+        self.failed_attempt(attempt_id, "docker", {"host": "example.test", "dir": "/deploy"})
+        review = main.review_start_over(main.StartOverReviewIn(attempt_ids=[attempt_id]))
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def cleanup(*_args):
+            entered.set()
+            await release.wait()
+
+        with patch.object(main, "_cleanup_failed_docker", side_effect=cleanup):
+            task = asyncio.create_task(main.start_over(main.StartOverIn(
+                attempt_ids=[attempt_id], review_token=review["review_token"]
+            )))
+            await entered.wait()
+            try:
+                body = main.DeployStackIn(app="gitea", method="docker", host="example.test")
+                with self.assertRaises(HTTPException):
+                    await main._execute_stack_deploy(body)
+                self.assertTrue(main.start_over_attempts()["active"])
+            finally:
+                release.set()
+                await task
+
+    async def test_docker_cleanup_checks_ownership_and_only_deletes_approved_data(self):
+        attempt_id, container_id = "a" * 32, "b" * 64
+        volume = "playbook-studio-semaphore-" + "c" * 24
+        attempt = {"id": attempt_id, "app": "semaphore", "resource": {
+            "marker": attempt_id, "dir": "/deploy", "volume": volume
+        }}
+        container = [{"Config": {"Labels": {
+            "com.playbook-studio.attempt": attempt_id,
+            "com.docker.compose.project.working_dir": "/deploy",
+            "com.docker.compose.service": "semaphore",
+        }}, "State": {"Running": True}}]
+        commands = []
+
+        async def remote(_resource, _password, command):
+            commands.append(command)
+            if command.startswith("docker volume ls"):
+                return volume
+            if command.startswith("docker volume inspect"):
+                return json.dumps([{"Labels": {"com.playbook-studio.attempt": attempt_id}}])
+            if command.startswith("docker ps"):
+                return container_id
+            if command.startswith("docker inspect"):
+                return json.dumps(container)
+            return ""
+
+        with patch.object(main, "_recovery_ssh", side_effect=remote):
+            await main._cleanup_failed_docker(attempt, "", False)
+            self.assertIn(f"docker stop {container_id}", commands)
+            self.assertIn(f"docker rm {container_id}", commands)
+            self.assertFalse(any(command.startswith("docker volume") for command in commands))
+            commands.clear()
+            await main._cleanup_failed_docker(attempt, "", True)
+            self.assertIn(f"docker volume rm {volume}", commands)
+            self.assertEqual(sum(command.startswith("docker volume inspect") for command in commands), 2)
+            commands.clear()
+            container[0]["Config"]["Labels"]["com.docker.compose.project.working_dir"] = "/other"
+            with self.assertRaises(HTTPException):
+                await main._cleanup_failed_docker(attempt, "", True)
+            self.assertFalse(any(command.startswith(("docker stop", "docker rm", "docker volume rm"))
+                                 for command in commands))
+
+    async def test_lxc_cleanup_requires_consent_and_rejects_attached_storage(self):
+        attempt_id = "a" * 32
+        marker = f"playbook-studio-{attempt_id}"
+        resource = {"marker": marker, "ctid": 101, "ssh_user": "root",
+                    "rootfs": "rootfs: local-lvm:vm-101-disk-0,size=8G"}
+        attempt = {"id": attempt_id, "resource": resource}
+        self.failed_attempt(attempt_id, "lxc", resource)
+        with self.assertRaises(HTTPException):
+            main.review_start_over(main.StartOverReviewIn(attempt_ids=[attempt_id], delete_data=False))
+        with patch.object(main, "_recovery_ssh", new_callable=AsyncMock) as remote:
+            with self.assertRaises(HTTPException):
+                await main._cleanup_failed_lxc(attempt, "", False)
+            remote.assert_not_awaited()
+            remote.return_value = f"tags: {marker}\n{resource['rootfs']}\nmp0: local:other"
+            with self.assertRaises(HTTPException):
+                await main._cleanup_failed_lxc(attempt, "", True)
+            self.assertFalse(any("destroy" in call.args[2] for call in remote.await_args_list))
+            remote.reset_mock()
+            config = f"tags: {marker}\n{resource['rootfs']}"
+            remote.side_effect = [config, "status: running", "", config, ""]
+            await main._cleanup_failed_lxc(attempt, "", True)
+            self.assertEqual([call.args[2] for call in remote.await_args_list],
+                             ["pct config 101", "pct status 101", "pct stop 101",
+                              "pct config 101", "pct destroy 101"])
+
+    async def test_truenas_cleanup_verifies_name_and_passes_data_choice_to_job(self):
+        attempt_id = "a" * 32
+        name = f"playbook-studio-semaphore-{attempt_id[:12]}"
+        attempt = {"id": attempt_id, "app": "semaphore", "resource": {
+            "app_name": name, "truenas_url": "https://nas.test", "truenas_user": "admin"
+        }}
+        calls = []
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                pass
+            async def call(self, method, *args, **kwargs):
+                calls.append((method, args))
+                if method == "app.query":
+                    return [{"name": name}]
+                if method == "app.delete":
+                    return 123
+                if method == "core.get_jobs":
+                    return [{"state": "SUCCESS", "result": True}]
+                raise AssertionError(method)
+
+        with patch.object(main, "_truenas_credentials", return_value=("https://nas.test", "admin", "key")), \
+             patch.object(main, "truenas_client", return_value=FakeClient()):
+            await main._cleanup_failed_truenas(attempt, False)
+            self.assertFalse(calls[1][1][1]["remove_ix_volumes"])
+            self.assertFalse(calls[1][1][1]["remove_images"])
+            calls.clear()
+            await main._cleanup_failed_truenas(attempt, True)
+            self.assertTrue(calls[1][1][1]["remove_ix_volumes"])
+            calls.clear()
+            attempt["resource"]["app_name"] = "some-other-app"
+            with self.assertRaises(HTTPException):
+                await main._cleanup_failed_truenas(attempt, True)
+            self.assertEqual(calls, [])
 
     def test_updating_tags_preserves_unsaved_playbook_fields(self):
         main.upsert_session(main.SessionIn(id="one", name="one.yml", path="one.yml", yaml="original", tags=["old"]))

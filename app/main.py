@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import binascii
+import fcntl
 import hashlib
 import ipaddress
 import json
@@ -15,6 +16,7 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 from urllib.parse import quote, urlparse, urlsplit
@@ -26,7 +28,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
 from google import genai
 from google.genai import errors as genai_errors, types as genai_types
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from app import auth
 from app.linter import LintFinding, lint_playbook, lint_playbook_with_status
@@ -104,6 +106,15 @@ def _db() -> sqlite3.Connection:
 def _init_db() -> None:
     with _db() as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS deployment_attempts (
+                id TEXT PRIMARY KEY,
+                app TEXT NOT NULL,
+                method TEXT NOT NULL,
+                status TEXT NOT NULL,
+                resource_json TEXT
+            )
+        """)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY,
@@ -1271,9 +1282,55 @@ def save_settings(payload: Dict[str, Any]):
 
 @app.post("/api/settings/restart")
 def restart_setup():
+    with _setup_operation_lock(exclusive=True):
+        _recover_interrupted_operations()
+        return _restart_setup_locked()
+
+
+def _restart_setup_locked():
     with _db() as conn:
-        conn.execute("DELETE FROM kv WHERE k IN ('settings', 'lint_lessons', 'scanned_hosts', 'scan_cidrs') OR k LIKE 'secret:%'")
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute(
+            "SELECT 1 FROM deployment_attempts WHERE status IN ('active', 'cleaning') LIMIT 1"
+        ).fetchone() or conn.execute("SELECT 1 FROM kv WHERE k='setup_reset_in_progress'").fetchone():
+            raise HTTPException(409, "Wait for deployment or cleanup to finish before restarting setup.")
+        _clear_setup(conn)
     return {"reset": True}
+
+
+def _clear_setup(conn: sqlite3.Connection) -> None:
+    conn.execute("DELETE FROM kv WHERE k IN ('settings', 'lint_lessons', 'scanned_hosts', 'scan_cidrs') OR k LIKE 'secret:%'")
+    conn.execute("DELETE FROM deployment_attempts")
+
+
+@contextmanager
+def _setup_operation_lock(exclusive: bool):
+    with DB_PATH.with_suffix(".setup.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock.fileno(), (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise HTTPException(409, "Wait for deployment or cleanup to finish before restarting setup.") from exc
+        try:
+            yield
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def _recover_interrupted_operations() -> None:
+    with _db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM deployment_attempts WHERE status IN ('active', 'cleaning') AND resource_json IS NULL")
+        conn.execute("UPDATE deployment_attempts SET status='interrupted' WHERE status IN ('active', 'cleaning')")
+        conn.execute("DELETE FROM kv WHERE k='setup_reset_in_progress'")
+
+
+def _recover_if_idle() -> None:
+    try:
+        with _setup_operation_lock(exclusive=True):
+            _recover_interrupted_operations()
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
 
 
 def _ensure_default_ssh_key(force: bool = False) -> tuple[str, str]:
@@ -2968,6 +3025,40 @@ def remove_scanned_host(ip: str):
 
 # -------------------- SSH Probe & Deployment Execution --------------------
 
+def _begin_deployment_attempt(attempt_id: str, body: DeployStackIn) -> None:
+    with _db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM kv WHERE k='setup_reset_in_progress'").fetchone():
+            raise HTTPException(409, "Setup is being reset; wait before deploying.")
+        conn.execute(
+            "INSERT INTO deployment_attempts (id, app, method, status) VALUES (?, ?, ?, 'active')",
+            (attempt_id, body.app, body.method),
+        )
+
+
+def _set_attempt_resource(attempt_id: str, resource: Dict[str, Any]) -> None:
+    with _db() as conn:
+        updated = conn.execute(
+            "UPDATE deployment_attempts SET resource_json=? WHERE id=? AND status='active'",
+            (json.dumps(resource), attempt_id),
+        )
+        if updated.rowcount != 1:
+            raise RuntimeError("Deployment attempt could not be recorded.")
+
+
+def _finish_deployment_attempt(attempt_id: str, succeeded: bool, interrupted: bool = False) -> None:
+    with _db() as conn:
+        if succeeded:
+            conn.execute("DELETE FROM deployment_attempts WHERE id=? AND status='active'", (attempt_id,))
+        else:
+            conn.execute("UPDATE deployment_attempts SET status=? WHERE id=? AND status='active'",
+                         ("interrupted" if interrupted else "failed", attempt_id))
+            conn.execute(
+                "DELETE FROM deployment_attempts WHERE id=? AND status IN ('failed', 'interrupted') AND resource_json IS NULL",
+                (attempt_id,),
+            )
+
+
 def _docker_deployment_path(path: str) -> str:
     path = path.strip()
     if (not path.startswith("/") or any(ord(char) < 32 or ord(char) == 127 for char in path)
@@ -3034,10 +3125,16 @@ def _docker_retry_compose_details(document: bytes, app: str) -> Dict[str, Any]:
         volume_name = None
         if named:
             data = compose.get("volumes")
-            if not isinstance(data, dict) or set(data) != {"data"} or not isinstance(data["data"], dict) or set(data["data"]) != {"name"}:
+            if (not isinstance(data, dict) or set(data) != {"data"} or not isinstance(data["data"], dict)
+                    or not {"name"} <= set(data["data"]) or set(data["data"]) - {"name", "labels"}):
                 raise ValueError
             volume_name = data["data"]["name"]
             if not isinstance(volume_name, str) or not re.fullmatch(rf"playbook-studio-{app}-[0-9a-f]{{24}}", volume_name):
+                raise ValueError
+            volume_labels = data["data"].get("labels", {})
+            if (not isinstance(volume_labels, dict) or set(volume_labels) - {"com.playbook-studio.attempt"}
+                    or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value)
+                           for value in volume_labels.values())):
                 raise ValueError
         elif "volumes" in compose:
             raise ValueError
@@ -3174,7 +3271,7 @@ fi"""
     return result
 
 
-async def _deploy_proxmox_lxc(body: DeployStackIn, run_remote, fernet_key: str, emit=None) -> Dict[str, Any]:
+async def _deploy_proxmox_lxc(body: DeployStackIn, run_remote, fernet_key: str, attempt_id: str, emit=None) -> Dict[str, Any]:
     """Provision a Debian 12 LXC on a Proxmox VE host via SSH and install Semaphore or Gitea as a native systemd service."""
     logs: List[str] = []
 
@@ -3270,13 +3367,19 @@ async def _deploy_proxmox_lxc(body: DeployStackIn, run_remote, fernet_key: str, 
         net0 = f"name=eth0,bridge={bridge}{vlan_part},ip=dhcp"
 
     # 6. Create and start the LXC
+    attempt_resource = {
+        "host": body.host, "ssh_port": body.ssh_port, "ssh_user": body.ssh_user,
+        "ctid": ctid, "marker": f"playbook-studio-{attempt_id}",
+    }
+    _set_attempt_resource(attempt_id, attempt_resource)
     create_cmd = (
         f"{sudo}pct create {ctid} {shlex.quote(template_vol)} "
         f"--hostname {shlex.quote(hostname)} "
         f"--cores {int(body.lxc_cores)} --memory {int(body.lxc_memory)} --swap 512 "
         f"--rootfs {shlex.quote(storage)}:{int(body.lxc_disk_gb)} "
         f"--net0 {shlex.quote(net0)} "
-        f"--unprivileged 1 --features nesting=1 --onboot 1 --start 1"
+        f"--unprivileged 1 --features nesting=1 --onboot 1 --start 1 "
+        f"--tags {shlex.quote('playbook-studio-' + attempt_id)}"
     )
     rc, out = await run_remote(create_cmd)
     if rc != 0:
@@ -3284,6 +3387,13 @@ async def _deploy_proxmox_lxc(body: DeployStackIn, run_remote, fernet_key: str, 
         if out:
             await log(out)
         return {"success": False, "logs": logs}
+    rc_config, created_config = await run_remote(f"{sudo}pct config {ctid}")
+    roots = [line for line in created_config.splitlines() if line.startswith("rootfs:")]
+    if rc_config == 0 and len(roots) == 1:
+        attempt_resource["rootfs"] = roots[0]
+        _set_attempt_resource(attempt_id, attempt_resource)
+    else:
+        await log("[WARN] The LXC root disk could not be recorded; automatic cleanup will not be available.")
     await log(f"[3/6] Provisioned & started LXC {ctid} ({hostname}) on {storage} ({net0}).")
 
     # 7. Discover LXC IP address
@@ -3576,7 +3686,7 @@ journalctl -u {body.app} -n 50 --no-pager
     }
 
 
-async def _execute_truenas_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any]:
+async def _execute_truenas_deploy(body: DeployStackIn, attempt_id: str, emit=None) -> Dict[str, Any]:
     url, username, key = _truenas_credentials(
         body.app, body.truenas_url or "", body.truenas_user or "", body.truenas_key
     )
@@ -3603,14 +3713,17 @@ async def _execute_truenas_deploy(body: DeployStackIn, emit=None) -> Dict[str, A
     db_password = ""
     semaphore_encryption = ""
     creation_started = False
+    creation_finished = False
     try:
         async with truenas_client(url, username, key) as client:
             _save_truenas_credentials(body.app, url, username, key)
             await log("[CHECK] TrueNAS API authentication succeeded.")
-            existing = await client.call("app.query", [["name", "=", body.app]])
+            existing = await client.call("app.query", [])
             if not isinstance(existing, list):
                 raise TrueNASError("TrueNAS returned an invalid app list.")
-            if existing:
+            prefix = f"playbook-studio-{body.app}-"
+            if any(isinstance(item, dict) and (item.get("name") == body.app or
+                   str(item.get("name", "")).startswith(prefix)) for item in existing):
                 raise TrueNASError(f"An app named {body.app} already exists. Review it in TrueNAS Apps.")
             for directory in paths:
                 info = await client.call("filesystem.stat", directory)
@@ -3626,9 +3739,10 @@ async def _execute_truenas_deploy(body: DeployStackIn, emit=None) -> Dict[str, A
             if not host:
                 raise TrueNASError("Invalid TrueNAS host.")
             service_url = f"http://{f'[{host}]' if ':' in host else host}:{body.web_port}"
+            app_name = f"{prefix}{attempt_id[:12]}"
             if body.app == "semaphore":
                 app_settings = {
-                    "app_name": "semaphore",
+                    "app_name": app_name,
                     "custom_app": True,
                     "custom_compose_config": {
                         "services": {"semaphore": {
@@ -3655,7 +3769,7 @@ async def _execute_truenas_deploy(body: DeployStackIn, emit=None) -> Dict[str, A
                     return {"type": "host_path", "host_path_config": {"path": directory, "acl_enable": False}}
 
                 app_settings = {
-                    "app_name": "gitea", "catalog_app": "gitea", "train": "community",
+                    "app_name": app_name, "catalog_app": "gitea", "train": "community",
                     "values": {
                         "gitea": {"db_password": (db_password := secrets.token_hex(24)), "root_url": service_url},
                         "network": {"web_port": {"bind_mode": "published", "port_number": body.web_port}},
@@ -3664,12 +3778,16 @@ async def _execute_truenas_deploy(body: DeployStackIn, emit=None) -> Dict[str, A
                     },
                 }
             await log(f"[INFO] Creating {body.app} in TrueNAS Apps; this can take several minutes.")
+            _set_attempt_resource(attempt_id, {
+                "truenas_url": url, "truenas_user": username, "app_name": app_name, "dir": path,
+            })
             creation_started = True
             result = await client.call("app.create", app_settings, timeout=900)
-            if not isinstance(result, dict) or result.get("name") != body.app:
+            if not isinstance(result, dict) or result.get("name") != app_name:
                 raise TrueNASError("TrueNAS returned an unexpected app creation result. Check TrueNAS Apps before retrying.")
+            creation_finished = True
             meta = dict(_load_settings_raw().get("deploy_meta") or {})
-            meta[body.app] = {"method": "truenas", "truenas_api_url": url, "host": host,
+            meta[body.app] = {"method": "truenas", "truenas_api_url": url, "truenas_app_name": app_name, "host": host,
                               "dir": path, "web_port": body.web_port}
             values = {"deploy_meta": meta, f"{body.app}_url": service_url, f"{body.app}_host": host,
                       f"auto_update_{body.app}": False}
@@ -3682,7 +3800,7 @@ async def _execute_truenas_deploy(body: DeployStackIn, emit=None) -> Dict[str, A
                 if state in ("CRASHED", "STOPPED"):
                     break
                 await asyncio.sleep(2)
-                apps = await client.call("app.query", [["name", "=", body.app]])
+                apps = await client.call("app.query", [["name", "=", app_name]])
                 if not isinstance(apps, list) or len(apps) != 1 or not isinstance(apps[0], dict):
                     raise TrueNASError("Could not verify the app state. Check TrueNAS Apps before retrying.")
                 state = apps[0].get("state")
@@ -3729,16 +3847,32 @@ async def _execute_truenas_deploy(body: DeployStackIn, emit=None) -> Dict[str, A
         await log(f"[FAIL] {message}")
         if creation_started:
             await log("[ACTION] Check TrueNAS Apps and active jobs before retrying; creation may have continued.")
-        return {"success": False, "logs": logs}
+        return {"success": False, "logs": logs, "cleanup_uncertain": creation_started and not creation_finished}
 
 
 async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any]:
+    _recover_if_idle()
+    with _setup_operation_lock(exclusive=False):
+        attempt_id = secrets.token_hex(16)
+        _begin_deployment_attempt(attempt_id, body)
+        result = None
+        try:
+            result = await _execute_stack_deploy_attempt(body, attempt_id, emit)
+            return result
+        finally:
+            _finish_deployment_attempt(
+                attempt_id, bool(result and result.get("success")),
+                result is None or bool(result.get("cleanup_uncertain")),
+            )
+
+
+async def _execute_stack_deploy_attempt(body: DeployStackIn, attempt_id: str, emit=None) -> Dict[str, Any]:
     if not body.host:
         raise HTTPException(400, "Target host is required.")
     if body.app not in ("semaphore", "gitea") or body.method not in ("docker", "truenas", "lxc"):
         raise HTTPException(400, "Invalid deployment service or method.")
     if body.method == "truenas":
-        return await _execute_truenas_deploy(body, emit)
+        return await _execute_truenas_deploy(body, attempt_id, emit)
     if not 1 <= body.web_port <= 65535:
         raise HTTPException(400, "Web port must be between 1 and 65535.")
 
@@ -3754,7 +3888,6 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
     adm_user = (body.app_admin_user or "admin").strip() or "admin"
     adm_pass = (body.app_admin_password or "").strip() or "admin"
     adm_email = (body.app_admin_email or "admin@localhost").strip() or "admin@localhost"
-    attempt_id = secrets.token_hex(16)
     volume_source = "data" if body.docker_named_volume else "./data"
     if body.app == "semaphore":
         service = "semaphore"
@@ -3803,7 +3936,7 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
     volume_name = None
     if body.docker_named_volume:
         volume_name = f"playbook-studio-{body.app}-{secrets.token_hex(12)}"
-        compose["volumes"] = {"data": {"name": volume_name}}
+        compose["volumes"] = {"data": {"name": volume_name, "labels": {"com.playbook-studio.attempt": attempt_id}}}
     compose_text = yaml.safe_dump(compose, sort_keys=False)
 
     # Build SSH command runner
@@ -3819,12 +3952,14 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
         cmd = ssh_prefix + [command_str]
         proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         stdout, stderr = await proc.communicate()
+        if proc.returncode == 255:
+            raise HTTPException(503, "SSH connection failed or was lost; inspect the target and any ongoing operations before retrying.")
         output = stdout if stdout_only and proc.returncode == 0 else stdout + b"\n" + stderr
         out = output.decode("utf-8", "replace").strip()
         return proc.returncode, out
 
     if body.method == "lxc":
-        return await _deploy_proxmox_lxc(body, run_remote, fernet_key, emit=emit)
+        return await _deploy_proxmox_lxc(body, run_remote, fernet_key, attempt_id, emit=emit)
 
     logs: List[str] = []
 
@@ -3983,7 +4118,10 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
             if body.app == "gitea" and "GITEA__server__ROOT_URL" in replacement_service["environment"]:
                 replacement_service["environment"]["GITEA__server__ROOT_URL"] = f"http://{body.host}:{requested_web_port}/".replace("$", "$$")
             volume_name = retry_details["volume_name"] or f"playbook-studio-{body.app}-{secrets.token_hex(12)}"
-            previous["volumes"] = {"data": {"name": volume_name}}
+            if not retry_details["named"]:
+                previous["volumes"] = {
+                    "data": {"name": volume_name, "labels": {"com.playbook-studio.attempt": attempt_id}}
+                }
             replacement_document = yaml.safe_dump(previous, sort_keys=False).encode()
             body = body.model_copy(update={"web_port": requested_web_port, "docker_named_volume": True})
         else:
@@ -4080,6 +4218,15 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
         await log("[FAIL] This Compose project already has containers. Inspect them before deploying; Studio will not replace them.")
         return {"success": False, "logs": logs}
 
+    attempt_resource = {
+        "host": body.host, "ssh_port": body.ssh_port, "ssh_user": body.ssh_user,
+        "dir": remote_dir, "marker": attempt_id,
+        "volume": volume_name if volume_name and (
+            not retry_existing or (replace_existing and not retry_details["named"])
+        ) else None,
+    }
+    _set_attempt_resource(attempt_id, attempt_resource)
+
     if replace_existing:
         quoted_replacement = shlex.quote(replacement_path)
         rc, _ = await run_remote(f"test ! -e {quoted_replacement} && test ! -L {quoted_replacement}")
@@ -4103,6 +4250,9 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
                 return {"success": False, "logs": logs}
             await log("[CHECK] Removed the verified stopped failed-attempt container; its data was preserved.")
         b64_compose = base64.b64encode(replacement_document).decode("ascii")
+        attempt_resource["compose_path"] = replacement_path
+        attempt_resource["compose_digest"] = hashlib.sha256(replacement_document).hexdigest()
+        _set_attempt_resource(attempt_id, attempt_resource)
         rc, out = await run_remote(
             f"umask 077; set -C; printf %s {shlex.quote(b64_compose)} | base64 -d > {quoted_replacement}"
         )
@@ -4214,6 +4364,9 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
         else:
             await log("[CHECK] Reused the reviewed Compose file without changing it.")
     else:
+        attempt_resource["compose_path"] = f"{remote_dir}/compose.yaml"
+        attempt_resource["compose_digest"] = hashlib.sha256(compose_text.encode("utf-8")).hexdigest()
+        _set_attempt_resource(attempt_id, attempt_resource)
         rc, out = await run_remote(f"umask 077; set -C; printf %s {shlex.quote(b64_compose)} | base64 -d > {quoted_compose}")
         if rc != 0:
             await log(f"[FAIL] Failed to create compose.yaml in {remote_dir}; it may already exist or be unwritable.")
@@ -4298,6 +4451,281 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
         "repo_url": repo_url,
         "auto_configured": auto_configured,
     }
+
+
+class StartOverReviewIn(BaseModel):
+    attempt_ids: List[str]
+    delete_data: bool = False
+
+
+class StartOverIn(StartOverReviewIn):
+    review_token: str
+    ssh_passwords: Dict[str, str] = Field(default_factory=dict)
+
+
+def _failed_attempts(conn: sqlite3.Connection, attempt_ids: Optional[List[str]] = None,
+                     status: str = "failed") -> List[Dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT id, app, method, resource_json FROM deployment_attempts "
+        "WHERE status=? AND resource_json IS NOT NULL ORDER BY rowid", (status,)
+    ).fetchall()
+    attempts = []
+    for row in rows:
+        try:
+            resource = json.loads(row["resource_json"])
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(500, "Stored deployment recovery information is invalid.") from exc
+        if not isinstance(resource, dict):
+            raise HTTPException(500, "Stored deployment recovery information is invalid.")
+        attempts.append({"id": row["id"], "app": row["app"], "method": row["method"], "resource": resource})
+    if attempt_ids is not None:
+        if len(set(attempt_ids)) != len(attempt_ids):
+            raise HTTPException(400, "A deployment was selected more than once.")
+        selected = [attempt for attempt in attempts if attempt["id"] in attempt_ids]
+        if len(selected) != len(attempt_ids):
+            raise HTTPException(409, "A selected deployment is no longer available for cleanup.")
+        return selected
+    return attempts
+
+
+@app.get("/api/settings/start-over/attempts")
+def start_over_attempts():
+    _recover_if_idle()
+    with _db() as conn:
+        active = bool(conn.execute(
+            "SELECT 1 FROM deployment_attempts WHERE status IN ('active', 'cleaning') LIMIT 1"
+        ).fetchone() or conn.execute("SELECT 1 FROM kv WHERE k='setup_reset_in_progress'").fetchone())
+        return {"active": active, "attempts": _failed_attempts(conn),
+                "interrupted": _failed_attempts(conn, status="interrupted")}
+
+
+@app.post("/api/settings/start-over/review")
+def review_start_over(body: StartOverReviewIn):
+    with _setup_operation_lock(exclusive=True):
+        _recover_interrupted_operations()
+        with _db() as conn:
+            attempts = _failed_attempts(conn, body.attempt_ids)
+    if not body.delete_data and any(item["method"] == "lxc" for item in attempts):
+        raise HTTPException(400, "Removing a Proxmox LXC also deletes its root disk; approve data deletion to continue.")
+    review = {"attempts": attempts, "delete_data": body.delete_data}
+    return {"review_token": FERNET.encrypt(json.dumps(review, sort_keys=True).encode()).decode(), **review}
+
+
+async def _recovery_ssh(resource: Dict[str, Any], password: str, command: str) -> str:
+    ssh = [
+        "ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+        "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10", "-o", f"BatchMode={'no' if password else 'yes'}",
+        "-p", str(resource["ssh_port"]), f"{resource['ssh_user']}@{resource['host']}", command,
+    ]
+    if password:
+        ssh = ["sshpass", "-p", password] + ssh
+    try:
+        proc = await asyncio.create_subprocess_exec(*ssh, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
+        except asyncio.TimeoutError:
+            proc.terminate()
+            await proc.wait()
+            raise HTTPException(504, "The cleanup command timed out; inspect the deployment before retrying.")
+    except OSError as exc:
+        raise HTTPException(503, f"Could not start SSH cleanup: {exc}") from exc
+    if proc.returncode != 0:
+        details = stderr.decode("utf-8", "replace").strip()
+        if password:
+            details = details.replace(password, "[redacted]")
+        raise HTTPException(400, f"Cleanup command failed: {details or 'check the target and permissions'}")
+    return stdout.decode("utf-8", "replace").strip()
+
+
+async def _cleanup_failed_docker(attempt: Dict[str, Any], password: str, delete_data: bool) -> None:
+    resource = attempt["resource"]
+    marker = attempt["id"]
+    if resource.get("marker") != marker or not re.fullmatch(r"[0-9a-f]{32}", marker):
+        raise HTTPException(409, "Docker deployment ownership could not be verified.")
+    remote = lambda command: _recovery_ssh(resource, password, command)
+    compose_path = resource.get("compose_path")
+    if compose_path:
+        expected = f"{resource['dir']}/" + (
+            "compose.playbook-studio.yaml" if compose_path.endswith("/compose.playbook-studio.yaml") else "compose.yaml"
+        )
+        digest = resource.get("compose_digest", "")
+        if compose_path != expected or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise HTTPException(409, "The recorded Compose file cannot be verified.")
+        quoted = shlex.quote(compose_path)
+        current = await remote(
+            f"if [ -L {quoted} ]; then exit 1; elif [ -e {quoted} ]; then "
+            f"test -f {quoted} && sha256sum < {quoted} | cut -d ' ' -f 1; else echo absent; fi"
+        )
+        if current not in ("absent", digest):
+            raise HTTPException(409, "The failed deployment's Compose file changed and was not removed.")
+
+    volume = resource.get("volume")
+    if delete_data and volume:
+        if not re.fullmatch(rf"playbook-studio-{attempt['app']}-[0-9a-f]{{24}}", volume):
+            raise HTTPException(409, "The recorded Docker volume cannot be verified.")
+        volumes = (await remote(f"docker volume ls -q --filter {shlex.quote('name=^' + volume + '$')}")).splitlines()
+        if any(name != volume for name in volumes):
+            raise HTTPException(409, "Docker returned an unexpected volume.")
+        if volumes:
+            inspected = json.loads(await remote(f"docker volume inspect {shlex.quote(volume)}"))
+            if (not isinstance(inspected, list) or len(inspected) != 1
+                    or (inspected[0].get("Labels") or {}).get("com.playbook-studio.attempt") != marker):
+                raise HTTPException(409, "Docker volume ownership could not be verified.")
+
+    ids = (await remote(
+        "docker ps -a -q --no-trunc --filter " + shlex.quote(f"label=com.playbook-studio.attempt={marker}")
+    )).splitlines()
+    if any(not re.fullmatch(r"[0-9a-f]{64}", item) for item in ids):
+        raise HTTPException(409, "Docker returned an unexpected container ID.")
+    for item in ids:
+        inspected = json.loads(await remote(f"docker inspect {item}"))
+        if not isinstance(inspected, list) or len(inspected) != 1:
+            raise HTTPException(409, "Docker container ownership could not be verified.")
+        container = inspected[0]
+        labels = (container.get("Config") or {}).get("Labels") or {}
+        service = "semaphore" if attempt["app"] == "semaphore" else "server"
+        if (labels.get("com.playbook-studio.attempt") != marker
+                or labels.get("com.docker.compose.project.working_dir") != resource["dir"]
+                or labels.get("com.docker.compose.service") != service
+                or not isinstance((container.get("State") or {}).get("Running"), bool)):
+            raise HTTPException(409, "Docker container ownership could not be verified.")
+    for item in ids:
+        state = json.loads(await remote(f"docker inspect {item}"))[0]
+        if (state.get("Config") or {}).get("Labels", {}).get("com.playbook-studio.attempt") != marker:
+            raise HTTPException(409, "Docker container changed before cleanup.")
+        if (state.get("State") or {}).get("Running"):
+            await remote(f"docker stop {item}")
+        await remote(f"docker rm {item}")
+    if delete_data and volume and volumes:
+        inspected = json.loads(await remote(f"docker volume inspect {shlex.quote(volume)}"))
+        if (not isinstance(inspected, list) or len(inspected) != 1
+                or (inspected[0].get("Labels") or {}).get("com.playbook-studio.attempt") != marker):
+            raise HTTPException(409, "Docker volume changed before cleanup.")
+        await remote(f"docker volume rm {shlex.quote(volume)}")
+    if compose_path and current != "absent":
+        quoted = shlex.quote(compose_path)
+        await remote(
+            f"test ! -L {quoted} && test -f {quoted} && "
+            f"test \"$(sha256sum < {quoted} | cut -d ' ' -f 1)\" = {shlex.quote(digest)} && rm -- {quoted}"
+        )
+
+
+async def _cleanup_failed_lxc(attempt: Dict[str, Any], password: str, delete_data: bool) -> None:
+    resource = attempt["resource"]
+    marker = f"playbook-studio-{attempt['id']}"
+    ctid = resource.get("ctid")
+    if (not delete_data or resource.get("marker") != marker or not re.fullmatch(r"[0-9a-f]{32}", attempt["id"])
+            or type(ctid) is not int or not 100 <= ctid <= 999999999):
+        raise HTTPException(409, "Proxmox cleanup requires a verified LXC and data deletion approval.")
+    sudo = "" if resource["ssh_user"] == "root" else "sudo -A "
+    remote = lambda command: _recovery_ssh(resource, password, command)
+    config = await remote(f"{sudo}pct config {ctid}")
+    tags = next((line[5:].strip().split(";") for line in config.splitlines() if line.startswith("tags:")), [])
+    roots = [line for line in config.splitlines() if line.startswith("rootfs:")]
+    if (marker not in tags or not resource.get("rootfs") or roots != [resource["rootfs"]]
+            or any(re.match(r"^(mp|unused)[0-9]+:", line) for line in config.splitlines())):
+        raise HTTPException(409, "LXC ownership or attached storage could not be verified.")
+    status = await remote(f"{sudo}pct status {ctid}")
+    if status == "status: running":
+        await remote(f"{sudo}pct stop {ctid}")
+    elif status != "status: stopped":
+        raise HTTPException(409, "LXC status could not be verified.")
+    current = await remote(f"{sudo}pct config {ctid}")
+    current_tags = next((line[5:].strip().split(";") for line in current.splitlines() if line.startswith("tags:")), [])
+    current_roots = [line for line in current.splitlines() if line.startswith("rootfs:")]
+    if (marker not in current_tags or current_roots != [resource["rootfs"]]
+            or any(re.match(r"^(mp|unused)[0-9]+:", line) for line in current.splitlines())):
+        raise HTTPException(409, "LXC configuration changed before cleanup.")
+    await remote(f"{sudo}pct destroy {ctid}")
+
+
+async def _cleanup_failed_truenas(attempt: Dict[str, Any], delete_data: bool) -> None:
+    resource = attempt["resource"]
+    app_name = resource.get("app_name", "")
+    prefix = f"playbook-studio-{attempt['app']}-"
+    if app_name != f"{prefix}{attempt['id'][:12]}" or not re.fullmatch(r"[0-9a-f]{32}", attempt["id"]):
+        raise HTTPException(409, "TrueNAS app ownership could not be verified.")
+    url, username, key = _truenas_credentials(
+        attempt["app"], resource["truenas_url"], resource["truenas_user"], None
+    )
+    try:
+        async with truenas_client(url, username, key) as client:
+            apps = await client.call("app.query", [["name", "=", app_name]])
+            if (not isinstance(apps, list) or len(apps) != 1 or not isinstance(apps[0], dict)
+                    or apps[0].get("name") != app_name):
+                raise HTTPException(409, "The TrueNAS app could not be verified; inspect it in TrueNAS Apps.")
+            result = await client.call("app.delete", app_name, {
+                "remove_images": False, "remove_ix_volumes": delete_data,
+                "force_remove_ix_volumes": False, "force_remove_custom_app": False,
+            }, timeout=900)
+            if type(result) is int:
+                for _ in range(120):
+                    jobs = await client.call("core.get_jobs", [["id", "=", result]])
+                    if not isinstance(jobs, list) or len(jobs) != 1:
+                        raise HTTPException(409, "The TrueNAS cleanup job could not be verified.")
+                    state = jobs[0].get("state")
+                    if state == "SUCCESS":
+                        if jobs[0].get("result") is not True:
+                            raise HTTPException(409, "TrueNAS cleanup job returned an unexpected result.")
+                        break
+                    if state in ("FAILED", "ABORTED"):
+                        raise HTTPException(400, "TrueNAS app cleanup failed; inspect the job in TrueNAS.")
+                    await asyncio.sleep(2)
+                else:
+                    raise HTTPException(504, "TrueNAS app cleanup is still running; inspect it before retrying.")
+            elif result is not True:
+                raise HTTPException(409, "TrueNAS app cleanup returned an unexpected result.")
+    except TrueNASError as exc:
+        raise HTTPException(400, f"TrueNAS cleanup failed: {exc}") from exc
+
+
+@app.post("/api/settings/start-over")
+async def start_over(body: StartOverIn):
+    with _setup_operation_lock(exclusive=True):
+        _recover_interrupted_operations()
+        return await _start_over_locked(body)
+
+
+async def _start_over_locked(body: StartOverIn):
+    try:
+        review = json.loads(FERNET.decrypt(body.review_token.encode(), ttl=600))
+    except (InvalidToken, ValueError, UnicodeError) as exc:
+        raise HTTPException(400, "The cleanup review expired or is invalid; review it again.") from exc
+    with _db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute(
+            "SELECT 1 FROM deployment_attempts WHERE status IN ('active', 'cleaning') LIMIT 1"
+        ).fetchone() or conn.execute("SELECT 1 FROM kv WHERE k='setup_reset_in_progress'").fetchone():
+            raise HTTPException(409, "Wait for deployment or cleanup to finish before restarting setup.")
+        attempts = _failed_attempts(conn, body.attempt_ids)
+        if review != {"attempts": attempts, "delete_data": body.delete_data}:
+            raise HTTPException(409, "The cleanup selection changed; review it again.")
+        if not body.delete_data and any(item["method"] == "lxc" for item in attempts):
+            raise HTTPException(400, "Removing a Proxmox LXC also deletes its root disk.")
+        conn.execute("INSERT INTO kv (k, v) VALUES ('setup_reset_in_progress', '1')")
+    try:
+        for item in attempts:
+            with _db() as conn:
+                conn.execute("UPDATE deployment_attempts SET status='cleaning' WHERE id=? AND status='failed'", (item["id"],))
+            password = body.ssh_passwords.get(item["id"], "")
+            if item["method"] == "docker":
+                await _cleanup_failed_docker(item, password, body.delete_data)
+            elif item["method"] == "lxc":
+                await _cleanup_failed_lxc(item, password, body.delete_data)
+            elif item["method"] == "truenas":
+                await _cleanup_failed_truenas(item, body.delete_data)
+            else:
+                raise HTTPException(409, "Unsupported deployment cleanup type.")
+            with _db() as conn:
+                conn.execute("UPDATE deployment_attempts SET status='cleaned' WHERE id=? AND status='cleaning'", (item["id"],))
+        with _db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            _clear_setup(conn)
+        return {"reset": True}
+    finally:
+        with _db() as conn:
+            conn.execute("UPDATE deployment_attempts SET status='interrupted' WHERE status='cleaning'")
+            conn.execute("DELETE FROM kv WHERE k='setup_reset_in_progress'")
 
 
 @app.post("/api/stack/deploy")

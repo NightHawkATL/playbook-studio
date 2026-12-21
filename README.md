@@ -103,7 +103,9 @@ Refinement shows an indeterminate indicator and live status when the provider ex
 ### 4. Getting Started Wizard, Guided Tour & Host/AI Discovery
 Fresh installs open automatically to the 6-section Getting Started Wizard (`1. Automation Mode & Initial Admin Credentials` → `2. Semaphore UI` → `3. Gitea/GitHub` → `4. Playbook Storage & CLI Inventory` → `5. Multi-VLAN Scanner` → `6. Deploy & Provisioning Window`), accompanied by a non-blocking step-by-step guided tour. Its shared network scanner probes common ports for SSH, Proxmox, Docker, Portainer, Dockge, Dockhand, Semaphore, Gitea, web services, and local AI servers, with HTTP fingerprints where available. SSH indicates only a potential Ansible target; it does not establish that Ansible is installed.
 
-After setup, Getting Started shows a completion screen instead of editable setup fields. **Restart Setup** clears local settings, stored tokens, saved scan suggestions and the managed SSH key, but preserves saved playbooks. It does not delete services, repositories, external credentials, or installed authorized keys. Recover the managed key before restarting if it is still needed. Settings changes can be saved or cancelled; navigating away with unsaved changes prompts for confirmation.
+**Start Over** is available during and after Getting Started. It clears local setup settings, stored secrets, discovered hosts, remembered lint rules and the managed SSH key, but preserves saved playbooks. Recover the managed key first if existing hosts still need it. You can optionally select verified failed Docker, Proxmox LXC or TrueNAS deployments for cleanup; successful and unselected deployments are not removed. Deleting verified deployment-managed data requires a separate confirmation; removing an LXC always deletes its root disk. Existing host folders, repositories and installed authorized keys are not deleted.
+
+Review the listed resources and back up data before confirming. Docker and Proxmox cleanup may require SSH credentials; TrueNAS cleanup uses its saved API credentials. If verification or cleanup fails, settings are preserved, although earlier selected resources may already have been removed. Interrupted operations require manual inspection of the target and any ongoing remote jobs; they cannot be automatically cleaned up. A successful reset discards all cleanup records, including unselected and interrupted ones. Settings changes can be saved or cancelled; navigating away with unsaved changes prompts for confirmation.
 
 <p align="center">
   <img src="images/getting-started.png" alt="Getting Started Wizard" width="90%">
@@ -309,7 +311,7 @@ Access to the Docker daemon is highly privileged and commonly equivalent to root
 
 #### Deploying to TrueNAS Apps
 
-The TrueNAS deployment option uses its HTTPS WebSocket API rather than SSH. It creates Gitea from the community catalog and Semaphore as a custom app. TrueNAS 25.10 and 27 use the WebSocket API; this integration still requires testing on actual installations of both versions.
+The TrueNAS deployment option uses its HTTPS WebSocket API rather than SSH. It creates Gitea from the community catalog and Semaphore as a custom app, using unique `playbook-studio-...` app names to identify deployments. TrueNAS 25.10 and 27 use the WebSocket API; this integration still requires testing on actual installations of both versions.
 
 Use an HTTPS URL with a certificate trusted inside the Studio container and a user-linked TrueNAS API key. Grant the account the necessary Apps and catalog permissions, plus read access to pools, disks, datasets and filesystem paths. API keys are encrypted in Studio and associated with the chosen TrueNAS URL and user. They provide privileged access and bypass the account's two-factor authentication; do not send them over HTTP.
 

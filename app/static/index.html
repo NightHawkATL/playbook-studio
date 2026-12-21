@@ -405,7 +405,7 @@
             <div class="muted">Setup is complete. Change connection settings in Settings, or restart setup if you need to begin again.</div>
             <div class="muted">Review each playbook and use your configured Git and Semaphore services as needed, or run it with the Ansible CLI. Studio does not start a task; existing Semaphore schedules and integrations are unaffected.</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button class="btn btn-danger" onclick="document.getElementById('restartSetupModal').classList.remove('hidden')">Restart Setup</button>
+              <button class="btn btn-danger" onclick="openStartOver()">Start Over</button>
               <button class="btn" onclick="switchView('settings')">See Settings</button>
               <button class="btn" onclick="openBrandHome()">Go Back</button>
             </div>
@@ -418,6 +418,7 @@
             <div class="card-title">
               <span>1. Getting Started — Environment &amp; Automation Mode</span>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-sm btn-danger" onclick="openStartOver()">Start Over</button>
                 <button class="btn btn-sm" onclick="openWizardTutorial(false)">Tutorial / Guide</button>
                 <button class="btn btn-sm btn-primary" onclick="saveWizardConfig()">Save Config (Sections 1–5)</button>
               </div>
@@ -781,13 +782,16 @@
 </div>
 
 <div id="restartSetupModal" class="modal-backdrop hidden">
-  <div class="modal" style="border:2px solid var(--err);">
-    <div class="card-title">Restart Setup?</div>
-    <div>This removes Studio settings, stored tokens and the managed SSH key. Saved playbooks remain. External services, repositories, credentials and installed authorized keys are not deleted or revoked.</div>
-    <div class="muted">Recover the SSH key first if you will need it to access existing hosts. Studio will lose its connections until reconfigured.</div>
+  <div class="modal" style="border:2px solid var(--err);max-height:85vh;overflow:auto;">
+    <div class="card-title">Start Over?</div>
+    <div>This clears Studio settings, stored tokens, the managed SSH key, discovered hosts and remembered lint rules. Saved playbooks remain. Recover the SSH key first if you need it for existing hosts.</div>
+    <div class="muted">You may separately select verified failed deployments for removal. Running containers may be stopped and removed. Unselected services, external repositories, and installed authorized keys are not deleted; their cleanup records will be cleared.</div>
+    <div id="startOverAttempts" class="muted">Checking failed deployments...</div>
+    <label class="check-row"><input type="checkbox" id="startOverDeleteData" /><span>Also delete verified deployment-managed data (requires a separate confirmation). Proxmox LXC removal always deletes its root disk. Existing host folders are never deleted.</span></label>
+    <div id="startOverStatus" class="muted"></div>
     <div style="display:flex;gap:8px;justify-content:flex-end;">
-      <button class="btn" onclick="document.getElementById('restartSetupModal').classList.add('hidden')">Cancel</button>
-      <button class="btn btn-danger" onclick="restartSetup()">Erase Settings &amp; Restart</button>
+      <button class="btn" id="startOverCancel" onclick="document.getElementById('restartSetupModal').classList.add('hidden')">Cancel</button>
+      <button class="btn btn-danger" id="startOverConfirm" onclick="restartSetup()">Review &amp; Start Over</button>
     </div>
   </div>
 </div>
@@ -4038,12 +4042,94 @@ function notificationTypeChanged() {
   markUnsaved();
 }
 
-async function restartSetup() {
+let startOverAttempts = [];
+let startOverInterrupted = [];
+let startOverBusy = false;
+
+function startOverDescription(attempt) {
+  const resource = attempt.resource;
+  if (attempt.method === "docker") {
+    return `${attempt.app} Docker on ${resource.host}, ${resource.dir}` +
+      (resource.volume ? `; managed volume ${resource.volume}` : "; existing host data is preserved");
+  }
+  if (attempt.method === "lxc") return `${attempt.app} Proxmox LXC ${resource.ctid} on ${resource.host}; root disk will be deleted`;
+  return `${attempt.app} TrueNAS app ${resource.app_name} at ${resource.truenas_url}; host folder ${resource.dir} is preserved`;
+}
+
+async function openStartOver() {
+  if (deployInProgress || startOverBusy) { toast("Wait for the active deployment or cleanup to finish."); return; }
+  const modal = document.getElementById("restartSetupModal");
+  const status = document.getElementById("startOverStatus");
+  const confirm = document.getElementById("startOverConfirm");
+  modal.classList.remove("hidden");
+  document.getElementById("startOverDeleteData").checked = false;
+  document.getElementById("startOverAttempts").textContent = "Checking failed deployments...";
+  status.textContent = "";
+  confirm.disabled = true;
   try {
-    await apiJson("/api/settings/restart", { method: "POST" });
+    const result = await apiJson("/api/settings/start-over/attempts");
+    startOverAttempts = result.attempts;
+    startOverInterrupted = result.interrupted || [];
+    if (result.active) {
+      status.textContent = "Wait for the active deployment or cleanup to finish.";
+      return;
+    }
+    const interruptedWarning = startOverInterrupted.length
+      ? `<p>Interrupted operations cannot be cleaned automatically. Inspect these resources and any remote jobs manually before proceeding:</p><ul>${startOverInterrupted.map(attempt => `<li>${esc(startOverDescription(attempt))}</li>`).join("")}</ul>`
+      : "";
+    document.getElementById("startOverAttempts").innerHTML = interruptedWarning + (startOverAttempts.length
+      ? `<p>Optionally remove these verified failed attempts:</p>${startOverAttempts.map(attempt => `
+          <div class="field">
+            <label class="check-row"><input type="checkbox" id="startOverAttempt-${esc(attempt.id)}" />
+              <span>${esc(startOverDescription(attempt))}</span></label>
+            ${attempt.method === "truenas" ? "" : `<input class="input" type="password" id="startOverPassword-${esc(attempt.id)}" autocomplete="off" placeholder="SSH password if required; otherwise use SSH key" />`}
+          </div>`).join("")}`
+      : "No verified failed deployments are available for automatic cleanup.");
+    confirm.disabled = false;
+  } catch (e) {
+    status.textContent = "Could not review failed deployments: " + e.message;
+  }
+}
+
+async function restartSetup() {
+  if (startOverBusy || deployInProgress) return;
+  const status = document.getElementById("startOverStatus");
+  const confirm = document.getElementById("startOverConfirm");
+  const cancel = document.getElementById("startOverCancel");
+  const selected = startOverAttempts.filter(attempt => document.getElementById(`startOverAttempt-${attempt.id}`)?.checked);
+  const deleteData = document.getElementById("startOverDeleteData").checked;
+  const passwords = Object.fromEntries(selected.filter(attempt => attempt.method !== "truenas").map(attempt =>
+    [attempt.id, document.getElementById(`startOverPassword-${attempt.id}`)?.value || ""]));
+  startOverBusy = true;
+  confirm.disabled = true;
+  cancel.disabled = true;
+  status.textContent = "Preparing review...";
+  try {
+    const selection = { attempt_ids: selected.map(attempt => attempt.id), delete_data: deleteData };
+    const review = await apiJson("/api/settings/start-over/review", { method: "POST", body: JSON.stringify(selection) });
+    const targets = selected.length ? selected.map(attempt => `- ${startOverDescription(attempt)}`).join("\n") : "No deployments selected.";
+    const interrupted = startOverInterrupted.length ? "\n\nInterrupted operations require manual inspection; their records will also be erased." : "";
+    if (!await confirmAction(`Start over and erase Studio setup settings and secrets?\n\nFailed deployments selected for cleanup:\n${targets}\n\nUnselected services and existing host folders will be preserved. Cleanup records will be erased after reset.${interrupted}`)) {
+      status.textContent = "Start Over cancelled.";
+      return;
+    }
+    if (deleteData && selected.length && !await confirmAction(`Permanently delete verified deployment-managed data for these failed deployments?\n\n${targets}\n\nDocker volumes, TrueNAS-managed volumes and Proxmox root disks may be deleted. Existing host folders are not deleted.`)) {
+      status.textContent = "Data deletion cancelled; nothing was reset.";
+      return;
+    }
+    status.textContent = "Cleaning selected deployments and resetting setup...";
+    await apiJson("/api/settings/start-over", {
+      method: "POST", body: JSON.stringify({ ...selection, review_token: review.review_token, ssh_passwords: passwords }),
+    });
     settingsDirty = false;
     location.reload();
-  } catch (e) { toast("Restart failed: " + e.message); }
+  } catch (e) {
+    status.textContent = "Start Over failed; setup settings were preserved, but some selected resources may already have been removed. Inspect them manually and reopen Start Over to refresh: " + e.message;
+  } finally {
+    startOverBusy = false;
+    confirm.disabled = false;
+    cancel.disabled = false;
+  }
 }
 
 async function persistSettings(silent = false, completeOnboarding = false) {
