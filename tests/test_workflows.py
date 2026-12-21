@@ -95,6 +95,31 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         response = await client.post("/api/auth/login", json={"username": "admin", "password": "test-password-for-workflows"})
         self.assertEqual(response.status_code, 200)
 
+    async def test_semaphore_health_requires_expected_ping_response(self):
+        requests = []
+        client = httpx.AsyncClient
+
+        def responder(request):
+            requests.append(request.url.path)
+            return httpx.Response(200, text="unrelated web page")
+
+        with patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: client(
+                transport=httpx.MockTransport(responder), **kw)):
+            result = await main._probe_semaphore("http://host:3000")
+        self.assertEqual(result["status"], "down")
+        self.assertEqual(requests, ["/api/ping"])
+        with patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: client(
+                transport=httpx.MockTransport(lambda req: httpx.Response(200, text="pong")), **kw)):
+            result = await main._probe_semaphore("http://host:3000")
+        self.assertEqual(result["status"], "ok")
+        main.save_settings({"semaphore_host": "host"})
+        with patch.object(main, "_probe_semaphore", new_callable=AsyncMock) as probe:
+            health = await main.services_health()
+        self.assertEqual(health["semaphore"]["status"], "unconfigured")
+        probe.assert_not_awaited()
+        invalid = await main._probe_semaphore("http://[invalid")
+        self.assertEqual(invalid["status"], "down")
+
     async def test_truenas_deploy_uses_apps_api_and_existing_storage(self):
         requests = []
         class FakeClient:
@@ -385,6 +410,49 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(" up -d" in cmd for cmd in commands))
         self.assertEqual((data.stat().st_uid, data.stat().st_gid, data.stat().st_mode),
                          (before.st_uid, before.st_gid, before.st_mode))
+
+    async def test_failed_deployment_records_only_studio_created_folder(self):
+        create_process = asyncio.create_subprocess_exec
+
+        async def remote_process(*args, **kwargs):
+            command = args[-1]
+            if command.startswith("docker info"):
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+            if command.startswith("docker compose version"):
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"modern\n", b"")))
+            if " ps -a -q" in command or command.startswith("docker ps -a -q"):
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+            if " run --rm --no-deps -T " in command:
+                return SimpleNamespace(returncode=1, communicate=AsyncMock(return_value=(b"", b"permission denied")))
+            return await create_process("/bin/sh", "-c", command, **kwargs)
+
+        directory = Path(self.directory.name) / "new-deployment"
+        with patch.object(main.asyncio, "create_subprocess_exec", side_effect=remote_process):
+            result = await main._execute_stack_deploy(main.DeployStackIn(
+                app="semaphore", method="docker", host="host", storage_path=str(directory)))
+        self.assertFalse(result["success"])
+        attempt = main.start_over_attempts()["attempts"][0]
+        self.assertEqual((directory / ".playbook-studio-owner").read_text(), attempt["id"])
+        self.assertEqual(attempt["resource"]["folder_identity"],
+                         f"{directory.stat().st_dev}:{directory.stat().st_ino}")
+        main.save_settings({"mode": "do-it-all"})
+        selection = main.StartOverReviewIn(attempt_ids=[attempt["id"]], delete_data=True)
+        review = main.review_start_over(selection)
+
+        async def recovery_remote(_resource, _password, command):
+            if command.startswith("docker ps"):
+                return ""
+            proc = await create_process("/bin/sh", "-c", command,
+                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            stdout, stderr = await proc.communicate()
+            if proc.returncode:
+                raise HTTPException(409, stderr.decode())
+            return stdout.decode().strip()
+
+        with patch.object(main, "_recovery_ssh", side_effect=recovery_remote):
+            result = await main.start_over(main.StartOverIn(**selection.model_dump(), review_token=review["review_token"]))
+        self.assertTrue(result["reset"])
+        self.assertFalse(directory.exists())
 
     async def test_docker_deploy_refuses_existing_data_before_start(self):
         create_process = asyncio.create_subprocess_exec
@@ -1367,6 +1435,21 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             await main.start_over(main.StartOverIn(attempt_ids=[first], review_token="invalid"))
         self.assertEqual(len(main.start_over_attempts()["attempts"]), 2)
 
+    async def test_start_over_uses_reviewed_saved_mode_for_folder_cleanup(self):
+        attempt_id = "a" * 32
+        self.failed_attempt(attempt_id, "docker", {"host": "example.test", "dir": "/deploy"})
+        main.save_settings({"mode": "do-it-all"})
+        selection = main.StartOverReviewIn(attempt_ids=[attempt_id], delete_data=True)
+        review = main.review_start_over(selection)
+        self.assertEqual(review["mode"], "do-it-all")
+        main.save_settings({"mode": "hold-hands"})
+        with self.assertRaises(HTTPException):
+            await main.start_over(main.StartOverIn(**selection.model_dump(), review_token=review["review_token"]))
+        review = main.review_start_over(selection)
+        with patch.object(main, "_cleanup_failed_docker", new_callable=AsyncMock) as cleanup:
+            await main.start_over(main.StartOverIn(**selection.model_dump(), review_token=review["review_token"]))
+        self.assertFalse(cleanup.await_args.args[3])
+
     async def test_start_over_keeps_settings_and_reports_remaining_attempts_after_partial_failure(self):
         first, second = "a" * 32, "b" * 32
         self.failed_attempt(first, "docker", {"host": "one"})
@@ -1501,6 +1584,89 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 await main._cleanup_failed_docker(attempt, "", True)
             self.assertFalse(any(command.startswith(("docker stop", "docker rm", "docker volume rm"))
                                  for command in commands))
+
+    async def test_studio_created_folder_is_deleted_only_with_automatic_mode_and_data_consent(self):
+        attempt_id = "a" * 32
+        directory = Path(self.directory.name) / "managed"
+        directory.mkdir()
+        (directory / ".playbook-studio-owner").write_text(attempt_id)
+        (directory / "data").mkdir()
+        (directory / "data" / "state").write_text("data")
+        info = directory.stat()
+        attempt = {"id": attempt_id, "app": "semaphore", "resource": {
+            "marker": attempt_id, "dir": str(directory), "folder_identity": f"{info.st_dev}:{info.st_ino}"
+        }}
+
+        async def remote(_resource, _password, command):
+            if command.startswith("docker ps"):
+                return ""
+            proc = await asyncio.create_subprocess_exec("/bin/sh", "-c", command,
+                                                        stdout=asyncio.subprocess.PIPE,
+                                                        stderr=asyncio.subprocess.PIPE)
+            stdout, stderr = await proc.communicate()
+            if proc.returncode:
+                raise HTTPException(409, stderr.decode())
+            return stdout.decode().strip()
+
+        with patch.object(main, "_recovery_ssh", side_effect=remote):
+            await main._cleanup_failed_docker(attempt, "", False, True)
+            self.assertTrue(directory.exists())
+            await main._cleanup_failed_docker(attempt, "", True, False)
+            self.assertTrue(directory.exists())
+            await main._cleanup_failed_docker(attempt, "", True, True)
+        self.assertFalse(directory.exists())
+
+    async def test_folder_cleanup_preserves_changed_or_in_use_folders(self):
+        attempt_id, container_id = "a" * 32, "b" * 64
+        directory = Path(self.directory.name) / "managed"
+        directory.mkdir()
+        (directory / ".playbook-studio-owner").write_text("changed")
+        info = directory.stat()
+        attempt = {"id": attempt_id, "app": "semaphore", "resource": {
+            "marker": attempt_id, "dir": str(directory), "folder_identity": f"{info.st_dev}:{info.st_ino}"
+        }}
+        in_use = False
+
+        async def remote(_resource, _password, command):
+            if command.startswith("docker ps -a -q --no-trunc --filter"):
+                return ""
+            if command == "docker ps -a -q --no-trunc":
+                return container_id if in_use else ""
+            if command.startswith("docker inspect"):
+                return json.dumps([{"Config": {"Labels": {}}, "Mounts": [{"Source": str(directory / "data")}]}])
+            proc = await asyncio.create_subprocess_exec("/bin/sh", "-c", command,
+                                                        stdout=asyncio.subprocess.PIPE,
+                                                        stderr=asyncio.subprocess.PIPE)
+            stdout, stderr = await proc.communicate()
+            if proc.returncode:
+                raise HTTPException(409, stderr.decode())
+            return stdout.decode().strip()
+
+        with patch.object(main, "_recovery_ssh", side_effect=remote):
+            with self.assertRaises(HTTPException):
+                await main._cleanup_failed_docker(attempt, "", True, True)
+            self.assertTrue(directory.exists())
+            (directory / ".playbook-studio-owner").write_text(attempt_id)
+            in_use = True
+            with self.assertRaises(HTTPException):
+                await main._cleanup_failed_docker(attempt, "", True, True)
+            self.assertTrue(directory.exists())
+
+    def test_reusing_folder_revokes_old_failed_attempt_folder_ownership(self):
+        first, second = "a" * 32, "b" * 32
+        body = main.DeployStackIn(app="semaphore", method="docker", host="host", storage_path="/deploy")
+        main._begin_deployment_attempt(first, body)
+        main._set_attempt_resource(first, {"host": "host", "ssh_port": body.ssh_port, "dir": "/deploy",
+                                          "folder_identity": "1:2", "compose_path": "/deploy/compose.yaml",
+                                          "compose_digest": "a" * 64, "volume": "playbook-studio-semaphore-" + "c" * 24})
+        with self.assertRaises(HTTPException):
+            main._begin_deployment_attempt(second, body)
+        main._finish_deployment_attempt(first, False)
+        main._begin_deployment_attempt(second, body)
+        main._finish_deployment_attempt(second, True)
+        resource = main.start_over_attempts()["attempts"][0]["resource"]
+        for field in ("folder_identity", "compose_path", "compose_digest", "volume"):
+            self.assertIsNone(resource[field])
 
     async def test_lxc_cleanup_requires_consent_and_rejects_attached_storage(self):
         attempt_id = "a" * 32
