@@ -3558,13 +3558,17 @@ async function executeBothDeploys(semMethod, gitMethod) {
   if (deployInProgress) { toast("A deployment is already running."); return; }
   const bothBtn = document.getElementById("btnDeployBoth");
   if (bothBtn) { bothBtn.disabled = true; bothBtn.textContent = "Deploying Both..."; }
-  const ok1 = await executeStackDeploy("semaphore", semMethod, false);
-  const ok2 = await executeStackDeploy("gitea", gitMethod, true);
+  const semHost = document.getElementById("wizSemTarget")?.value.trim();
+  const gitHost = document.getElementById("wizGitTarget")?.value.trim();
+  const semDone = stackDeployed("semaphore", semMethod, semHost);
+  const gitDone = stackDeployed("gitea", gitMethod, gitHost);
+  const ok1 = semDone || await executeStackDeploy("semaphore", semMethod, false);
+  const ok2 = gitDone || await executeStackDeploy("gitea", gitMethod, !semDone);
   const badge = document.getElementById("deployStreamBadge");
   if (bothBtn) {
     if (ok1 && ok2) {
       bothBtn.textContent = "Both Deployed ✓";
-      if (badge) { badge.className = "badge b-ok"; badge.textContent = "All Checks Passed ✓"; }
+      if (badge) { badge.className = "badge b-warn"; badge.textContent = "Deployments Complete · Review Setup"; }
     } else {
       bothBtn.textContent = "Retry Deploy Both";
       bothBtn.disabled = false;
@@ -3573,7 +3577,7 @@ async function executeBothDeploys(semMethod, gitMethod) {
   }
 }
 
-async function executeStackDeploy(app, method, appendLog = false) {
+async function executeStackDeploy(app, method, appendLog = false, useNamedVolume = false) {
   if (deployInProgress) { toast("Wait for the active deployment to finish."); return false; }
   const isSem = (app === "semaphore");
   const pfx = isSem ? "wizSem" : "wizGit";
@@ -3623,6 +3627,7 @@ async function executeStackDeploy(app, method, appendLog = false) {
     payload.truenas_key = document.getElementById(pfx + "TrueNASKey")?.value || "";
   } else {
     payload.storage_path = document.getElementById(pfx + "StoragePath")?.value.trim() || `/opt/${app}`;
+    payload.docker_named_volume = useNamedVolume;
   }
 
   btn.disabled = true;
@@ -3693,8 +3698,8 @@ async function executeStackDeploy(app, method, appendLog = false) {
       if (method === "truenas") clearTrueNASKeyDraft(app);
       deployedStacks[app] = { method, host, dir: payload.storage_path, url: res.url };
       if (badge) {
-        badge.className = "badge b-ok";
-        badge.textContent = "All Checks Passed ✓";
+        badge.className = "badge " + (res.auto_configured ? "b-ok" : "b-warn");
+        badge.textContent = res.auto_configured ? "All Checks Passed ✓" : "Deployed · Manual Setup Required";
       }
       toast("Deployed " + app + " at " + res.url);
       btn.textContent = "Deployed ✓ (" + res.url + ")";
@@ -3716,6 +3721,11 @@ async function executeStackDeploy(app, method, appendLog = false) {
       checkServicesHealth(false);
       return true;
     } else {
+      if (res?.offer_named_volume && !useNamedVolume &&
+          await confirmAction("The data-folder check failed. Retry with a new Docker-managed volume? Service data will be stored in Docker's volume location, not the selected host folder. Existing data and permissions will not be changed.")) {
+        deployInProgress = false;
+        return await executeStackDeploy(app, method, true, true);
+      }
       if (badge) {
         badge.className = "badge b-err";
         badge.textContent = "Checks / Deploy Failed ✗";

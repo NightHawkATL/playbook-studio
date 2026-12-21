@@ -741,6 +741,7 @@ class DeployStackIn(BaseModel):
     lxc_memory: int = 1024
     lxc_disk_gb: int = 8
     auto_configure: bool = False
+    docker_named_volume: bool = False
     git_repo_name: str = "ansible-playbooks"
     app_admin_user: Optional[str] = None
     app_admin_password: Optional[str] = None
@@ -1309,7 +1310,7 @@ def recover_stored_tokens():
     }
 
 
-async def _sync_repo_to_semaphore(log) -> None:
+async def _sync_repo_to_semaphore(log) -> bool:
     """Register the configured Git repository (with Gitea PAT key if available) in Semaphore's first project."""
     raw = _load_settings_raw()
     sem_url = (raw.get("semaphore_url") or "").strip().rstrip("/")
@@ -1318,19 +1319,23 @@ async def _sync_repo_to_semaphore(log) -> None:
     git_branch = (raw.get("git_branch") or "main").strip() or "main"
     git_tok = (raw.get("git_token") or "").strip()
     if not sem_url or not sem_tok or not repo_url:
-        return
+        return True
     headers = {"Authorization": f"Bearer {sem_tok}", "Accept": "application/json"}
     try:
         async with httpx.AsyncClient(timeout=15.0, verify=False) as client:
             proj_r = await client.get(f"{sem_url}/api/projects", headers=headers)
             projects = proj_r.json() if proj_r.status_code < 400 else []
             if not projects:
-                return
+                await log(f"[WARN] Could not find a Semaphore project for repository sync (HTTP {proj_r.status_code}).")
+                return False
             pid = projects[0]["id"]
 
             # Ensure an access key for the repository (Gitea PAT login_password or existing none/ssh key)
             keys_r = await client.get(f"{sem_url}/api/project/{pid}/keys", headers=headers)
-            keys = keys_r.json() if keys_r.status_code < 400 else []
+            if keys_r.status_code >= 400:
+                await log(f"[WARN] Could not list Semaphore keys for repository sync (HTTP {keys_r.status_code}).")
+                return False
+            keys = keys_r.json()
             key_id = None
             pat_key = next((k for k in keys if k.get("name") == "Gitea PAT"), None)
             if git_tok:
@@ -1350,7 +1355,7 @@ async def _sync_repo_to_semaphore(log) -> None:
                     )
                     if kr.status_code < 400:
                         key_id = kr.json().get("id")
-            if key_id is None:
+            if key_id is None and not git_tok:
                 none_key = next((k for k in keys if k.get("type") == "none"), None)
                 if none_key:
                     key_id = none_key["id"]
@@ -1363,13 +1368,17 @@ async def _sync_repo_to_semaphore(log) -> None:
                     if kr.status_code < 400:
                         key_id = kr.json().get("id")
             if key_id is None:
-                return
+                await log("[WARN] Could not create the Semaphore repository access key.")
+                return False
 
             repos_r = await client.get(f"{sem_url}/api/project/{pid}/repositories", headers=headers)
-            repos = repos_r.json() if repos_r.status_code < 400 else []
+            if repos_r.status_code >= 400:
+                await log(f"[WARN] Could not list Semaphore repositories (HTTP {repos_r.status_code}).")
+                return False
+            repos = repos_r.json()
             if any(r.get("git_url") == repo_url for r in repos):
                 await log("[CHECK] Gitea repository already registered in Semaphore: OK")
-                return
+                return True
 
             repo_name = repo_url.rstrip("/").split("/")[-1].removesuffix(".git") or "ansible-playbooks"
             rr = await client.post(
@@ -1385,10 +1394,13 @@ async def _sync_repo_to_semaphore(log) -> None:
             )
             if rr.status_code < 400:
                 await log(f"[CHECK] Gitea repository '{repo_name}' registered in Semaphore: OK")
+                return True
             else:
                 await log(f"[WARN] Could not register Gitea repo in Semaphore (HTTP {rr.status_code}).")
+                return False
     except Exception as exc:
         await log(f"[WARN] Semaphore repository sync skipped: {exc}")
+        return False
 
 
 @app.post("/api/stack/auto-configure")
@@ -1470,7 +1482,7 @@ async def _sync_gitea_key_and_token(git_url: str, git_tok: str, pub_key: str, lo
         await log(f"[WARN] Gitea key/token sync skipped: {exc}")
 
 
-async def _bootstrap_semaphore(url: str, log, force: bool = False, admin_user: str = "admin", admin_pass: str = "admin") -> None:
+async def _bootstrap_semaphore(url: str, log, force: bool = False, admin_user: str = "admin", admin_pass: str = "admin") -> bool:
     """Log into Semaphore, mint API token, create default project, and create/update default SSH key."""
     base = url.rstrip("/")
     try:
@@ -1479,25 +1491,35 @@ async def _bootstrap_semaphore(url: str, log, force: bool = False, admin_user: s
             r = await client.post(f"{base}/api/auth/login", json={"auth": admin_user or "admin", "password": admin_pass or "admin"})
             if r.status_code >= 400:
                 await log(f"[WARN] Semaphore auto-login returned HTTP {r.status_code}; skipping auto-configure.")
-                return
+                return False
             tok_r = await client.post(f"{base}/api/user/tokens")
-            if tok_r.status_code < 400:
-                tok_data = tok_r.json()
-                api_tok = tok_data.get("id") or tok_data.get("token") or ""
-                if api_tok:
-                    save_settings({"semaphore_token": api_tok})
-                    await log("[CHECK] Semaphore API token generated & encrypted in Playbook Studio: OK")
+            tok_data = tok_r.json() if tok_r.status_code < 400 else {}
+            api_tok = tok_data.get("id") or tok_data.get("token") or ""
+            if not api_tok:
+                await log(f"[WARN] Semaphore API token creation failed (HTTP {tok_r.status_code}).")
+                return False
+            save_settings({"semaphore_token": api_tok})
+            await log("[CHECK] Semaphore API token generated & encrypted in Playbook Studio: OK")
 
             proj_r = await client.get(f"{base}/api/projects")
-            projects = proj_r.json() if proj_r.status_code < 400 else []
+            if proj_r.status_code >= 400:
+                await log(f"[WARN] Could not list Semaphore projects (HTTP {proj_r.status_code}).")
+                return False
+            projects = proj_r.json()
             if not projects:
                 cp_r = await client.post(f"{base}/api/projects", json={"name": "Homelab Automation", "alert": False})
                 if cp_r.status_code < 400:
                     projects = [cp_r.json()]
+            if not projects:
+                await log("[WARN] Could not create a Semaphore project.")
+                return False
             if projects:
                 pid = projects[0]["id"]
                 keys_r = await client.get(f"{base}/api/project/{pid}/keys")
-                existing_keys = keys_r.json() if keys_r.status_code < 400 else []
+                if keys_r.status_code >= 400:
+                    await log(f"[WARN] Could not list Semaphore keys (HTTP {keys_r.status_code}).")
+                    return False
+                existing_keys = keys_r.json()
                 existing = next((k for k in existing_keys if k.get("name") == "Playbook Studio Default SSH"), None)
                 key_payload = {
                     "name": "Playbook Studio Default SSH",
@@ -1517,9 +1539,11 @@ async def _bootstrap_semaphore(url: str, log, force: bool = False, admin_user: s
                         await log("[CHECK] Default SSH key populated/updated in Semaphore Key Store: OK")
                     else:
                         await log(f"[WARN] Could not update SSH key in Semaphore Key Store (HTTP {kr.status_code}).")
-        await _sync_repo_to_semaphore(log)
+                        return False
+        return await _sync_repo_to_semaphore(log)
     except Exception as exc:
         await log(f"[WARN] Semaphore auto-configure skipped: {exc}")
+        return False
 
 
 async def _bootstrap_gitea(
@@ -1554,14 +1578,20 @@ async def _bootstrap_gitea(
         else:
             cmd_create = (
                 f"{sudo}docker exec -u git gitea gitea admin user create --username {shlex.quote(admin_user)} "
-                f"--password {shlex.quote(admin_pass)} --email {shlex.quote(admin_email)} --admin --must-change-password=false || true"
+                f"--password {shlex.quote(admin_pass)} --email {shlex.quote(admin_email)} --admin --must-change-password=false"
             )
             cmd_tok = (
                 f"{sudo}docker exec -u git gitea gitea admin user generate-access-token --username {shlex.quote(admin_user)} "
                 f"--token-name playbook-studio-{secrets.token_hex(3)} --scopes all --raw"
             )
 
-        await run_remote(cmd_create)
+        create_rc, _ = await run_remote(cmd_create)
+        if ctid is None:
+            async with httpx.AsyncClient(timeout=15.0, verify=False) as client:
+                auth_r = await client.get(f"{base}/api/v1/user", auth=(admin_user, admin_pass))
+                if auth_r.status_code != 200 or auth_r.json().get("login", "").lower() != admin_user.lower() or not auth_r.json().get("is_admin"):
+                    await log(f"[WARN] Gitea administrator setup could not be verified (create rc={create_rc}, HTTP {auth_r.status_code}).")
+                    return None
         rc, tok_out = await run_remote(cmd_tok)
         pat = tok_out.strip().splitlines()[-1].strip() if rc == 0 and tok_out.strip() else ""
         if not pat:
@@ -1575,16 +1605,17 @@ async def _bootstrap_gitea(
                 headers=headers,
                 json={"name": clean_repo, "private": True, "auto_init": True, "default_branch": "main"},
             )
-            if r.status_code in (201, 409, 422):
-                repo_url = f"{base}/{admin_user}/{clean_repo}.git"
-                save_settings({"git_token": pat, "git_repo_url": repo_url, "git_branch": "main", "gitea_url": base})
-                await log(f"[CHECK] Gitea PAT & private repo ({repo_url}) configured: OK")
-                await _sync_repo_to_semaphore(log)
-                return repo_url
-            else:
-                save_settings({"git_token": pat, "gitea_url": base})
-                await log(f"[WARN] Gitea PAT saved, but repo creation returned HTTP {r.status_code}.")
+            if r.status_code != 201:
+                existing = await client.get(f"{base}/api/v1/repos/{admin_user}/{clean_repo}", headers=headers)
+                if existing.status_code != 200 or not existing.json().get("private"):
+                    await log(f"[WARN] Gitea repository creation returned HTTP {r.status_code}; a private repository could not be verified.")
+                    return None
+            repo_url = f"{base}/{admin_user}/{clean_repo}.git"
+            save_settings({"git_token": pat, "git_repo_url": repo_url, "git_branch": "main", "gitea_url": base})
+            await log(f"[CHECK] Gitea PAT & private repo ({repo_url}) configured: OK")
+            if not await _sync_repo_to_semaphore(log):
                 return None
+            return repo_url
     except Exception as exc:
         await log(f"[WARN] Gitea auto-configure skipped: {exc}")
         return None
@@ -3621,51 +3652,60 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
 
     # Generate random encryption keys & tokens
     fernet_key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
-    db_pass = secrets.token_hex(16)
 
     # Build remote compose based on target app
     adm_user = (body.app_admin_user or "admin").strip() or "admin"
     adm_pass = (body.app_admin_password or "").strip() or "admin"
     adm_email = (body.app_admin_email or "admin@localhost").strip() or "admin@localhost"
+    volume_source = "data" if body.docker_named_volume else "./data"
     if body.app == "semaphore":
-        compose_text = f"""services:
-  semaphore:
-    image: semaphoreui/semaphore:latest
-    container_name: semaphore
-    restart: unless-stopped
-    ports:
-      - "{body.web_port}:3000"
-    environment:
-      SEMAPHORE_DB_DIALECT: sqlite
-      SEMAPHORE_DB_HOST: /etc/semaphore/database.sqlite
-      SEMAPHORE_ADMIN_NAME: Admin
-      SEMAPHORE_ADMIN_EMAIL: {adm_email}
-      SEMAPHORE_ADMIN_PASSWORD: {adm_pass}
-      SEMAPHORE_ADMIN: {adm_user}
-      SEMAPHORE_ACCESS_KEY_ENCRYPTION: "{fernet_key}"
-      ANSIBLE_SSH_ARGS: "-o ServerAliveInterval=30 -o ServerAliveCountMax=3"
-      ANSIBLE_FORKS: "15"
-      TZ: America/New_York
-    volumes:
-      - ./data:/etc/semaphore
-"""
-    else:  # gitea
-        compose_text = f"""services:
-  server:
-    image: gitea/gitea:latest
-    container_name: gitea
-    restart: unless-stopped
-    environment:
-      - USER_UID=1000
-      - USER_GID=1000
-    volumes:
-      - ./data:/data
-      - /etc/timezone:/etc/timezone:ro
-      - /etc/localtime:/etc/localtime:ro
-    ports:
-      - "{body.web_port}:3000"
-      - "2222:22"
-"""
+        service = "semaphore"
+        container_path = "/var/lib/semaphore"
+        service_config = {
+            "image": "semaphoreui/semaphore:latest",
+            "container_name": "semaphore",
+            "restart": "unless-stopped",
+            "ports": [f"{body.web_port}:3000"],
+            "environment": {
+                "SEMAPHORE_DB_DIALECT": "sqlite",
+                "SEMAPHORE_DB_PATH": container_path,
+                "SEMAPHORE_ADMIN_NAME": "Admin",
+                "SEMAPHORE_ADMIN_EMAIL": adm_email.replace("$", "$$"),
+                "SEMAPHORE_ADMIN_PASSWORD": adm_pass.replace("$", "$$"),
+                "SEMAPHORE_ADMIN": adm_user.replace("$", "$$"),
+                "SEMAPHORE_ACCESS_KEY_ENCRYPTION": base64.b64encode(base64.urlsafe_b64decode(fernet_key)).decode(),
+                "ANSIBLE_SSH_ARGS": "-o ServerAliveInterval=30 -o ServerAliveCountMax=3",
+                "ANSIBLE_FORKS": "15",
+                "TZ": "America/New_York",
+            },
+            "volumes": [f"{volume_source}:{container_path}"],
+        }
+    else:
+        service = "server"
+        container_path = "/data"
+        environment = {"USER_UID": "1000", "USER_GID": "1000"}
+        if body.auto_configure:
+            environment.update({
+                "GITEA__database__DB_TYPE": "sqlite3",
+                "GITEA__server__ROOT_URL": f"http://{body.host}:{body.web_port}/".replace("$", "$$"),
+                "GITEA__security__INSTALL_LOCK": "true",
+                "GITEA__security__SECRET_KEY": secrets.token_urlsafe(32),
+                "GITEA__security__INTERNAL_TOKEN": secrets.token_urlsafe(32),
+            })
+        service_config = {
+            "image": "gitea/gitea:latest",
+            "container_name": "gitea",
+            "restart": "unless-stopped",
+            "environment": environment,
+            "volumes": [f"{volume_source}:/data", "/etc/timezone:/etc/timezone:ro", "/etc/localtime:/etc/localtime:ro"],
+            "ports": [f"{body.web_port}:3000", "2222:22"],
+        }
+    compose = {"services": {service: service_config}}
+    volume_name = None
+    if body.docker_named_volume:
+        volume_name = f"playbook-studio-{body.app}-{secrets.token_hex(12)}"
+        compose["volumes"] = {"data": {"name": volume_name}}
+    compose_text = yaml.safe_dump(compose, sort_keys=False)
 
     # Build SSH command runner
     ssh_prefix = [
@@ -3729,27 +3769,22 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
     compose_command = "docker compose" if out == "modern" else "docker-compose"
     await log(f"[CHECK] Directory {remote_dir} and Docker Compose: OK")
 
-    rc, out = await run_remote(f"mkdir -p -- {shlex.quote(f'{remote_dir}/data')}")
-    if rc != 0:
-        await log(f"[FAIL] Could not create the data bind-mount directory in {remote_dir}; check permissions.")
-        if out:
-            await log(out)
-        return {"success": False, "logs": logs}
+    if not body.docker_named_volume:
+        data_dir = shlex.quote(f"{remote_dir}/data")
+        rc, out = await run_remote(
+            f"if [ -L {data_dir} ]; then echo 'Data directory is a symbolic link'; exit 1; fi; "
+            f"mkdir -p -- {data_dir} && "
+            f"entries=$(find {data_dir} -mindepth 1 -maxdepth 1 -print -quit) && test -z \"$entries\""
+        )
+        if rc != 0:
+            await log(f"[FAIL] The data directory in {remote_dir} must be accessible and empty for a new bind-mount deployment.")
+            if out:
+                await log(out)
+            return {"success": False, "logs": logs, "offer_named_volume": True}
 
-    # Create without replacing an existing file, even if it appeared after the check.
+    # Probe using Compose from stdin so a failed check does not leave a Compose file.
     b64_compose = base64.b64encode(compose_text.encode("utf-8")).decode("ascii")
-    rc, out = await run_remote(f"umask 077; set -C; printf %s {shlex.quote(b64_compose)} | base64 -d > {quoted_compose}")
-    if rc != 0:
-        await log(f"[FAIL] Failed to create compose.yaml in {remote_dir}; it may already exist or be unwritable.")
-        if out:
-            await log(out)
-        return {"success": False, "logs": logs}
-    await log(f"[3/5] Wrote pre-tuned compose.yaml to {remote_dir}/compose.yaml.")
-
-    # Check the bind mount from the image's service user, including Docker's UID mapping.
-    service = "semaphore" if body.app == "semaphore" else "server"
-    container_path = "/etc/semaphore" if body.app == "semaphore" else "/data"
-    user_option = "" if body.app == "semaphore" else "--user 1000:1000 "
+    user_option = "--user 1000:1000 " if body.app == "gitea" and not body.docker_named_volume else ""
     check_script = (
         f"tmp=$(mktemp -d {shlex.quote(container_path + '/.playbook-studio-probe.XXXXXXXX')}) || exit 1; "
         f"file=$(mktemp {shlex.quote(container_path + '/.playbook-studio-probe.XXXXXXXX')}) || file=; "
@@ -3758,19 +3793,34 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
         'if [ -n "$file" ]; then rm -f -- "$file" || ok=no; fi; '
         f'[ "$ok" = yes ] || {{ echo {shlex.quote("Write test or cleanup failed; inspect " + container_path + " for .playbook-studio-probe files.")}; exit 1; }}'
     )
-    await log("[CHECK] Testing data-folder access as the service container user...")
+    probe_user = "container startup user" if body.app == "gitea" and body.docker_named_volume else "service container user"
+    await log(f"[CHECK] Testing data-folder access as the {probe_user}...")
     rc, out = await run_remote(
-        f"cd {quoted_dir} && {compose_command} run --rm --no-deps -T "
+        f"cd {quoted_dir} && printf %s {shlex.quote(b64_compose)} | base64 -d | "
+        f"{compose_command} --project-directory {quoted_dir} -f - run --rm --no-deps -T "
         f"--entrypoint /bin/sh {user_option}{service} -c {shlex.quote(check_script)}"
     )
     if rc != 0:
-        await log(f"[FAIL] Could not verify that the {body.app} container user can write to {remote_dir}/data.")
+        await log(f"[FAIL] Could not verify that the {body.app} {probe_user} can write to its data storage.")
         await log("[ACTION] Check image availability, Docker access, and the folder's container-user permissions; "
-                  "Studio does not change existing ownership or ACLs. Inspect compose.yaml before retrying.")
+                  "Studio does not change existing ownership or ACLs.")
         if out:
             await log(out)
+        if volume_name:
+            await log(f"[ACTION] Docker may have created volume {volume_name}; inspect it before removing it.")
+        return {"success": False, "logs": logs, "offer_named_volume": not body.docker_named_volume}
+    await log(f"[CHECK] The {probe_user} can write to the data storage.")
+
+    # Create without replacing an existing file, even if it appeared after the check.
+    rc, out = await run_remote(f"umask 077; set -C; printf %s {shlex.quote(b64_compose)} | base64 -d > {quoted_compose}")
+    if rc != 0:
+        await log(f"[FAIL] Failed to create compose.yaml in {remote_dir}; it may already exist or be unwritable.")
+        if out:
+            await log(out)
+        if volume_name:
+            await log(f"[ACTION] Docker may have created volume {volume_name}; inspect it before removing it.")
         return {"success": False, "logs": logs}
-    await log("[CHECK] Service container user can write to the data folder.")
+    await log(f"[3/5] Wrote pre-tuned compose.yaml to {remote_dir}/compose.yaml.")
 
     # 3. Pull and start container
     await log(f"[4/5] Pulling image & starting {body.app} container...")
@@ -3801,8 +3851,8 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
     await log(f"[5/5] Health check passed! Web UI listening on {url}")
 
     # Auto-record into Settings
-    sudo = "" if body.ssh_user == "root" else "sudo "
     repo_url = None
+    auto_configured = False
     cur_meta = dict(_load_settings_raw().get("deploy_meta") or {})
     cur_meta[body.app] = {
         "method": body.method,
@@ -3815,7 +3865,7 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
     if body.app == "semaphore":
         save_settings({"semaphore_url": url, "semaphore_host": body.host, "deploy_meta": cur_meta})
         if body.auto_configure:
-            await _bootstrap_semaphore(
+            auto_configured = await _bootstrap_semaphore(
                 url,
                 log,
                 admin_user=(body.app_admin_user or "admin").strip() or "admin",
@@ -3827,14 +3877,21 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
             repo_url = await _bootstrap_gitea(
                 url,
                 run_remote,
-                sudo,
+                "",
                 None,
                 log,
                 repo_name=body.git_repo_name,
-                admin_user=body.app_admin_user,
-                admin_pass=body.app_admin_password,
-                admin_email=body.app_admin_email,
+                admin_user=adm_user,
+                admin_pass=adm_pass,
+                admin_email=adm_email,
             )
+            auto_configured = bool(repo_url)
+
+    if body.auto_configure and not auto_configured:
+        await log("[FAIL] The container started, but automatic setup did not complete. Inspect the existing Compose file and service before retrying.")
+        return {"success": False, "logs": logs, "url": url, "dir": remote_dir, "auto_configured": False}
+    if not body.auto_configure:
+        await log(f"[ACTION] Complete {body.app} setup in its web UI and enter the required token in Studio.")
 
     return {
         "success": True,
@@ -3842,7 +3899,7 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
         "url": url,
         "dir": remote_dir,
         "repo_url": repo_url,
-        "auto_configured": body.auto_configure,
+        "auto_configured": auto_configured,
     }
 
 

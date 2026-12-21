@@ -398,6 +398,7 @@ test("Docker deployment sends and remembers each service's host folder", async (
   element("wizSemStoragePath").value = "/srv/sem stack";
   element("wizGitStoragePath").value = "/srv/git stack";
   assert.equal(await context.executeStackDeploy("semaphore", "docker"), true);
+  assert.equal(element("deployStreamBadge").textContent, "Deployed · Manual Setup Required");
   assert.equal(await context.executeStackDeploy("gitea", "truenas"), true);
   assert.equal(payloads[0].storage_path, "/srv/sem stack");
   assert.equal(payloads[1].storage_path, "/srv/git stack");
@@ -408,6 +409,51 @@ test("Docker deployment sends and remembers each service's host folder", async (
   assert.equal(context.stackDeployed("semaphore", "docker", "sem-host"), false);
   assert.equal(await context.executeStackDeploy("gitea", "lxc"), true);
   assert.equal("storage_path" in payloads[2], false);
+  context.apiJson = realApiJson;
+});
+
+test("retrying both deployments skips the service already deployed", async () => {
+  const originalDeploy = context.executeStackDeploy;
+  const calls = [];
+  element("wizSemTarget").value = "sem-host";
+  element("wizSemStoragePath").value = "/srv/sem stack";
+  element("wizGitTarget").value = "pending-host";
+  context.executeStackDeploy = async app => { calls.push(app); return true; };
+  await context.executeBothDeploys("docker", "docker");
+  assert.deepEqual(calls, ["gitea"]);
+  context.executeStackDeploy = originalDeploy;
+});
+
+test("Docker volume fallback requires consent and incomplete setup is not marked deployed", async () => {
+  const payloads = [];
+  let approve = false;
+  const originalConfirm = context.confirmAction;
+  context.confirmAction = async () => approve;
+  context.toast = () => {};
+  context.loadSettingsToUi = () => {};
+  context.checkServicesHealth = () => {};
+  context.apiJson = async () => ({});
+  context.fetch = async (_url, options) => {
+    const payload = JSON.parse(options.body);
+    payloads.push(payload);
+    const result = payload.docker_named_volume
+      ? { success: true, auto_configured: true, url: "http://host:3000" }
+      : { success: false, offer_named_volume: true, logs: ["[FAIL] Storage check failed"] };
+    const bytes = new TextEncoder().encode(JSON.stringify({ type: "done", result }) + "\n");
+    let sent = false;
+    return { ok: true, body: { getReader: () => ({ read: async () => sent ? { done: true } : (sent = true, { done: false, value: bytes }) }) } };
+  };
+  element("wizSemTarget").value = "fallback-host";
+  element("wizMode").value = "do-it-all";
+  assert.equal(await context.executeStackDeploy("semaphore", "docker"), false);
+  assert.equal(payloads.length, 1);
+  assert.equal(element("deployStreamBadge").textContent, "Checks / Deploy Failed ✗");
+  approve = true;
+  assert.equal(await context.executeStackDeploy("semaphore", "docker"), true);
+  assert.equal(payloads.length, 3);
+  assert.equal(payloads[2].docker_named_volume, true);
+  assert.equal(element("deployStreamBadge").textContent, "All Checks Passed ✓");
+  context.confirmAction = originalConfirm;
   context.apiJson = realApiJson;
 });
 

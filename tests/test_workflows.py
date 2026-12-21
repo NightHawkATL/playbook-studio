@@ -279,7 +279,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             if " run --rm --no-deps -T " in command:
                 parts = shlex.split(command)
                 data = str(Path(parts[1]) / "data" / ".playbook-studio-probe.XXXXXXXX")
-                original = ("/etc/semaphore" if "/etc/semaphore/.playbook-studio-probe." in parts[-1] else "/data")
+                original = ("/var/lib/semaphore" if "/var/lib/semaphore/.playbook-studio-probe." in parts[-1] else "/data")
                 script = parts[-1].replace(original + "/.playbook-studio-probe.XXXXXXXX", shlex.quote(data))
                 return await create_process("/bin/sh", "-c", script, **kwargs)
             if " up -d" in command or command.startswith("curl "):
@@ -297,7 +297,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue((directory / "data").is_dir())
                 self.assertEqual(list((directory / "data").iterdir()), [])
                 compose = (directory / "compose.yaml").read_text()
-                self.assertIn("./data:/etc/semaphore" if app == "semaphore" else "./data:/data", compose)
+                self.assertIn("./data:/var/lib/semaphore" if app == "semaphore" else "./data:/data", compose)
                 self.assertEqual(main._load_settings_raw()["deploy_meta"][app]["dir"], str(directory))
                 retry = await main._execute_stack_deploy(body)
                 self.assertFalse(retry["success"])
@@ -316,7 +316,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         checks = [cmd for cmd in commands if " run --rm --no-deps -T " in cmd]
         self.assertEqual(len(checks), 2)
         self.assertIn("--user 1000:1000 server", checks[1])
-        self.assertIn("/etc/semaphore/.playbook-studio-probe.", checks[0])
+        self.assertIn("/var/lib/semaphore/.playbook-studio-probe.", checks[0])
         self.assertIn("/data/.playbook-studio-probe.", checks[1])
 
     async def test_docker_deploy_stops_when_container_folder_check_fails(self):
@@ -338,8 +338,6 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         directory.mkdir()
         data = directory / "data"
         data.mkdir()
-        existing = data / "keep"
-        existing.write_text("unchanged")
         before = data.stat()
         with patch.object(main.asyncio, "create_subprocess_exec", side_effect=remote_process):
             result = await main._execute_stack_deploy(main.DeployStackIn(
@@ -347,10 +345,145 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["success"])
         self.assertIn("container user can write", "\n".join(result["logs"]))
         self.assertIn("does not change existing ownership or ACLs", "\n".join(result["logs"]))
+        self.assertTrue(result["offer_named_volume"])
+        self.assertFalse((directory / "compose.yaml").exists())
         self.assertFalse(any(" up -d" in cmd for cmd in commands))
-        self.assertEqual(existing.read_text(), "unchanged")
         self.assertEqual((data.stat().st_uid, data.stat().st_gid, data.stat().st_mode),
                          (before.st_uid, before.st_gid, before.st_mode))
+
+    async def test_docker_deploy_refuses_existing_data_before_start(self):
+        create_process = asyncio.create_subprocess_exec
+        commands = []
+
+        async def remote_process(*args, **kwargs):
+            command = args[-1]
+            commands.append(command)
+            if command.startswith("docker info"):
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+            if command.startswith("docker compose version"):
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"modern\n", b"")))
+            return await create_process("/bin/sh", "-c", command, **kwargs)
+
+        directory = Path(self.directory.name) / "existing-data"
+        data = directory / "data"
+        data.mkdir(parents=True)
+        (data / "keep").write_text("unchanged")
+        before = data.stat()
+        with patch.object(main.asyncio, "create_subprocess_exec", side_effect=remote_process):
+            result = await main._execute_stack_deploy(main.DeployStackIn(
+                app="gitea", method="docker", host="host", storage_path=str(directory)))
+        self.assertFalse(result["success"])
+        self.assertIn("accessible and empty", "\n".join(result["logs"]))
+        self.assertTrue(result["offer_named_volume"])
+        self.assertEqual((data / "keep").read_text(), "unchanged")
+        self.assertEqual((data.stat().st_uid, data.stat().st_gid, data.stat().st_mode),
+                         (before.st_uid, before.st_gid, before.st_mode))
+        self.assertFalse((directory / "compose.yaml").exists())
+        self.assertFalse(any(" run --rm " in cmd or " up -d" in cmd for cmd in commands))
+
+    async def test_docker_named_volume_and_bootstrap_failures_are_reported(self):
+        create_process = asyncio.create_subprocess_exec
+        commands = []
+
+        async def remote_process(*args, **kwargs):
+            command = args[-1]
+            commands.append(command)
+            if command.startswith("docker info"):
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+            if command.startswith("docker compose version"):
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"modern\n", b"")))
+            if " run --rm --no-deps -T " in command or " up -d" in command or command.startswith("curl "):
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+            return await create_process("/bin/sh", "-c", command, **kwargs)
+
+        with patch.object(main.asyncio, "create_subprocess_exec", side_effect=remote_process), \
+             patch.object(main.asyncio, "sleep", new_callable=AsyncMock), \
+             patch.object(main, "_bootstrap_semaphore", new_callable=AsyncMock, return_value=False), \
+             patch.object(main, "_bootstrap_gitea", new_callable=AsyncMock, return_value=None) as gitea_bootstrap:
+            for app in ("semaphore", "gitea"):
+                directory = Path(self.directory.name) / f"named-{app}"
+                data = directory / "data"
+                data.mkdir(parents=True)
+                (data / "keep").write_text("unchanged")
+                result = await main._execute_stack_deploy(main.DeployStackIn(
+                    app=app, method="docker", host="host", ssh_user="operator",
+                    storage_path=str(directory), docker_named_volume=True, auto_configure=True))
+                self.assertFalse(result["success"])
+                self.assertFalse(result["auto_configured"])
+                self.assertIn("automatic setup did not complete", "\n".join(result["logs"]))
+                self.assertEqual((data / "keep").read_text(), "unchanged")
+                compose = main.yaml.safe_load((directory / "compose.yaml").read_text())
+                self.assertTrue(compose["volumes"]["data"]["name"].startswith(f"playbook-studio-{app}-"))
+                service = compose["services"]["semaphore" if app == "semaphore" else "server"]
+                self.assertTrue(service["volumes"][0].startswith("data:"))
+                if app == "gitea":
+                    self.assertEqual(service["environment"]["GITEA__security__INSTALL_LOCK"], "true")
+        self.assertEqual(gitea_bootstrap.await_args.args[2], "")
+        self.assertFalse(any("sudo docker" in command for command in commands))
+
+    async def test_gitea_bootstrap_requires_admin_and_private_repository(self):
+        log = AsyncMock()
+        remote = AsyncMock(side_effect=[(1, "failed to create admin"), (0, "test-token")])
+        client = AsyncMock()
+        client.__aenter__.return_value = client
+        client.get.side_effect = [
+            httpx.Response(200, json={"login": "admin", "is_admin": True}),
+            httpx.Response(200, json={"private": False}),
+        ]
+        client.post.return_value = httpx.Response(422)
+        with patch.object(main.httpx, "AsyncClient", return_value=client):
+            result = await main._bootstrap_gitea(
+                "http://host:3000", remote, "", None, log,
+                admin_user="admin", admin_pass="test-password")
+        self.assertIsNone(result)
+        self.assertIn("private repository could not be verified", " ".join(call.args[0] for call in log.await_args_list))
+
+        remote.reset_mock(side_effect=True)
+        remote.return_value = (1, "failed to create admin")
+        client.get.side_effect = [httpx.Response(401)]
+        with patch.object(main.httpx, "AsyncClient", return_value=client):
+            result = await main._bootstrap_gitea(
+                "http://host:3000", remote, "", None, log,
+                admin_user="admin", admin_pass="test-password")
+        self.assertIsNone(result)
+        self.assertEqual(remote.await_count, 1)
+
+    async def test_semaphore_bootstrap_fails_when_token_creation_fails(self):
+        client = AsyncMock()
+        client.__aenter__.return_value = client
+        client.post.side_effect = [httpx.Response(204), httpx.Response(500)]
+        with patch.object(main.httpx, "AsyncClient", return_value=client), \
+             patch.object(main, "_ensure_default_ssh_key", return_value=("private", "public")):
+            result = await main._bootstrap_semaphore("http://host:3000", AsyncMock())
+        self.assertFalse(result)
+        client.get.assert_not_awaited()
+
+    async def test_bootstrap_success_requires_expected_api_resources(self):
+        client = AsyncMock()
+        client.__aenter__.return_value = client
+        client.post.side_effect = [
+            httpx.Response(204),
+            httpx.Response(201, json={"id": "test-token"}),
+            httpx.Response(201, json={"id": 9}),
+        ]
+        client.get.side_effect = [httpx.Response(200, json=[{"id": 1}]), httpx.Response(200, json=[])]
+        with patch.object(main.httpx, "AsyncClient", return_value=client), \
+             patch.object(main, "_ensure_default_ssh_key", return_value=("private", "public")), \
+             patch.object(main, "_sync_repo_to_semaphore", new_callable=AsyncMock, return_value=True):
+            self.assertTrue(await main._bootstrap_semaphore("http://host:3000", AsyncMock()))
+
+        client = AsyncMock()
+        client.__aenter__.return_value = client
+        client.get.return_value = httpx.Response(200, json={"login": "admin", "is_admin": True})
+        client.post.return_value = httpx.Response(201, json={"private": True})
+        remote = AsyncMock(side_effect=[(0, ""), (0, "test-token")])
+        with patch.object(main.httpx, "AsyncClient", return_value=client), \
+             patch.object(main, "_sync_repo_to_semaphore", new_callable=AsyncMock, return_value=True):
+            result = await main._bootstrap_gitea(
+                "http://host:3001", remote, "", None, AsyncMock(),
+                admin_user="admin", admin_pass="test-password")
+        self.assertEqual(result, "http://host:3001/admin/ansible-playbooks.git")
+        self.assertNotIn("sudo", remote.await_args_list[0].args[0])
 
     async def test_ssh_probe_checks_docker_folder_without_leaving_files(self):
         create_process = asyncio.create_subprocess_exec
@@ -456,6 +589,8 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
             if command.startswith("docker compose version"):
                 return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"modern\n", b"")))
+            if " run --rm --no-deps -T " in command:
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
             if "set -C" in command:
                 (directory / "compose.yaml").write_text("another stack")
             return await create_process("/bin/sh", "-c", command, **kwargs)
