@@ -80,6 +80,9 @@ async def truenas_client(url: str, username: str, key: str):
                 result = await client.call("auth.login_with_api_key", key)
             if result is not True and (not isinstance(result, dict) or result.get("response_type") != "SUCCESS"):
                 raise TrueNASError("TrueNAS API authentication failed.")
+            options = await client.call("core.set_options", {"legacy_jobs": False})
+            if not isinstance(options, dict) or options.get("legacy_jobs") is not False:
+                raise TrueNASError("TrueNAS did not enable completed job results for this connection.")
             yield client
     except (OSError, WebSocketException, asyncio.TimeoutError) as exc:
         raise TrueNASError("TrueNAS API connection failed; check the URL, certificate, and network.") from exc

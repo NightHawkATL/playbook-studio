@@ -3792,9 +3792,32 @@ async def _execute_truenas_deploy(body: DeployStackIn, attempt_id: str, emit=Non
             if any(isinstance(item, dict) and (item.get("name") == body.app or
                    str(item.get("name", "")).startswith(prefix)) for item in existing):
                 raise TrueNASError(f"An app named {body.app} already exists. Review it in TrueNAS Apps.")
-            for directory in paths:
+            missing = []
+            existing_paths = paths
+            if body.app == "gitea" and body.auto_configure:
+                parent = await client.call("filesystem.stat", path)
+                if (not isinstance(parent, dict) or parent.get("type") != "DIRECTORY"
+                        or parent.get("realpath") != path):
+                    raise TrueNASError(f"Storage parent must be an existing directory without symbolic links: {path}")
+                entries = await client.call("filesystem.listdir", path)
+                if (not isinstance(entries, list) or any(
+                        not isinstance(entry, dict) or not isinstance(entry.get("name"), str)
+                        for entry in entries)):
+                    raise TrueNASError(f"Could not inspect storage path: {path}")
+                by_name = {entry["name"]: entry for entry in entries}
+                existing_paths = []
+                for directory in paths:
+                    entry = by_name.get(posixpath.basename(directory))
+                    if entry is None:
+                        missing.append(directory)
+                    elif entry.get("type") != "DIRECTORY":
+                        raise TrueNASError(f"Storage path is not a directory: {directory}")
+                    else:
+                        existing_paths.append(directory)
+            for directory in existing_paths:
                 info = await client.call("filesystem.stat", directory)
-                if not isinstance(info, dict) or info.get("type") != "DIRECTORY":
+                if (not isinstance(info, dict) or info.get("type") != "DIRECTORY"
+                        or (body.app == "gitea" and body.auto_configure and info.get("realpath") != directory)):
                     raise TrueNASError(f"Storage path is not a directory: {directory}")
                 entries = await client.call("filesystem.listdir", directory)
                 if not isinstance(entries, list):
@@ -3802,6 +3825,14 @@ async def _execute_truenas_deploy(body: DeployStackIn, attempt_id: str, emit=Non
                 if entries:
                     raise TrueNASError(f"Storage path is not empty: {directory}. Choose an empty path.")
             await log("[CHECK] Existing storage paths are empty. Ownership and ACLs were not changed.")
+            for directory in missing:
+                created = await client.call("filesystem.mkdir", {"path": directory})
+                if (not isinstance(created, dict) or created.get("type") != "DIRECTORY"
+                        or created.get("path") != directory or created.get("realpath") != directory):
+                    raise TrueNASError(f"Could not verify the new storage directory: {directory}")
+                await log(f"[CHECK] Created storage directory: {directory}")
+            if missing:
+                await log("[ACTION] Ensure the new storage directories are writable by the Gitea and PostgreSQL container users.")
             host = urlsplit(url).hostname
             if not host:
                 raise TrueNASError("Invalid TrueNAS host.")
@@ -3818,7 +3849,7 @@ async def _execute_truenas_deploy(body: DeployStackIn, attempt_id: str, emit=Non
                             "ports": [f"{body.web_port}:3000"],
                             "environment": {
                                 "SEMAPHORE_DB_DIALECT": "sqlite",
-                                "SEMAPHORE_DB_HOST": "/etc/semaphore/database.sqlite",
+                                "SEMAPHORE_DB_PATH": "/var/lib/semaphore",
                                 "SEMAPHORE_ADMIN_NAME": "Admin",
                                 "SEMAPHORE_ADMIN_EMAIL": (body.app_admin_email or "admin@localhost").strip(),
                                 "SEMAPHORE_ADMIN_PASSWORD": admin_password,
@@ -3827,7 +3858,7 @@ async def _execute_truenas_deploy(body: DeployStackIn, attempt_id: str, emit=Non
                                 "ANSIBLE_SSH_ARGS": "-o ServerAliveInterval=30 -o ServerAliveCountMax=3",
                                 "ANSIBLE_FORKS": "15",
                             },
-                            "volumes": [{"type": "bind", "source": path, "target": "/etc/semaphore"}],
+                            "volumes": [{"type": "bind", "source": path, "target": "/var/lib/semaphore"}],
                         }}
                     },
                 }
@@ -3851,7 +3882,23 @@ async def _execute_truenas_deploy(body: DeployStackIn, attempt_id: str, emit=Non
             creation_started = True
             result = await client.call("app.create", app_settings, timeout=900)
             if not isinstance(result, dict) or result.get("name") != app_name:
-                raise TrueNASError("TrueNAS returned an unexpected app creation result. Check TrueNAS Apps before retrying.")
+                if isinstance(result, dict):
+                    shape = "object with missing name" if "name" not in result else "object with mismatched name"
+                elif result is None:
+                    shape = "null"
+                elif type(result) is int:
+                    shape = "integer"
+                elif isinstance(result, bool):
+                    shape = "boolean"
+                elif isinstance(result, str):
+                    shape = "string"
+                elif isinstance(result, list):
+                    shape = "array"
+                else:
+                    shape = "unknown type"
+                raise TrueNASError(
+                    f"TrueNAS returned an unexpected app creation result ({shape}). Check TrueNAS Apps before retrying."
+                )
             creation_finished = True
             meta = dict(_load_settings_raw().get("deploy_meta") or {})
             meta[body.app] = {"method": "truenas", "truenas_api_url": url, "truenas_app_name": app_name, "host": host,

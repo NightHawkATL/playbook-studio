@@ -163,8 +163,12 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len([1 for method, _ in requests if method == "filesystem.stat"]), 3)
                 else:
                     self.assertTrue(create["custom_app"])
-                    mount = create["custom_compose_config"]["services"]["semaphore"]["volumes"][0]
+                    service = create["custom_compose_config"]["services"]["semaphore"]
+                    mount = service["volumes"][0]
                     self.assertEqual(mount["source"], "/mnt/pool/semaphore")
+                    self.assertEqual(mount["target"], "/var/lib/semaphore")
+                    self.assertEqual(service["environment"]["SEMAPHORE_DB_PATH"], mount["target"])
+                    self.assertNotIn("SEMAPHORE_DB_HOST", service["environment"])
                 self.assertNotIn("secret-key", json.dumps(result))
                 self.assertTrue(main.get_settings()[f"has_truenas_{app}_key"])
             self.assertEqual(main._truenas_credentials("gitea", "https://nas.test", "api-user", None)[2], "secret-key")
@@ -173,6 +177,99 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             update = await main._run_service_update(main.UpdateServiceIn(app="gitea"))
             self.assertFalse(update["success"])
             self.assertIn("TrueNAS Apps", update["logs"][0])
+
+    async def test_truenas_gitea_auto_creates_only_missing_directories(self):
+        requests = []
+        parent = "/mnt/pool/gitea"
+        class FakeClient:
+            async def call(self, method, *args, **kwargs):
+                requests.append((method, args))
+                if method == "app.query":
+                    return []
+                if method == "filesystem.stat":
+                    return {"type": "DIRECTORY", "realpath": args[0]}
+                if method == "filesystem.listdir":
+                    return [{"name": "config", "type": "DIRECTORY"}, {"name": "unrelated", "type": "FILE"}] if args[0] == parent else []
+                if method == "filesystem.mkdir":
+                    path = args[0]["path"]
+                    return {"type": "DIRECTORY", "path": path, "realpath": path}
+                if method == "app.create":
+                    return {"name": args[0]["app_name"], "state": "RUNNING"}
+                raise AssertionError(method)
+
+        @asynccontextmanager
+        async def fake_client(*args):
+            yield FakeClient()
+
+        health = AsyncMock()
+        health.__aenter__.return_value.get.return_value = SimpleNamespace(status_code=200)
+        with patch.object(main, "truenas_client", fake_client), \
+             patch.object(main.httpx, "AsyncClient", return_value=health):
+            result = await main._execute_stack_deploy(main.DeployStackIn(
+                app="gitea", method="truenas", host="nas", storage_path=parent,
+                truenas_url="https://nas.test", truenas_user="admin", truenas_key="key",
+                auto_configure=True))
+        self.assertTrue(result["success"], result["logs"])
+        self.assertEqual([args[0]["path"] for method, args in requests if method == "filesystem.mkdir"],
+                         [f"{parent}/data", f"{parent}/postgres"])
+        self.assertIn("writable", " ".join(result["logs"]))
+
+    async def test_truenas_gitea_auto_refuses_unsafe_storage_before_creating_directories(self):
+        parent = "/mnt/pool/gitea"
+        for scenario in ("nonempty", "symlink", "parent-symlink"):
+            requests = []
+            class FakeClient:
+                async def call(self, method, *args, **kwargs):
+                    requests.append(method)
+                    if method == "app.query":
+                        return []
+                    if method == "filesystem.stat":
+                        resolved = "/mnt/elsewhere" if scenario == "parent-symlink" else args[0]
+                        return {"type": "DIRECTORY", "realpath": resolved}
+                    if method == "filesystem.listdir":
+                        if args[0] == parent:
+                            return [{"name": "config", "type": "SYMLINK" if scenario == "symlink" else "DIRECTORY"}]
+                        return [{"name": "important"}]
+                    raise AssertionError(method)
+
+            @asynccontextmanager
+            async def fake_client(*args):
+                yield FakeClient()
+
+            with self.subTest(scenario=scenario), patch.object(main, "truenas_client", fake_client):
+                result = await main._execute_stack_deploy(main.DeployStackIn(
+                    app="gitea", method="truenas", host="nas", storage_path=parent,
+                    truenas_url="https://nas.test", truenas_user="admin", truenas_key="key",
+                    auto_configure=True))
+                self.assertFalse(result["success"])
+                self.assertNotIn("filesystem.mkdir", requests)
+                self.assertNotIn("app.create", requests)
+
+    async def test_truenas_gitea_directory_creation_failure_stops_deployment(self):
+        requests = []
+        class FakeClient:
+            async def call(self, method, *args, **kwargs):
+                requests.append(method)
+                if method in ("app.query", "filesystem.listdir"):
+                    return []
+                if method == "filesystem.stat":
+                    return {"type": "DIRECTORY", "realpath": args[0]}
+                if method == "filesystem.mkdir":
+                    raise truenas.TrueNASMethodError(method, "Permission denied", -32001)
+                raise AssertionError(method)
+
+        @asynccontextmanager
+        async def fake_client(*args):
+            yield FakeClient()
+
+        with patch.object(main, "truenas_client", fake_client):
+            result = await main._execute_stack_deploy(main.DeployStackIn(
+                app="gitea", method="truenas", host="nas", storage_path="/mnt/pool/gitea",
+                truenas_url="https://nas.test", truenas_user="admin", truenas_key="key",
+                auto_configure=True))
+        self.assertFalse(result["success"])
+        self.assertIn("Permission denied", " ".join(result["logs"]))
+        self.assertNotIn("app.create", requests)
 
     async def test_truenas_deploy_refuses_existing_apps_and_nonempty_storage(self):
         calls = []
@@ -252,6 +349,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 truenas_url="https://nas.test", truenas_user="admin", truenas_key="key",
                 app_admin_password="password"))
         self.assertFalse(result["success"])
+        self.assertIn("unexpected app creation result (integer)", " ".join(result["logs"]))
         state = main.start_over_attempts()
         self.assertEqual(state["attempts"], [])
         self.assertEqual(len(state["interrupted"]), 1)
@@ -282,6 +380,8 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                     request = messages[-1]
                     if legacy and request["method"] == "auth.login_ex":
                         return json.dumps({"id": request["id"], "error": {"code": -32601, "message": "Method not found"}})
+                    if request["method"] == "core.set_options":
+                        return json.dumps({"id": request["id"], "result": {"legacy_jobs": False}})
                     result = True if legacy else {"response_type": "SUCCESS"}
                     return json.dumps({"id": request["id"], "result": result})
 
@@ -295,10 +395,59 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNotNone(client)
             self.assertEqual(messages[0]["method"], "auth.login_ex")
             self.assertEqual(messages[0]["params"][0]["username"], "api-user")
+            self.assertEqual(messages[-1]["method"], "core.set_options")
+            self.assertEqual(messages[-1]["params"], [{"legacy_jobs": False}])
             if legacy:
                 self.assertEqual(messages[1]["method"], "auth.login_with_api_key")
+                self.assertEqual(len(messages), 3)
             else:
-                self.assertEqual(len(messages), 1)
+                self.assertEqual(len(messages), 2)
+
+    async def test_truenas_connection_rejects_unconfirmed_job_options(self):
+        requests = []
+        class Socket:
+            async def send(self, raw):
+                requests.append(json.loads(raw))
+            async def recv(self):
+                request = requests[-1]
+                result = {"response_type": "SUCCESS"} if request["method"] == "auth.login_ex" else {"legacy_jobs": True}
+                return json.dumps({"id": request["id"], "result": result})
+
+        @asynccontextmanager
+        async def fake_connect(uri, **kwargs):
+            yield Socket()
+
+        with patch.object(truenas, "connect", fake_connect), self.assertRaises(truenas.TrueNASError) as error:
+            async with truenas.truenas_client("https://nas.test", "api-user", "secret"):
+                self.fail("Connection must not be used without verified job options")
+        self.assertIn("completed job results", str(error.exception))
+
+    async def test_truenas_connection_receives_completed_job_result(self):
+        class Socket:
+            legacy_jobs = True
+            async def send(self, raw):
+                self.request = json.loads(raw)
+            async def recv(self):
+                method = self.request["method"]
+                if method == "auth.login_ex":
+                    result = {"response_type": "SUCCESS"}
+                elif method == "core.set_options":
+                    self.legacy_jobs = self.request["params"][0]["legacy_jobs"]
+                    result = {"legacy_jobs": self.legacy_jobs}
+                elif method == "app.create":
+                    result = 123 if self.legacy_jobs else {"name": "studio-test", "state": "RUNNING"}
+                else:
+                    raise AssertionError(method)
+                return json.dumps({"id": self.request["id"], "result": result})
+
+        @asynccontextmanager
+        async def fake_connect(uri, **kwargs):
+            yield Socket()
+
+        with patch.object(truenas, "connect", fake_connect):
+            async with truenas.truenas_client("https://nas.test", "api-user", "secret") as client:
+                result = await client.call("app.create", {"app_name": "studio-test"})
+        self.assertEqual(result["name"], "studio-test")
 
     async def test_truenas_auth_failure_does_not_retry_or_expose_key(self):
         requests = []
