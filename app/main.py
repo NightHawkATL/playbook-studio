@@ -3854,7 +3854,7 @@ async def _execute_truenas_deploy(body: DeployStackIn, attempt_id: str, emit=Non
                                 "SEMAPHORE_ADMIN_EMAIL": (body.app_admin_email or "admin@localhost").strip(),
                                 "SEMAPHORE_ADMIN_PASSWORD": admin_password,
                                 "SEMAPHORE_ADMIN": (body.app_admin_user or "admin").strip(),
-                                "SEMAPHORE_ACCESS_KEY_ENCRYPTION": (semaphore_encryption := base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()),
+                                "SEMAPHORE_ACCESS_KEY_ENCRYPTION": (semaphore_encryption := base64.b64encode(secrets.token_bytes(32)).decode()),
                                 "ANSIBLE_SSH_ARGS": "-o ServerAliveInterval=30 -o ServerAliveCountMax=3",
                                 "ANSIBLE_FORKS": "15",
                             },

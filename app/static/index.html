@@ -457,7 +457,7 @@
                 <select id="wizSemChoice" onchange="markUnsaved(); renderWizardOutputs()">
                   <option value="deploy-docker">Deploy new Semaphore (Docker)</option>
                   <option value="deploy-lxc">Deploy new Semaphore (Proxmox LXC)</option>
-                  <option value="deploy-truenas">Deploy new Semaphore (TrueNAS SCALE App)</option>
+                  <option value="deploy-truenas" disabled>Deploy new Semaphore (TrueNAS SCALE App) (coming soon)</option>
                   <option value="existing">Connect to existing Semaphore</option>
                   <option value="skip">Skip — I only use Ansible CLI</option>
                 </select>
@@ -473,7 +473,7 @@
                 <select id="wizGitChoice" onchange="markUnsaved(); renderWizardOutputs()">
                   <option value="deploy-gitea-docker">Deploy new Gitea (Docker) + create repo</option>
                   <option value="deploy-gitea-lxc">Deploy new Gitea (Proxmox LXC) + create repo</option>
-                  <option value="deploy-gitea-truenas">Deploy new Gitea (TrueNAS Apps; manual setup)</option>
+                  <option value="deploy-gitea-truenas" disabled>Deploy new Gitea (TrueNAS Apps) (coming soon)</option>
                   <option value="existing-git">Use existing Gitea or GitHub</option>
                   <option value="skip">Skip — local YAML export only</option>
                 </select>
@@ -2778,6 +2778,7 @@ function renderWizardOutputs() {
       </div>` : "";
   document.getElementById("wizSemDetails").innerHTML =
     sem === "deploy-truenas" ? `
+      <div class="muted">TrueNAS deployment is coming soon. Select another deployment method to continue.</div>
       ${truenasFields("semaphore")}
       <div class="field"><label>Semaphore Web Port</label><input class="input" id="wizSemWebPort" value="10000" /></div>` :
     sem.startsWith("deploy-") ? `
@@ -2844,6 +2845,7 @@ function renderWizardOutputs() {
       </div>` : "";
   document.getElementById("wizGitDetails").innerHTML =
     git === "deploy-gitea-truenas" ? `
+      <div class="muted">TrueNAS deployment is coming soon. Select another deployment method to continue.</div>
       ${truenasFields("gitea")}
       <div class="field"><label>Gitea Web Port</label><input class="input" id="wizGitWebPort" value="10001" /></div>
       <div class="muted">After installation, complete Gitea administrator setup, create a token, and use Settings to set up the repository.</div>` :
@@ -3237,12 +3239,12 @@ const WIZARD_TOUR_STEPS = [
   {
     secId: "wizSec2",
     title: "Step 2 of 6 — Semaphore UI Deployment",
-    body: "• <em>Deploy new Semaphore (Docker)</em>: Spins up Semaphore via Docker Compose on an existing Docker host over SSH.<br/>• <em>Deploy new Semaphore (Proxmox LXC)</em>: Provisions a fresh Debian 12 LXC on your Proxmox host with native <code>systemd</code> and the <code>ansible</code> user pre-configured.<br/>• <em>Deploy new Semaphore (TrueNAS SCALE App)</em>: Creates a custom app through the TrueNAS API using existing host storage.<br/>• <em>Connect to existing / Skip</em>: Point to an already-running Semaphore URL or skip to target <code>ansible-playbook</code> CLI directly."
+    body: "• <em>Deploy new Semaphore (Docker)</em>: Spins up Semaphore via Docker Compose on an existing Docker host over SSH.<br/>• <em>Deploy new Semaphore (Proxmox LXC)</em>: Provisions a fresh Debian 12 LXC on your Proxmox host with native <code>systemd</code> and the <code>ansible</code> user pre-configured.<br/>• <em>Deploy new Semaphore (TrueNAS SCALE App)</em>: Coming soon.<br/>• <em>Connect to existing / Skip</em>: Point to an already-running Semaphore URL or skip to target <code>ansible-playbook</code> CLI directly."
   },
   {
     secId: "wizSec3",
     title: "Step 3 of 6 — Gitea / GitHub Repository",
-    body: "• <em>Deploy new Gitea (Docker / Proxmox LXC)</em>: Provisions a self-hosted Gitea instance.<br/>• <em>Deploy new Gitea (TrueNAS Apps)</em>: Installs the community catalog app; complete administrator and token setup manually afterward.<br/>• <em>Use existing Gitea or GitHub / Skip</em>: Connect an existing Git repository URL (or get guided repo/license setup), or skip Git to export <code>.yml</code> files locally."
+    body: "• <em>Deploy new Gitea (Docker / Proxmox LXC)</em>: Provisions a self-hosted Gitea instance.<br/>• <em>Deploy new Gitea (TrueNAS Apps)</em>: Coming soon.<br/>• <em>Use existing Gitea or GitHub / Skip</em>: Connect an existing Git repository URL (or get guided repo/license setup), or skip Git to export <code>.yml</code> files locally."
   },
   {
     secId: "wizSec4",
@@ -3413,6 +3415,7 @@ function renderPreviewOnly() {
   };
 
   const actions = [];
+  const truenasPaused = sem === "deploy-truenas" || git === "deploy-gitea-truenas";
   let semMethod = null;
   let gitMethod = null;
   if (sem === "deploy-docker") {
@@ -3424,9 +3427,7 @@ function renderPreviewOnly() {
     lines.push(`- Semaphore (Proxmox LXC via ${semT}): Provision Debian 12 LXC + native systemd install`);
     actions.push(renderDeployBtn("semaphore", "lxc", semT, `Provision &amp; Deploy Semaphore LXC on ${esc(semT)}`, true));
   } else if (sem === "deploy-truenas") {
-    semMethod = "truenas";
-    lines.push(`- Semaphore (TrueNAS on ${semT}): Custom App using existing host storage`);
-    actions.push(renderDeployBtn("semaphore", "truenas", semT, `Deploy Semaphore to TrueNAS`, true));
+    lines.push("- Semaphore (TrueNAS): coming soon; choose another deployment method");
   } else if (sem === "existing") {
     lines.push(`- Semaphore (Existing): ${semT || "configured URL"}`);
   }
@@ -3440,9 +3441,7 @@ function renderPreviewOnly() {
     lines.push(`- Gitea (Proxmox LXC via ${gitT}): Provision Debian 12 LXC + native systemd install`);
     actions.push(renderDeployBtn("gitea", "lxc", gitT, `Provision &amp; Deploy Gitea LXC on ${esc(gitT)}`, false));
   } else if (git === "deploy-gitea-truenas") {
-    gitMethod = "truenas";
-    lines.push(`- Gitea (TrueNAS on ${gitT}): Community catalog app using existing host storage; manual administrator setup`);
-    actions.push(renderDeployBtn("gitea", "truenas", gitT, `Deploy Gitea to TrueNAS`, false));
+    lines.push("- Gitea (TrueNAS): coming soon; choose another deployment method");
   } else if (git === "existing-git") {
     const exists = document.getElementById("wizRepoExists")?.value || "yes";
     lines.push(exists === "yes"
@@ -3463,7 +3462,9 @@ function renderPreviewOnly() {
   const nextArea = document.getElementById("wizNextStepArea");
   if (nextArea) {
     const pendingDeploy = (semMethod && !semDone) || (gitMethod && !gitDone);
-    if (mode === "do-it-all" && pendingDeploy) {
+    if (truenasPaused) {
+      nextArea.innerHTML = `<button class="btn btn-sm btn-primary" disabled>Select an available deployment method to continue</button>`;
+    } else if (mode === "do-it-all" && pendingDeploy) {
       nextArea.innerHTML = `<button class="btn btn-sm btn-primary" onclick="deployAndContinue(${semMethod ? `'${semMethod}'` : 'null'}, ${gitMethod ? `'${gitMethod}'` : 'null'})">Deploy &amp; Continue to Settings →</button>`;
     } else {
       nextArea.innerHTML = `<button class="btn btn-sm btn-primary" onclick="saveWizardAndContinue()">Continue to Settings →</button>`;
@@ -3583,6 +3584,7 @@ async function executeBothDeploys(semMethod, gitMethod) {
 }
 
 async function executeStackDeploy(app, method, appendLog = false, useNamedVolume = false, retryToken = null, replaceExisting = false) {
+  if (method === "truenas") { toast("TrueNAS deployment is coming soon."); return false; }
   if (deployInProgress) { toast("Wait for the active deployment to finish."); return false; }
   const isSem = (app === "semaphore");
   const pfx = isSem ? "wizSem" : "wizGit";
@@ -3828,11 +3830,11 @@ function scanAndPickHost(appType) {
 }
 
 function pickScannedHost(appType, ip, isPve, isTruenas, isDocker) {
+  if (isTruenas && !isPve) { toast("TrueNAS deployment is coming soon."); return; }
   const isSem = (appType === "sem");
   const sel = document.getElementById(isSem ? "wizSemChoice" : "wizGitChoice");
   if (sel) {
     if (isPve) sel.value = isSem ? "deploy-lxc" : "deploy-gitea-lxc";
-    else if (isTruenas) sel.value = isSem ? "deploy-truenas" : "deploy-gitea-truenas";
     else if (isDocker) sel.value = isSem ? "deploy-docker" : "deploy-gitea-docker";
     renderWizardOutputs();
   }
