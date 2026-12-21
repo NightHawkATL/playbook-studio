@@ -2666,10 +2666,10 @@ function truenasFields(app) {
       <div class="field"><label for="${pfx}TrueNASUser">API key user</label><input class="input" id="${pfx}TrueNASUser" value="truenas_admin" oninput="markUnsaved()" /></div>
       <div class="field"><label for="${pfx}TrueNASKey">TrueNAS API key</label><input class="input" type="password" id="${pfx}TrueNASKey" autocomplete="off" placeholder="Enter key or use saved key" /></div>
     </div>
-    <div class="muted">Use a trusted HTTPS certificate and an API key with Apps, catalog, pool, disk, dataset and filesystem read access. Keys are encrypted after authentication.</div>
+    <div class="muted">Use a trusted HTTPS certificate and an API key with Apps, catalog, pool, disk, dataset and filesystem read access. Creating Gitea directories in Do It All For Me also requires filesystem write access. Keys are encrypted after authentication.</div>
     <div class="field"><label for="${pfx}StoragePath">${name} existing storage path on TrueNAS</label>
       <input class="input" id="${pfx}StoragePath" placeholder="/mnt/pool/apps/${app}" oninput="markUnsaved(); renderPreviewOnly()" />
-      <div class="muted">${isSem ? "Choose an existing empty directory writable by Semaphore." : "The parent must contain empty config, data and postgres directories, with permissions for the respective containers."} Studio does not change ownership or ACLs.</div>
+      <div class="muted">${isSem ? "Choose an existing empty directory writable by Semaphore." : "Choose an existing parent directory. In Do It All For Me, Studio creates missing config, data and postgres directories; in guided modes, create them first. Existing directories must be empty. Ensure each is writable by its container user."} Studio does not change existing ownership or ACLs.</div>
       <button class="btn btn-sm" onclick="discoverTrueNASStorage('${app}')">Discover datasets</button>
       <select id="${pfx}TrueNASDatasets" onchange="selectTrueNASStorage('${app}')"><option value="">Select a discovered dataset</option></select>
       <div class="muted" id="${pfx}TrueNASStatus"></div>
