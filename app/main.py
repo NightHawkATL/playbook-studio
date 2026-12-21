@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import binascii
 import hashlib
 import ipaddress
 import json
@@ -25,7 +26,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
 from google import genai
 from google.genai import errors as genai_errors, types as genai_types
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from app import auth
 from app.linter import LintFinding, lint_playbook, lint_playbook_with_status
@@ -724,7 +725,7 @@ class DeployStackIn(BaseModel):
     ssh_port: int = 22
     ssh_user: str = "root"
     ssh_password: Optional[str] = None
-    web_port: int = 3000
+    web_port: int = 10000
     storage_path: Optional[str] = None
     truenas_url: Optional[str] = None
     truenas_user: Optional[str] = None
@@ -742,10 +743,19 @@ class DeployStackIn(BaseModel):
     lxc_disk_gb: int = 8
     auto_configure: bool = False
     docker_named_volume: bool = False
+    docker_retry_token: Optional[str] = None
+    docker_replace_existing: bool = False
     git_repo_name: str = "ansible-playbooks"
     app_admin_user: Optional[str] = None
     app_admin_password: Optional[str] = None
     app_admin_email: Optional[str] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def default_web_port(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "web_port" not in data and data.get("app") == "gitea":
+            return {**data, "web_port": 10001}
+        return data
 
 
 class UpdateServiceIn(BaseModel):
@@ -1163,7 +1173,14 @@ sleep 2
             rc, out = await run_remote(f"{sudo}pct exec {ctid} -- bash -c \"echo '{b64_u}' | base64 -d | bash\"")
         else:
             remote_dir = body.remote_dir or meta.get("dir") or f"/opt/{body.app}"
-            rc, out = await run_remote(f"cd {shlex.quote(remote_dir)} && {sudo}docker compose pull && {sudo}docker compose up -d")
+            compose_file = meta.get("compose_file")
+            if compose_file and compose_file != "compose.playbook-studio.yaml":
+                return {"success": False, "logs": ["[FAIL] Unrecognized Compose file in deployment metadata."]}
+            compose_arg = f" -f {shlex.quote(compose_file)}" if compose_file else ""
+            docker_sudo = "" if compose_file else sudo
+            rc, out = await run_remote(
+                f"cd {shlex.quote(remote_dir)} && {docker_sudo}docker compose{compose_arg} pull && {docker_sudo}docker compose{compose_arg} up -d"
+            )
 
         if rc != 0:
             logs.append(f"[FAIL] Update command failed (exit {rc}).")
@@ -2959,6 +2976,83 @@ def _docker_deployment_path(path: str) -> str:
     return posixpath.normpath(path)
 
 
+def _docker_retry_compose_details(document: bytes, app: str) -> Dict[str, Any]:
+    try:
+        compose = yaml.safe_load(document)
+        if not isinstance(compose, dict) or set(compose) - {"services", "volumes"}:
+            raise ValueError
+        service_name = "semaphore" if app == "semaphore" else "server"
+        services = compose["services"]
+        if not isinstance(services, dict) or set(services) != {service_name}:
+            raise ValueError
+        service = services[service_name]
+        required = {"image", "container_name", "restart", "environment", "ports", "volumes"}
+        if not isinstance(service, dict) or not required <= set(service) or set(service) - (required | {"labels"}):
+            raise ValueError
+        if (service["image"] != ("semaphoreui/semaphore:latest" if app == "semaphore" else "gitea/gitea:latest")
+                or service["container_name"] != app or service["restart"] != "unless-stopped"):
+            raise ValueError
+        ports = service["ports"]
+        if not isinstance(ports, list) or len(ports) != (1 if app == "semaphore" else 2):
+            raise ValueError
+        port_match = re.fullmatch(r"([0-9]{1,5}):3000", str(ports[0]))
+        if not port_match or not 1 <= int(port_match.group(1)) <= 65535:
+            raise ValueError
+        if app == "gitea" and ports[1] != "2222:22":
+            raise ValueError
+        env = service["environment"]
+        if not isinstance(env, dict) or any(not isinstance(value, (str, int)) for value in env.values()):
+            raise ValueError
+        sem_keys = {
+            "SEMAPHORE_DB_DIALECT", "SEMAPHORE_DB_PATH", "SEMAPHORE_ADMIN_NAME", "SEMAPHORE_ADMIN_EMAIL",
+            "SEMAPHORE_ADMIN_PASSWORD", "SEMAPHORE_ADMIN", "SEMAPHORE_ACCESS_KEY_ENCRYPTION",
+            "ANSIBLE_SSH_ARGS", "ANSIBLE_FORKS", "TZ",
+        }
+        git_keys = {
+            "USER_UID", "USER_GID", "GITEA__database__DB_TYPE", "GITEA__server__ROOT_URL",
+            "GITEA__security__INSTALL_LOCK", "GITEA__security__SECRET_KEY", "GITEA__security__INTERNAL_TOKEN",
+        }
+        if app == "semaphore":
+            if (set(env) != sem_keys or env["SEMAPHORE_DB_DIALECT"] != "sqlite"
+                    or env["SEMAPHORE_DB_PATH"] != "/var/lib/semaphore"):
+                raise ValueError
+        elif (set(env) not in ({"USER_UID", "USER_GID"}, git_keys)
+              or str(env["USER_UID"]) != "1000" or str(env["USER_GID"]) != "1000"
+              or ("GITEA__database__DB_TYPE" in env and env["GITEA__database__DB_TYPE"] != "sqlite3")):
+            raise ValueError
+        if any("$" in str(value).replace("$$", "") for value in env.values()):
+            raise ValueError
+        volumes = service["volumes"]
+        path = "/var/lib/semaphore" if app == "semaphore" else "/data"
+        if not isinstance(volumes, list) or not volumes:
+            raise ValueError
+        named = volumes[0] == f"data:{path}"
+        if not named and volumes[0] != f"./data:{path}":
+            raise ValueError
+        if volumes[1:] != ([] if app == "semaphore" else ["/etc/timezone:/etc/timezone:ro", "/etc/localtime:/etc/localtime:ro"]):
+            raise ValueError
+        volume_name = None
+        if named:
+            data = compose.get("volumes")
+            if not isinstance(data, dict) or set(data) != {"data"} or not isinstance(data["data"], dict) or set(data["data"]) != {"name"}:
+                raise ValueError
+            volume_name = data["data"]["name"]
+            if not isinstance(volume_name, str) or not re.fullmatch(rf"playbook-studio-{app}-[0-9a-f]{{24}}", volume_name):
+                raise ValueError
+        elif "volumes" in compose:
+            raise ValueError
+        labels = service.get("labels", {})
+        if not isinstance(labels, dict) or set(labels) - {"com.playbook-studio.attempt"}:
+            raise ValueError
+        attempt = labels.get("com.playbook-studio.attempt")
+        if attempt is not None and (not isinstance(attempt, str) or not re.fullmatch(r"[0-9a-f]{32}", attempt)):
+            raise ValueError
+        return {"port": int(port_match.group(1)), "named": named, "volume_name": volume_name,
+                "attempt": attempt, "gitea_installed": str(env.get("GITEA__security__INSTALL_LOCK", "")).lower() == "true"}
+    except (KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
+        raise ValueError("The existing Compose file does not match a supported Studio deployment.") from exc
+
+
 @app.post("/api/stack/check-ssh")
 async def check_ssh(body: SshCheckIn):
     storage_path = _docker_deployment_path(body.storage_path) if body.storage_path is not None else None
@@ -3645,7 +3739,10 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
         raise HTTPException(400, "Invalid deployment service or method.")
     if body.method == "truenas":
         return await _execute_truenas_deploy(body, emit)
+    if not 1 <= body.web_port <= 65535:
+        raise HTTPException(400, "Web port must be between 1 and 65535.")
 
+    requested_web_port = body.web_port
     remote_dir = (body.storage_path or "").strip() or f"/opt/{body.app}"
     if body.method != "lxc":
         remote_dir = _docker_deployment_path(remote_dir)
@@ -3657,6 +3754,7 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
     adm_user = (body.app_admin_user or "admin").strip() or "admin"
     adm_pass = (body.app_admin_password or "").strip() or "admin"
     adm_email = (body.app_admin_email or "admin@localhost").strip() or "admin@localhost"
+    attempt_id = secrets.token_hex(16)
     volume_source = "data" if body.docker_named_volume else "./data"
     if body.app == "semaphore":
         service = "semaphore"
@@ -3700,6 +3798,7 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
             "volumes": [f"{volume_source}:/data", "/etc/timezone:/etc/timezone:ro", "/etc/localtime:/etc/localtime:ro"],
             "ports": [f"{body.web_port}:3000", "2222:22"],
         }
+    service_config["labels"] = {"com.playbook-studio.attempt": attempt_id}
     compose = {"services": {service: service_config}}
     volume_name = None
     if body.docker_named_volume:
@@ -3716,11 +3815,12 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
         ssh_prefix = ["sshpass", "-p", body.ssh_password] + ssh_prefix
     ssh_prefix.append(f"{body.ssh_user}@{body.host}")
 
-    async def run_remote(command_str: str) -> tuple[int, str]:
+    async def run_remote(command_str: str, *, stdout_only: bool = False) -> tuple[int, str]:
         cmd = ssh_prefix + [command_str]
         proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         stdout, stderr = await proc.communicate()
-        out = (stdout + b"\n" + stderr).decode("utf-8", "replace").strip()
+        output = stdout if stdout_only and proc.returncode == 0 else stdout + b"\n" + stderr
+        out = output.decode("utf-8", "replace").strip()
         return proc.returncode, out
 
     if body.method == "lxc":
@@ -3732,6 +3832,65 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
         logs.append(msg)
         if emit:
             await emit(msg)
+
+    async def cleanup_failed_attempt(probe: bool) -> bool:
+        rc, output = await run_remote(
+            "docker ps -a -q --no-trunc --filter "
+            + shlex.quote(f"label=com.playbook-studio.attempt={attempt_id}"),
+            stdout_only=True,
+        )
+        if rc != 0:
+            await log("[WARN] Could not identify containers from this failed attempt; inspect Docker before retrying.")
+            if output:
+                await log(output)
+            return False
+        container_ids = output.splitlines()
+        if any(not re.fullmatch(r"[0-9a-f]{64}", container_id) for container_id in container_ids):
+            await log("[WARN] Docker returned an unexpected container ID; no containers were changed.")
+            return False
+        for container_id in container_ids:
+            rc, state = await run_remote(
+                "docker inspect --format "
+                + shlex.quote('{{.State.Running}} {{index .Config.Labels "com.playbook-studio.attempt"}}')
+                + f" {container_id}",
+                stdout_only=True,
+            )
+            parts = state.split()
+            if rc != 0 or len(parts) != 2 or parts[0] not in ("true", "false") or parts[1] != attempt_id:
+                await log("[WARN] Could not verify a container belongs to this failed attempt; it was not changed.")
+                return False
+            if parts[0] == "true":
+                rc, output = await run_remote(f"docker stop {container_id}")
+                if rc != 0:
+                    await log(f"[WARN] Could not stop failed-attempt container {container_id}; inspect Docker before retrying.")
+                    if output:
+                        await log(output)
+                    return False
+            rc, output = await run_remote(f"docker rm {container_id}")
+            if rc != 0:
+                check_rc, remaining = await run_remote(
+                    f"docker ps -a -q --no-trunc --filter id={container_id}", stdout_only=True
+                )
+                if check_rc == 0 and not remaining:
+                    await log("[CHECK] Temporary container was already removed.")
+                    continue
+                rc, state = await run_remote(
+                    "docker inspect --format "
+                    + shlex.quote('{{.State.Running}} {{index .Config.Labels "com.playbook-studio.attempt"}}')
+                    + f" {container_id}",
+                    stdout_only=True,
+                )
+                if output:
+                    await log(output)
+                if rc == 0 and state.split() == ["false", attempt_id]:
+                    await log(f"[WARN] Failed-attempt container {container_id} is stopped but could not be removed.")
+                    if probe:
+                        continue
+                else:
+                    await log("[WARN] Could not verify the failed-attempt container is stopped.")
+                return False
+            await log("[CHECK] Removed a container from this failed Studio attempt.")
+        return True
 
     await log(f"[1/5] Connecting to {body.host}:{body.ssh_port} as {body.ssh_user}...")
 
@@ -3745,14 +3904,112 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
         return {"success": False, "logs": logs}
 
     rc, out = await run_remote(
-        f"cd {quoted_dir} && for file in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do "
-        'if [ -e "$file" ] || [ -L "$file" ]; then echo "Existing Compose file: $file"; exit 1; fi; done'
+        f"cd {quoted_dir} && for file in compose.yaml compose.yml docker-compose.yaml docker-compose.yml compose.playbook-studio.yaml; do "
+        'if [ -e "$file" ] || [ -L "$file" ]; then printf "%s\\n" "$file"; fi; done',
+        stdout_only=True,
     )
     if rc != 0:
-        await log(f"[FAIL] Cannot use deployment directory {remote_dir}; check for existing Compose files and permissions.")
+        await log(f"[FAIL] Cannot inspect deployment directory {remote_dir}; check permissions.")
         if out:
             await log(out)
         return {"success": False, "logs": logs}
+
+    existing_files = out.splitlines()
+    retry_existing = False
+    replace_existing = False
+    retry_details = None
+    existing_document = None
+    existing_path = None
+    replacement_path = f"{remote_dir}/compose.playbook-studio.yaml"
+    replacement_document = None
+    if existing_files:
+        standard_files = [name for name in existing_files if name != "compose.playbook-studio.yaml"]
+        if (len(standard_files) > 1 or len(existing_files) > 2
+                or any(name not in ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml",
+                                    "compose.playbook-studio.yaml") for name in existing_files)):
+            await log("[FAIL] Multiple or unrecognized Compose files exist. Inspect them before retrying.")
+            return {"success": False, "logs": logs}
+        selected_file = "compose.playbook-studio.yaml" if "compose.playbook-studio.yaml" in existing_files else existing_files[0]
+        existing_path = f"{remote_dir}/{selected_file}"
+        quoted_existing = shlex.quote(existing_path)
+        rc, encoded = await run_remote(
+            f"test -f {quoted_existing} && test ! -L {quoted_existing} && "
+            f"test \"$(wc -c < {quoted_existing})\" -le 1048576 && base64 < {quoted_existing}",
+            stdout_only=True,
+        )
+        if rc != 0:
+            await log("[FAIL] Could not safely read the existing Compose file; it must be a regular file no larger than 1 MiB.")
+            return {"success": False, "logs": logs}
+        try:
+            existing_document = base64.b64decode("".join(encoded.split()), validate=True)
+            retry_details = _docker_retry_compose_details(existing_document, body.app)
+        except (ValueError, binascii.Error):
+            await log("[FAIL] The existing Compose file does not match a supported Studio deployment; it was not changed.")
+            return {"success": False, "logs": logs}
+        identity = {
+            "app": body.app, "host": body.host, "ssh_port": body.ssh_port, "ssh_user": body.ssh_user,
+            "path": existing_path, "digest": hashlib.sha256(existing_document).hexdigest(),
+            "requested_port": requested_web_port,
+        }
+        if not body.docker_retry_token:
+            token = FERNET.encrypt(json.dumps(identity, sort_keys=True).encode()).decode()
+            await log("[ACTION] Review the existing Compose file before explicitly retrying it unchanged.")
+            return {
+                "success": False, "logs": logs, "offer_existing_retry": True, "docker_retry_token": token,
+                "retry_details": {"path": existing_path, "port": retry_details["port"],
+                                  "storage": "Docker-managed volume" if retry_details["named"] else "bind mount"},
+            }
+        try:
+            reviewed = json.loads(FERNET.decrypt(body.docker_retry_token.encode(), ttl=600))
+        except (InvalidToken, ValueError, UnicodeError):
+            await log("[FAIL] The Compose review expired or is invalid; review the file again.")
+            return {"success": False, "logs": logs}
+        if reviewed != identity:
+            await log("[FAIL] The reviewed Compose file or target changed; review it again.")
+            return {"success": False, "logs": logs}
+        if body.app == "gitea" and body.auto_configure and not retry_details["gitea_installed"]:
+            await log("[FAIL] This Gitea Compose file requires manual installation; use guided setup or inspect it before retrying.")
+            return {"success": False, "logs": logs}
+        if body.docker_replace_existing:
+            if selected_file == "compose.playbook-studio.yaml" or "compose.playbook-studio.yaml" in existing_files:
+                await log("[FAIL] A replacement Compose file already exists; it will not be overwritten.")
+                return {"success": False, "logs": logs}
+            replace_existing = True
+            previous = yaml.safe_load(existing_document)
+            replacement_service = previous["services"][service]
+            replacement_service["ports"][0] = f"{requested_web_port}:3000"
+            replacement_service["volumes"][0] = f"data:{container_path}"
+            replacement_service["labels"] = {"com.playbook-studio.attempt": attempt_id}
+            if body.app == "gitea" and "GITEA__server__ROOT_URL" in replacement_service["environment"]:
+                replacement_service["environment"]["GITEA__server__ROOT_URL"] = f"http://{body.host}:{requested_web_port}/".replace("$", "$$")
+            volume_name = retry_details["volume_name"] or f"playbook-studio-{body.app}-{secrets.token_hex(12)}"
+            previous["volumes"] = {"data": {"name": volume_name}}
+            replacement_document = yaml.safe_dump(previous, sort_keys=False).encode()
+            body = body.model_copy(update={"web_port": requested_web_port, "docker_named_volume": True})
+        else:
+            body = body.model_copy(update={"web_port": retry_details["port"], "docker_named_volume": retry_details["named"]})
+        retry_existing = True
+        if not replace_existing:
+            volume_name = retry_details["volume_name"]
+        await log("[CHECK] Existing Compose file matches the reviewed snapshot; it will not be overwritten.")
+    elif body.docker_retry_token or body.docker_replace_existing:
+        await log("[FAIL] The reviewed Compose file no longer exists; review the deployment again.")
+        return {"success": False, "logs": logs}
+
+    async def offer_replacement() -> Dict[str, Any]:
+        await log("[ACTION] Review a separate Compose replacement using the requested port and Docker-managed storage.")
+        return {
+            "success": False, "logs": logs, "offer_replacement": True, "docker_retry_token": body.docker_retry_token,
+            "replacement_details": {"original_path": existing_path, "path": replacement_path,
+                                    "port": requested_web_port, "reuse_volume": retry_details["named"]},
+        }
+
+    if retry_existing and not replace_existing and requested_web_port != retry_details["port"]:
+        if selected_file == "compose.playbook-studio.yaml":
+            await log("[FAIL] The replacement Compose file already exists and will not be overwritten. "
+                      "Use its existing port or choose another deployment folder.")
+            return {"success": False, "logs": logs}
+        return await offer_replacement()
 
     rc, out = await run_remote("docker info >/dev/null")
     if rc != 0:
@@ -3769,7 +4026,98 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
     compose_command = "docker compose" if out == "modern" else "docker-compose"
     await log(f"[CHECK] Directory {remote_dir} and Docker Compose: OK")
 
-    if not body.docker_named_volume:
+    b64_compose = base64.b64encode(existing_document if retry_existing else compose_text.encode("utf-8")).decode("ascii")
+    compose_stdin = (
+        f"cd {quoted_dir} && printf %s {shlex.quote(b64_compose)} | base64 -d | "
+        f"{compose_command} --project-directory {quoted_dir} -f -"
+    )
+    rc, out = await run_remote(f"{compose_stdin} ps -a -q --no-trunc", stdout_only=True)
+    if rc != 0:
+        await log("[FAIL] Could not check for existing containers in this Compose project; no deployment was started.")
+        if out:
+            await log(out)
+        return {"success": False, "logs": logs}
+    replacement_containers = []
+    for container_id in out.splitlines():
+        if not re.fullmatch(r"[0-9a-f]{64}", container_id):
+            await log("[FAIL] Docker returned an unexpected container ID; no deployment was started.")
+            return {"success": False, "logs": logs}
+        rc, state = await run_remote(
+            "docker inspect --format "
+            + shlex.quote('{{.State.Running}} {{index .Config.Labels "com.playbook-studio.attempt"}} {{index .Config.Labels "com.docker.compose.oneoff"}}')
+            + f" {container_id}",
+            stdout_only=True,
+        )
+        parts = state.split()
+        if (rc == 0 and len(parts) == 3 and parts[0] == "false"
+                and re.fullmatch(r"[0-9a-f]{32}", parts[1]) and parts[2].lower() == "true"):
+            await log("[CHECK] A stopped Studio probe remains; it will be left untouched.")
+            continue
+        if retry_existing:
+            rc, inspected = await run_remote(
+                f"docker inspect --format {shlex.quote('{{json .}}')} {container_id}", stdout_only=True
+            )
+            try:
+                details = json.loads(inspected)
+                labels = details["Config"]["Labels"]
+                if not isinstance(labels, dict):
+                    raise ValueError("Missing Compose labels")
+                known_attempt = retry_details["attempt"]
+                matching_file = labels.get("com.docker.compose.project.config_files") == existing_path
+                matching_attempt = bool(known_attempt and labels.get("com.playbook-studio.attempt") == known_attempt)
+                oneoff = labels.get("com.docker.compose.oneoff")
+                if (rc == 0 and details["State"]["Running"] is False
+                        and labels.get("com.docker.compose.service") == service
+                        and isinstance(oneoff, str) and oneoff.lower() == "false"
+                        and labels.get("com.docker.compose.project.working_dir") == remote_dir
+                        and (matching_file or matching_attempt)):
+                    await log("[CHECK] Found a stopped container matching the reviewed Compose deployment.")
+                    if replace_existing:
+                        replacement_containers.append(container_id)
+                    continue
+            except (TypeError, KeyError, ValueError):
+                pass
+        await log("[FAIL] This Compose project already has containers. Inspect them before deploying; Studio will not replace them.")
+        return {"success": False, "logs": logs}
+
+    if replace_existing:
+        quoted_replacement = shlex.quote(replacement_path)
+        rc, _ = await run_remote(f"test ! -e {quoted_replacement} && test ! -L {quoted_replacement}")
+        if rc != 0:
+            await log("[FAIL] The replacement Compose file already exists or cannot be checked; it was not overwritten.")
+            return {"success": False, "logs": logs}
+        rc, current = await run_remote(f"base64 < {shlex.quote(existing_path)}", stdout_only=True)
+        try:
+            unchanged = rc == 0 and base64.b64decode("".join(current.split()), validate=True) == existing_document
+        except (ValueError, binascii.Error):
+            unchanged = False
+        if not unchanged:
+            await log("[FAIL] The reviewed Compose file changed; review it again before replacing the deployment.")
+            return {"success": False, "logs": logs}
+        for container_id in replacement_containers:
+            rc, out = await run_remote(f"docker rm {container_id}")
+            if rc != 0:
+                await log(f"[FAIL] Could not remove stopped failed-attempt container {container_id}; replacement was not started.")
+                if out:
+                    await log(out)
+                return {"success": False, "logs": logs}
+            await log("[CHECK] Removed the verified stopped failed-attempt container; its data was preserved.")
+        b64_compose = base64.b64encode(replacement_document).decode("ascii")
+        rc, out = await run_remote(
+            f"umask 077; set -C; printf %s {shlex.quote(b64_compose)} | base64 -d > {quoted_replacement}"
+        )
+        if rc != 0:
+            await log("[FAIL] Could not create the replacement Compose file; it may already exist or be unwritable.")
+            if out:
+                await log(out)
+            return {"success": False, "logs": logs}
+        await log("[CHECK] Created a separate replacement Compose file; the original was not changed.")
+        compose_stdin = (
+            f"cd {quoted_dir} && printf %s {shlex.quote(b64_compose)} | base64 -d | "
+            f"{compose_command} --project-directory {quoted_dir} -f -"
+        )
+
+    if not body.docker_named_volume and not retry_existing:
         data_dir = shlex.quote(f"{remote_dir}/data")
         rc, out = await run_remote(
             f"if [ -L {data_dir} ]; then echo 'Data directory is a symbolic link'; exit 1; fi; "
@@ -3783,7 +4131,6 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
             return {"success": False, "logs": logs, "offer_named_volume": True}
 
     # Probe using Compose from stdin so a failed check does not leave a Compose file.
-    b64_compose = base64.b64encode(compose_text.encode("utf-8")).decode("ascii")
     user_option = "--user 1000:1000 " if body.app == "gitea" and not body.docker_named_volume else ""
     check_script = (
         f"tmp=$(mktemp -d {shlex.quote(container_path + '/.playbook-studio-probe.XXXXXXXX')}) || exit 1; "
@@ -3796,9 +4143,9 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
     probe_user = "container startup user" if body.app == "gitea" and body.docker_named_volume else "service container user"
     await log(f"[CHECK] Testing data-folder access as the {probe_user}...")
     rc, out = await run_remote(
-        f"cd {quoted_dir} && printf %s {shlex.quote(b64_compose)} | base64 -d | "
-        f"{compose_command} --project-directory {quoted_dir} -f - run --rm --no-deps -T "
-        f"--entrypoint /bin/sh {user_option}{service} -c {shlex.quote(check_script)}"
+        f"{compose_stdin} run --rm --no-deps -T "
+        f"--entrypoint /bin/sh --label com.playbook-studio.attempt={attempt_id} "
+        f"{user_option}{service} -c {shlex.quote(check_script)}"
     )
     if rc != 0:
         await log(f"[FAIL] Could not verify that the {body.app} {probe_user} can write to its data storage.")
@@ -3806,31 +4153,77 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
                   "Studio does not change existing ownership or ACLs.")
         if out:
             await log(out)
-        if volume_name:
+        cleaned = await cleanup_failed_attempt(probe=True)
+        if volume_name and (not retry_existing or (replace_existing and not retry_details["named"])):
             await log(f"[ACTION] Docker may have created volume {volume_name}; inspect it before removing it.")
-        return {"success": False, "logs": logs, "offer_named_volume": not body.docker_named_volume}
+        if retry_existing and not replace_existing:
+            await log("[ACTION] The reviewed Compose file was not changed; resolve its storage access before retrying.")
+            if not retry_details["named"] and cleaned:
+                return await offer_replacement()
+        if replace_existing:
+            await log("[ACTION] The original and replacement Compose files were preserved for review.")
+        return {"success": False, "logs": logs,
+                "offer_named_volume": not retry_existing and not body.docker_named_volume and cleaned}
     await log(f"[CHECK] The {probe_user} can write to the data storage.")
 
-    # Create without replacing an existing file, even if it appeared after the check.
-    rc, out = await run_remote(f"umask 077; set -C; printf %s {shlex.quote(b64_compose)} | base64 -d > {quoted_compose}")
+    # Start using the same in-memory Compose configuration as the probe.
+    await log(f"[3/5] Pulling image & starting {body.app} container...")
+    rc, out = await run_remote(f"{compose_stdin} up -d")
     if rc != 0:
-        await log(f"[FAIL] Failed to create compose.yaml in {remote_dir}; it may already exist or be unwritable.")
+        await log(f"[FAIL] '{compose_command} up -d' failed in {remote_dir}. Check port availability and data-storage permissions.")
         if out:
             await log(out)
-        if volume_name:
+        if "port is already allocated" in out.lower():
+            await log("[ACTION] A host port is in use. Choose another port or inspect its owner; Studio will not stop unrelated containers.")
+        cleaned = False if retry_existing and not replace_existing else await cleanup_failed_attempt(probe=False)
+        if retry_existing and not replace_existing:
+            await log("[ACTION] The reviewed Compose file and its containers were preserved. Inspect them before retrying.")
+            if not retry_details["named"] and "permission denied" in out.lower():
+                return await offer_replacement()
+        if replace_existing:
+            await log("[ACTION] The original and replacement Compose files were preserved for review.")
+        if volume_name and (not retry_existing or (replace_existing and not retry_details["named"])):
             await log(f"[ACTION] Docker may have created volume {volume_name}; inspect it before removing it.")
-        return {"success": False, "logs": logs}
-    await log(f"[3/5] Wrote pre-tuned compose.yaml to {remote_dir}/compose.yaml.")
-
-    # 3. Pull and start container
-    await log(f"[4/5] Pulling image & starting {body.app} container...")
-    rc, out = await run_remote(f"cd {quoted_dir} && {compose_command} up -d")
-    if rc != 0:
-        await log(f"[FAIL] '{compose_command} up -d' failed in {remote_dir}. Check the data bind-mount permissions.")
-        if out:
-            await log(out)
-        return {"success": False, "logs": logs}
+        return {
+            "success": False,
+            "logs": logs,
+            "offer_named_volume": not retry_existing and not body.docker_named_volume and cleaned and "permission denied" in out.lower(),
+        }
     await log(f"[CHECK] Container started via Docker Compose: OK")
+
+    # Create without replacing an existing file, even if it appeared after the check.
+    if retry_existing:
+        rc, current = await run_remote(f"base64 < {shlex.quote(existing_path)}", stdout_only=True)
+        try:
+            unchanged = rc == 0 and base64.b64decode("".join(current.split()), validate=True) == existing_document
+        except (ValueError, binascii.Error):
+            unchanged = False
+        if not unchanged:
+            await log("[FAIL] The reviewed Compose file changed during deployment; inspect the service and file.")
+            return {"success": False, "logs": logs}
+        if replace_existing:
+            rc, current = await run_remote(f"base64 < {shlex.quote(replacement_path)}", stdout_only=True)
+            try:
+                unchanged = rc == 0 and base64.b64decode("".join(current.split()), validate=True) == replacement_document
+            except (ValueError, binascii.Error):
+                unchanged = False
+            if not unchanged:
+                await log("[FAIL] The replacement Compose file changed during deployment; inspect the service and file.")
+                return {"success": False, "logs": logs}
+            await log("[CHECK] The original and replacement Compose files are unchanged.")
+        else:
+            await log("[CHECK] Reused the reviewed Compose file without changing it.")
+    else:
+        rc, out = await run_remote(f"umask 077; set -C; printf %s {shlex.quote(b64_compose)} | base64 -d > {quoted_compose}")
+        if rc != 0:
+            await log(f"[FAIL] Failed to create compose.yaml in {remote_dir}; it may already exist or be unwritable.")
+            if out:
+                await log(out)
+            await cleanup_failed_attempt(probe=False)
+            if volume_name:
+                await log(f"[ACTION] Docker may have created volume {volume_name}; inspect it before removing it.")
+            return {"success": False, "logs": logs}
+        await log(f"[4/5] Wrote pre-tuned compose.yaml to {remote_dir}/compose.yaml.")
 
     # 4. Verify container HTTP listener (poll up to 20s)
     url = f"http://{body.host}:{body.web_port}"
@@ -3842,7 +4235,9 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
             healthy = True
             break
     if not healthy:
-        _, dlogs = await run_remote(f"cd {quoted_dir} && {compose_command} logs --tail 20")
+        use_replacement_file = replace_existing or (retry_existing and selected_file == "compose.playbook-studio.yaml")
+        compose_arg = " -f compose.playbook-studio.yaml" if use_replacement_file else ""
+        _, dlogs = await run_remote(f"cd {quoted_dir} && {compose_command}{compose_arg} logs --tail 20")
         await log(f"[FAIL] {body.app} container started but HTTP :{body.web_port} did not respond within 20s.")
         await log(f"[CHECK] Ensure {remote_dir}/data is writable by the service's container user.")
         if dlogs:
@@ -3862,6 +4257,8 @@ async def _execute_stack_deploy(body: DeployStackIn, emit=None) -> Dict[str, Any
         "dir": remote_dir,
         "web_port": body.web_port,
     }
+    if replace_existing or (retry_existing and selected_file == "compose.playbook-studio.yaml"):
+        cur_meta[body.app]["compose_file"] = "compose.playbook-studio.yaml"
     if body.app == "semaphore":
         save_settings({"semaphore_url": url, "semaphore_host": body.host, "deploy_meta": cur_meta})
         if body.auto_configure:

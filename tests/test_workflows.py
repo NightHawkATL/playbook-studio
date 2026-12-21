@@ -276,6 +276,8 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"warning\n")))
             if command.startswith("docker compose version"):
                 return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"modern\n", b"")))
+            if " ps -a -q" in command or command.startswith("docker ps -a -q"):
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
             if " run --rm --no-deps -T " in command:
                 parts = shlex.split(command)
                 data = str(Path(parts[1]) / "data" / ".playbook-studio-probe.XXXXXXXX")
@@ -298,10 +300,12 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(list((directory / "data").iterdir()), [])
                 compose = (directory / "compose.yaml").read_text()
                 self.assertIn("./data:/var/lib/semaphore" if app == "semaphore" else "./data:/data", compose)
+                service = main.yaml.safe_load(compose)["services"]["semaphore" if app == "semaphore" else "server"]
+                self.assertEqual(service["ports"][0], f"{10000 if app == 'semaphore' else 10001}:3000")
                 self.assertEqual(main._load_settings_raw()["deploy_meta"][app]["dir"], str(directory))
                 retry = await main._execute_stack_deploy(body)
                 self.assertFalse(retry["success"])
-                self.assertIn("Existing Compose file", "\n".join(retry["logs"]))
+                self.assertTrue(retry["offer_existing_retry"])
                 self.assertEqual((directory / "compose.yaml").read_text(), compose)
 
             other = Path(self.directory.name) / "existing"
@@ -330,6 +334,8 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
             if command.startswith("docker compose version"):
                 return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"modern\n", b"")))
+            if " ps -a -q" in command or command.startswith("docker ps -a -q"):
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
             if " run --rm --no-deps -T " in command:
                 return SimpleNamespace(returncode=1, communicate=AsyncMock(return_value=(b"", b"permission denied")))
             return await create_process("/bin/sh", "-c", command, **kwargs)
@@ -362,6 +368,8 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
             if command.startswith("docker compose version"):
                 return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"modern\n", b"")))
+            if " ps -a -q" in command:
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
             return await create_process("/bin/sh", "-c", command, **kwargs)
 
         directory = Path(self.directory.name) / "existing-data"
@@ -392,6 +400,8 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
             if command.startswith("docker compose version"):
                 return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"modern\n", b"")))
+            if " ps -a -q" in command:
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
             if " run --rm --no-deps -T " in command or " up -d" in command or command.startswith("curl "):
                 return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
             return await create_process("/bin/sh", "-c", command, **kwargs)
@@ -420,6 +430,429 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(service["environment"]["GITEA__security__INSTALL_LOCK"], "true")
         self.assertEqual(gitea_bootstrap.await_args.args[2], "")
         self.assertFalse(any("sudo docker" in command for command in commands))
+
+    async def test_docker_failed_attempt_cleanup_is_scoped_and_stops_before_removal(self):
+        create_process = asyncio.create_subprocess_exec
+        container_id = "a" * 64
+        for scenario in ("removed", "stop-only", "wrong-label", "stop-failed", "port-conflict", "start-permission", "existing-project"):
+            with self.subTest(scenario=scenario):
+                commands = []
+                running = True
+                attempt_id = None
+
+                def process(code=0, stdout="", stderr=""):
+                    return SimpleNamespace(
+                        returncode=code,
+                        communicate=AsyncMock(return_value=(stdout.encode(), stderr.encode())),
+                    )
+
+                async def remote_process(*args, **kwargs):
+                    nonlocal running, attempt_id
+                    command = args[-1]
+                    commands.append(command)
+                    if command.startswith("docker info"):
+                        return process()
+                    if command.startswith("docker compose version"):
+                        return process(stdout="modern")
+                    if command.endswith(" ps -a -q --no-trunc"):
+                        return process(stdout="b" * 64 if scenario == "existing-project" else "")
+                    if " run --rm --no-deps -T " in command:
+                        return process(0 if scenario in ("port-conflict", "start-permission") else 1, stderr="permission denied")
+                    if " up -d" in command:
+                        return process(1, stderr="permission denied" if scenario == "start-permission" else "port is already allocated")
+                    if command.startswith("docker ps -a -q --no-trunc --filter label="):
+                        attempt_id = command.rsplit("=", 1)[-1].strip("'")
+                        return process(stdout=container_id)
+                    if command.startswith("docker ps -a -q --no-trunc --filter id="):
+                        return process(stdout=container_id)
+                    if command.startswith("docker inspect "):
+                        label = "not-this-attempt" if scenario == "wrong-label" else attempt_id
+                        return process(stdout=f"{str(running).lower()} {label}")
+                    if command.startswith("docker stop "):
+                        if scenario == "stop-failed":
+                            return process(1, stderr="stop failed")
+                        running = False
+                        return process(stdout=container_id)
+                    if command.startswith("docker rm "):
+                        return process(1, stderr="remove failed") if scenario == "stop-only" else process(stdout=container_id)
+                    return await create_process("/bin/sh", "-c", command, **kwargs)
+
+                directory = Path(self.directory.name) / scenario
+                with patch.object(main.asyncio, "create_subprocess_exec", side_effect=remote_process):
+                    result = await main._execute_stack_deploy(main.DeployStackIn(
+                        app="semaphore", method="docker", host="host", storage_path=str(directory)))
+
+                self.assertFalse(result["success"])
+                if scenario == "existing-project":
+                    self.assertIn("already has containers", "\n".join(result["logs"]))
+                    self.assertFalse(any(" run --rm " in cmd for cmd in commands))
+                    self.assertFalse(any(cmd.startswith("docker stop ") or cmd.startswith("docker rm ") for cmd in commands))
+                    continue
+                if scenario in ("wrong-label", "stop-failed"):
+                    self.assertFalse(result["offer_named_volume"])
+                    self.assertFalse(any(cmd.startswith("docker rm ") for cmd in commands))
+                    if scenario == "wrong-label":
+                        self.assertFalse(any(cmd.startswith("docker stop ") for cmd in commands))
+                else:
+                    self.assertTrue(any(cmd == f"docker stop {container_id}" for cmd in commands))
+                    self.assertTrue(any(cmd == f"docker rm {container_id}" for cmd in commands))
+                    if scenario != "port-conflict":
+                        self.assertTrue(result["offer_named_volume"])
+                if scenario == "stop-only":
+                    self.assertIn("stopped but could not be removed", "\n".join(result["logs"]))
+                if scenario == "port-conflict":
+                    self.assertIn("will not stop unrelated containers", "\n".join(result["logs"]))
+                self.assertFalse((directory / "compose.yaml").exists())
+                self.assertFalse(any("b" * 64 in cmd for cmd in commands))
+
+    def test_deploy_defaults_and_custom_web_ports(self):
+        self.assertEqual(main.DeployStackIn(app="semaphore", method="docker", host="host").web_port, 10000)
+        self.assertEqual(main.DeployStackIn(app="gitea", method="docker", host="host").web_port, 10001)
+        self.assertEqual(main.DeployStackIn(app="gitea", method="docker", host="host", web_port=4321).web_port, 4321)
+
+    async def test_stopped_probe_can_remain_during_named_volume_retry(self):
+        create_process = asyncio.create_subprocess_exec
+        container_id = "a" * 64
+        attempt = None
+        stopped = False
+        calls = []
+
+        def process(code=0, stdout="", stderr=""):
+            return SimpleNamespace(
+                returncode=code,
+                communicate=AsyncMock(return_value=(stdout.encode(), stderr.encode())),
+            )
+
+        async def remote_process(*args, **kwargs):
+            nonlocal attempt, stopped
+            command = args[-1]
+            calls.append(command)
+            if command.startswith("docker info"):
+                return process()
+            if command.startswith("docker compose version"):
+                return process(stdout="modern")
+            if command.endswith(" ps -a -q --no-trunc"):
+                return process(stdout=container_id if stopped else "")
+            if " run --rm --no-deps -T " in command:
+                return process() if stopped else process(1, stderr="permission denied")
+            if command.startswith("docker ps -a -q --no-trunc --filter label="):
+                attempt = command.rsplit("=", 1)[-1].strip("'")
+                return process(stdout=container_id)
+            if command.startswith("docker ps -a -q --no-trunc --filter id="):
+                return process(stdout=container_id)
+            if command.startswith("docker inspect "):
+                oneoff = " True" if "com.docker.compose.oneoff" in command else ""
+                return process(stdout=f"{str(not stopped).lower()} {attempt}{oneoff}")
+            if command.startswith("docker stop "):
+                stopped = True
+                return process(stdout=container_id)
+            if command.startswith("docker rm "):
+                return process(1, stderr="remove failed")
+            if " up -d" in command or command.startswith("curl "):
+                return process()
+            return await create_process("/bin/sh", "-c", command, **kwargs)
+
+        directory = Path(self.directory.name) / "retry"
+        body = main.DeployStackIn(app="semaphore", method="docker", host="host", storage_path=str(directory))
+        with patch.object(main.asyncio, "create_subprocess_exec", side_effect=remote_process), \
+             patch.object(main.asyncio, "sleep", new_callable=AsyncMock):
+            first = await main._execute_stack_deploy(body)
+            self.assertTrue(first["offer_named_volume"])
+            start = len(calls)
+            retry = await main._execute_stack_deploy(body.model_copy(update={"docker_named_volume": True}))
+        self.assertTrue(retry["success"], retry["logs"])
+        self.assertIn("stopped Studio probe remains", "\n".join(retry["logs"]))
+        self.assertFalse(any(cmd.startswith("docker stop ") or cmd.startswith("docker rm ") for cmd in calls[start:]))
+        compose = main.yaml.safe_load((directory / "compose.yaml").read_text())
+        self.assertTrue(compose["services"]["semaphore"]["volumes"][0].startswith("data:"))
+
+    async def test_reviewed_existing_compose_retry_preserves_file_and_data(self):
+        create_process = asyncio.create_subprocess_exec
+        container_id = "a" * 64
+        directory = Path(self.directory.name) / "legacy"
+        data = directory / "data"
+        data.mkdir(parents=True)
+        (data / "keep").write_text("unchanged")
+        compose_file = directory / "compose.yml"
+        compose = {
+            "services": {"semaphore": {
+                "image": "semaphoreui/semaphore:latest", "container_name": "semaphore",
+                "restart": "unless-stopped", "ports": ["3000:3000"],
+                "environment": {
+                    "SEMAPHORE_DB_DIALECT": "sqlite", "SEMAPHORE_DB_PATH": "/var/lib/semaphore",
+                    "SEMAPHORE_ADMIN_NAME": "Admin", "SEMAPHORE_ADMIN_EMAIL": "admin@localhost",
+                    "SEMAPHORE_ADMIN_PASSWORD": "private-test-value", "SEMAPHORE_ADMIN": "admin",
+                    "SEMAPHORE_ACCESS_KEY_ENCRYPTION": "test-key", "ANSIBLE_SSH_ARGS": "test-args",
+                    "ANSIBLE_FORKS": "15", "TZ": "UTC",
+                },
+                "volumes": ["./data:/var/lib/semaphore"],
+            }},
+        }
+        original_compose = main.yaml.safe_dump(compose)
+        compose_file.write_text(original_compose)
+        commands = []
+        running = False
+
+        def process(code=0, stdout="", stderr=""):
+            return SimpleNamespace(
+                returncode=code,
+                communicate=AsyncMock(return_value=(stdout.encode(), stderr.encode())),
+            )
+
+        async def remote_process(*args, **kwargs):
+            command = args[-1]
+            commands.append(command)
+            if command.startswith("docker info"):
+                return process()
+            if command.startswith("docker compose version"):
+                return process(stdout="modern")
+            if command.endswith(" ps -a -q --no-trunc"):
+                return process(stdout=container_id)
+            if command.startswith("docker inspect ") and "{{json .}}" in command:
+                return process(stdout=json.dumps({
+                    "State": {"Running": running},
+                    "Config": {"Labels": {
+                        "com.docker.compose.service": "semaphore",
+                        "com.docker.compose.oneoff": "False",
+                        "com.docker.compose.project.working_dir": str(directory),
+                        "com.docker.compose.project.config_files": str(compose_file),
+                    }},
+                }))
+            if command.startswith("docker inspect "):
+                return process(stdout="false <no value> False")
+            if " run --rm --no-deps -T " in command or " up -d" in command or command.startswith("curl "):
+                return process()
+            return await create_process("/bin/sh", "-c", command, **kwargs)
+
+        body = main.DeployStackIn(app="semaphore", method="docker", host="host", storage_path=str(directory), web_port=3000)
+        with patch.object(main.asyncio, "create_subprocess_exec", side_effect=remote_process), \
+             patch.object(main.asyncio, "sleep", new_callable=AsyncMock):
+            review = await main._execute_stack_deploy(body)
+            self.assertTrue(review["offer_existing_retry"])
+            self.assertEqual(review["retry_details"]["port"], 3000)
+            self.assertNotIn("private-test-value", json.dumps(review))
+            self.assertFalse(any(" up -d" in cmd for cmd in commands))
+            token = review["docker_retry_token"]
+
+            compose_file.write_text(original_compose + "\n# edited\n")
+            changed = await main._execute_stack_deploy(body.model_copy(update={"docker_retry_token": token}))
+            self.assertFalse(changed["success"])
+            self.assertIn("changed", "\n".join(changed["logs"]))
+            compose_file.write_text(original_compose)
+
+            running = True
+            active = await main._execute_stack_deploy(body.model_copy(update={"docker_retry_token": token}))
+            self.assertFalse(active["success"])
+            self.assertIn("already has containers", "\n".join(active["logs"]))
+            self.assertFalse(any(cmd.startswith("docker stop ") or cmd.startswith("docker rm ") for cmd in commands))
+            running = False
+
+            retry = await main._execute_stack_deploy(body.model_copy(update={"docker_retry_token": token}))
+        self.assertTrue(retry["success"], retry["logs"])
+        self.assertEqual(retry["url"], "http://host:3000")
+        self.assertEqual(compose_file.read_text(), original_compose)
+        self.assertEqual((data / "keep").read_text(), "unchanged")
+        self.assertFalse(any(cmd.startswith("docker stop ") or cmd.startswith("docker rm ") for cmd in commands))
+
+    async def test_reviewed_replacement_preserves_original_and_uses_new_volume_and_port(self):
+        create_process = asyncio.create_subprocess_exec
+        container_id = "a" * 64
+        directory = Path(self.directory.name) / "replacement"
+        data = directory / "data"
+        data.mkdir(parents=True)
+        (data / "keep").write_text("unchanged")
+        original_file = directory / "compose.yaml"
+        original = main.yaml.safe_dump({"services": {"semaphore": {
+            "image": "semaphoreui/semaphore:latest", "container_name": "semaphore",
+            "restart": "unless-stopped", "ports": ["3000:3000"],
+            "environment": {
+                "SEMAPHORE_DB_DIALECT": "sqlite", "SEMAPHORE_DB_PATH": "/var/lib/semaphore",
+                "SEMAPHORE_ADMIN_NAME": "Admin", "SEMAPHORE_ADMIN_EMAIL": "admin@localhost",
+                "SEMAPHORE_ADMIN_PASSWORD": "private-test-value", "SEMAPHORE_ADMIN": "admin",
+                "SEMAPHORE_ACCESS_KEY_ENCRYPTION": "test-key", "ANSIBLE_SSH_ARGS": "test-args",
+                "ANSIBLE_FORKS": "15", "TZ": "UTC",
+            },
+            "volumes": ["./data:/var/lib/semaphore"],
+        }}})
+        original_file.write_text(original)
+        commands = []
+        present = True
+        state = "stopped"
+        fail_probe = False
+
+        def process(code=0, stdout="", stderr=""):
+            return SimpleNamespace(
+                returncode=code,
+                communicate=AsyncMock(return_value=(stdout.encode(), stderr.encode())),
+            )
+
+        async def remote_process(*args, **kwargs):
+            nonlocal present
+            command = args[-1]
+            commands.append(command)
+            if command.startswith("docker info"):
+                return process()
+            if command.startswith("docker compose version"):
+                return process(stdout="modern")
+            if command.endswith(" ps -a -q --no-trunc"):
+                return process(stdout=container_id if present else "")
+            if command.startswith("docker inspect ") and "{{json .}}" in command:
+                return process(stdout=json.dumps({"State": {"Running": state == "running"}, "Config": {"Labels": {
+                    "com.docker.compose.service": "semaphore", "com.docker.compose.oneoff": "False",
+                    "com.docker.compose.project.working_dir": str(directory),
+                    "com.docker.compose.project.config_files": "/unrelated/compose.yaml" if state == "unrelated" else str(original_file),
+                }}}))
+            if command.startswith("docker inspect "):
+                return process(stdout="false <no value> False")
+            if command == f"docker rm {container_id}":
+                if state == "remove-fails":
+                    return process(1, stderr="remove failed")
+                present = False
+                return process(stdout=container_id)
+            if command.startswith("docker ps -a -q --no-trunc --filter label="):
+                return process()
+            if " run --rm --no-deps -T " in command:
+                return process(1, stderr="permission denied") if fail_probe else process()
+            if " up -d" in command or command.startswith("curl "):
+                return process()
+            return await create_process("/bin/sh", "-c", command, **kwargs)
+
+        body = main.DeployStackIn(app="semaphore", method="docker", host="host", storage_path=str(directory))
+        with patch.object(main.asyncio, "create_subprocess_exec", side_effect=remote_process), \
+             patch.object(main.asyncio, "sleep", new_callable=AsyncMock):
+            review = await main._execute_stack_deploy(body)
+            token = review["docker_retry_token"]
+            offer = await main._execute_stack_deploy(body.model_copy(update={"docker_retry_token": token}))
+            self.assertTrue(offer["offer_replacement"])
+            self.assertEqual(offer["replacement_details"]["port"], 10000)
+            self.assertTrue(present)
+            replacement_request = body.model_copy(update={
+                "docker_retry_token": token, "docker_replace_existing": True, "docker_named_volume": True,
+            })
+            for state in ("running", "unrelated", "remove-fails"):
+                with self.subTest(state=state):
+                    start = len(commands)
+                    blocked = await main._execute_stack_deploy(replacement_request)
+                    self.assertFalse(blocked["success"])
+                    self.assertTrue(present)
+                    self.assertFalse((directory / "compose.playbook-studio.yaml").exists())
+                    if state != "remove-fails":
+                        self.assertFalse(any(command.startswith("docker rm ") for command in commands[start:]))
+
+            state = "stopped"
+            fail_probe = True
+            failed = await main._execute_stack_deploy(replacement_request)
+            self.assertFalse(failed["success"])
+            self.assertIn("original and replacement Compose files were preserved", "\n".join(failed["logs"]))
+            self.assertEqual(original_file.read_text(), original)
+            self.assertTrue((directory / "compose.playbook-studio.yaml").exists())
+            fail_probe = False
+            review_replacement = await main._execute_stack_deploy(body)
+            self.assertEqual(review_replacement["retry_details"]["path"], str(directory / "compose.playbook-studio.yaml"))
+            different_port = body.model_copy(update={"web_port": 10002})
+            different_review = await main._execute_stack_deploy(different_port)
+            blocked = await main._execute_stack_deploy(different_port.model_copy(update={
+                "docker_retry_token": different_review["docker_retry_token"],
+            }))
+            self.assertFalse(blocked["success"])
+            self.assertFalse(blocked.get("offer_replacement", False))
+            self.assertIn("will not be overwritten", "\n".join(blocked["logs"]))
+            result = await main._execute_stack_deploy(body.model_copy(update={
+                "docker_retry_token": review_replacement["docker_retry_token"],
+            }))
+            self.assertTrue(result["success"], result["logs"])
+            update = await main._run_service_update(main.UpdateServiceIn(app="semaphore"))
+            self.assertTrue(update["success"])
+
+        self.assertFalse(present)
+        self.assertEqual(original_file.read_text(), original)
+        self.assertEqual((data / "keep").read_text(), "unchanged")
+        replacement = main.yaml.safe_load((directory / "compose.playbook-studio.yaml").read_text())
+        service = replacement["services"]["semaphore"]
+        self.assertEqual(service["ports"], ["10000:3000"])
+        self.assertEqual(service["volumes"], ["data:/var/lib/semaphore"])
+        self.assertEqual(service["environment"]["SEMAPHORE_ADMIN_PASSWORD"], "private-test-value")
+        self.assertTrue(replacement["volumes"]["data"]["name"].startswith("playbook-studio-semaphore-"))
+        self.assertEqual(main._load_settings_raw()["deploy_meta"]["semaphore"]["compose_file"], "compose.playbook-studio.yaml")
+        self.assertTrue(any("docker compose -f compose.playbook-studio.yaml pull" in command for command in commands))
+        self.assertFalse(any("sudo docker compose -f compose.playbook-studio.yaml" in command for command in commands))
+
+    async def test_gitea_replacement_reuses_named_volume_and_updates_root_url(self):
+        create_process = asyncio.create_subprocess_exec
+        directory = Path(self.directory.name) / "gitea-replacement"
+        directory.mkdir()
+        volume_name = "playbook-studio-gitea-" + "a" * 24
+        original_file = directory / "compose.yaml"
+        original = main.yaml.safe_dump({
+            "services": {"server": {
+                "image": "gitea/gitea:latest", "container_name": "gitea", "restart": "unless-stopped",
+                "ports": ["3000:3000", "2222:22"],
+                "environment": {
+                    "USER_UID": "1000", "USER_GID": "1000", "GITEA__database__DB_TYPE": "sqlite3",
+                    "GITEA__server__ROOT_URL": "http://host:3000/",
+                    "GITEA__security__INSTALL_LOCK": "true", "GITEA__security__SECRET_KEY": "secret",
+                    "GITEA__security__INTERNAL_TOKEN": "token",
+                },
+                "volumes": ["data:/data", "/etc/timezone:/etc/timezone:ro", "/etc/localtime:/etc/localtime:ro"],
+            }},
+            "volumes": {"data": {"name": volume_name}},
+        })
+        original_file.write_text(original)
+
+        def process(code=0, stdout="", stderr=""):
+            return SimpleNamespace(
+                returncode=code,
+                communicate=AsyncMock(return_value=(stdout.encode(), stderr.encode())),
+            )
+
+        async def remote_process(*args, **kwargs):
+            command = args[-1]
+            if command.startswith("docker info"):
+                return process()
+            if command.startswith("docker compose version"):
+                return process(stdout="modern")
+            if command.endswith(" ps -a -q --no-trunc") or " run --rm --no-deps -T " in command:
+                return process()
+            if " up -d" in command or command.startswith("curl "):
+                return process()
+            return await create_process("/bin/sh", "-c", command, **kwargs)
+
+        body = main.DeployStackIn(app="gitea", method="docker", host="host", storage_path=str(directory))
+        with patch.object(main.asyncio, "create_subprocess_exec", side_effect=remote_process), \
+             patch.object(main.asyncio, "sleep", new_callable=AsyncMock):
+            review = await main._execute_stack_deploy(body)
+            token = review["docker_retry_token"]
+            offer = await main._execute_stack_deploy(body.model_copy(update={"docker_retry_token": token}))
+            self.assertTrue(offer["replacement_details"]["reuse_volume"])
+            result = await main._execute_stack_deploy(body.model_copy(update={
+                "docker_retry_token": token, "docker_replace_existing": True, "docker_named_volume": True,
+            }))
+        self.assertTrue(result["success"], result["logs"])
+        self.assertEqual(original_file.read_text(), original)
+        replacement = main.yaml.safe_load((directory / "compose.playbook-studio.yaml").read_text())
+        self.assertEqual(replacement["volumes"]["data"]["name"], volume_name)
+        self.assertEqual(replacement["services"]["server"]["ports"], ["10001:3000", "2222:22"])
+        self.assertEqual(replacement["services"]["server"]["environment"]["GITEA__server__ROOT_URL"], "http://host:10001/")
+
+    async def test_existing_unrecognized_compose_is_not_offered_for_retry(self):
+        create_process = asyncio.create_subprocess_exec
+        commands = []
+        directory = Path(self.directory.name) / "unrecognized"
+        directory.mkdir()
+        compose_file = directory / "compose.yaml"
+        compose_file.write_text("services:\n  other:\n    image: example\n")
+
+        async def remote_process(*args, **kwargs):
+            commands.append(args[-1])
+            return await create_process("/bin/sh", "-c", args[-1], **kwargs)
+
+        with patch.object(main.asyncio, "create_subprocess_exec", side_effect=remote_process):
+            result = await main._execute_stack_deploy(main.DeployStackIn(
+                app="semaphore", method="docker", host="host", storage_path=str(directory)))
+        self.assertFalse(result["success"])
+        self.assertNotIn("offer_existing_retry", result)
+        self.assertFalse(any("docker " in command for command in commands))
+        self.assertEqual(compose_file.read_text(), "services:\n  other:\n    image: example\n")
 
     async def test_gitea_bootstrap_requires_admin_and_private_repository(self):
         log = AsyncMock()
@@ -589,7 +1022,11 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
                 return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
             if command.startswith("docker compose version"):
                 return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"modern\n", b"")))
+            if " ps -a -q" in command:
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
             if " run --rm --no-deps -T " in command:
+                return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+            if " up -d" in command:
                 return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
             if "set -C" in command:
                 (directory / "compose.yaml").write_text("another stack")
