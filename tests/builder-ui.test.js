@@ -397,17 +397,23 @@ test("Docker deployment sends and remembers each service's host folder", async (
   element("wizGitTarget").value = "git-host";
   element("wizSemStoragePath").value = "/srv/sem stack";
   element("wizGitStoragePath").value = "/srv/git stack";
+  element("wizSemWebPort").value = "";
+  element("wizGitWebPort").value = "";
   assert.equal(await context.executeStackDeploy("semaphore", "docker"), true);
   assert.equal(element("deployStreamBadge").textContent, "Deployed · Manual Setup Required");
   assert.equal(await context.executeStackDeploy("gitea", "truenas"), true);
   assert.equal(payloads[0].storage_path, "/srv/sem stack");
   assert.equal(payloads[1].storage_path, "/srv/git stack");
+  assert.equal(payloads[0].web_port, 10000);
+  assert.equal(payloads[1].web_port, 10001);
   assert.equal(context.collectWizardState().wizSemStoragePath, "/srv/sem stack");
   assert.equal(context.collectWizardState().wizGitStoragePath, "/srv/git stack");
   assert.equal(context.stackDeployed("semaphore", "docker", "sem-host"), true);
   element("wizSemStoragePath").value = "/srv/other";
   assert.equal(context.stackDeployed("semaphore", "docker", "sem-host"), false);
+  element("wizGitWebPort").value = "4321";
   assert.equal(await context.executeStackDeploy("gitea", "lxc"), true);
+  assert.equal(payloads[2].web_port, 4321);
   assert.equal("storage_path" in payloads[2], false);
   context.apiJson = realApiJson;
 });
@@ -457,6 +463,85 @@ test("Docker volume fallback requires consent and incomplete setup is not marked
   context.apiJson = realApiJson;
 });
 
+test("existing Compose retry requires review and reuses the reviewed token", async () => {
+  const payloads = [];
+  let approve = false;
+  let prompt = "";
+  const originalConfirm = context.confirmAction;
+  context.confirmAction = async message => { prompt = message; return approve; };
+  context.toast = () => {};
+  context.loadSettingsToUi = () => {};
+  context.checkServicesHealth = () => {};
+  context.apiJson = async () => ({});
+  context.fetch = async (_url, options) => {
+    const payload = JSON.parse(options.body);
+    payloads.push(payload);
+    const result = payload.docker_retry_token
+      ? { success: true, auto_configured: true, url: "http://host:3000" }
+      : { success: false, offer_existing_retry: true, docker_retry_token: "review-token",
+          retry_details: { path: "/srv/semaphore/compose.yml", port: 3000, storage: "bind mount" } };
+    const bytes = new TextEncoder().encode(JSON.stringify({ type: "done", result }) + "\n");
+    let sent = false;
+    return { ok: true, body: { getReader: () => ({ read: async () => sent ? { done: true } : (sent = true, { done: false, value: bytes }) }) } };
+  };
+  element("wizSemTarget").value = "legacy-host";
+  element("wizSemWebPort").value = "3000";
+  assert.equal(await context.executeStackDeploy("semaphore", "docker"), false);
+  assert.equal(payloads.length, 1);
+  assert.match(prompt, /port: 3000/);
+  assert.match(prompt, /file will be used unchanged/i);
+  approve = true;
+  assert.equal(await context.executeStackDeploy("semaphore", "docker"), true);
+  assert.equal(payloads.length, 3);
+  assert.equal(payloads[2].docker_retry_token, "review-token");
+  context.confirmAction = originalConfirm;
+  context.apiJson = realApiJson;
+});
+
+test("replacing a Compose deployment requires separate consent and warns about empty storage", async () => {
+  const payloads = [];
+  const prompts = [];
+  let approveReplacement = false;
+  const originalConfirm = context.confirmAction;
+  context.confirmAction = async message => {
+    prompts.push(message);
+    return message.startsWith("Create a separate replacement") ? approveReplacement : true;
+  };
+  context.toast = () => {};
+  context.loadSettingsToUi = () => {};
+  context.checkServicesHealth = () => {};
+  context.apiJson = async () => ({});
+  context.fetch = async (_url, options) => {
+    const payload = JSON.parse(options.body);
+    payloads.push(payload);
+    const result = payload.docker_replace_existing
+      ? { success: true, auto_configured: true, url: "http://host:10000" }
+      : payload.docker_retry_token
+        ? { success: false, offer_replacement: true, docker_retry_token: "review-token",
+            replacement_details: { original_path: "/srv/semaphore/compose.yaml", path: "/srv/semaphore/compose.playbook-studio.yaml",
+              port: 10000, reuse_volume: false } }
+        : { success: false, offer_existing_retry: true, docker_retry_token: "review-token",
+            retry_details: { path: "/srv/semaphore/compose.yaml", port: 3000, storage: "bind mount" } };
+    const bytes = new TextEncoder().encode(JSON.stringify({ type: "done", result }) + "\n");
+    let sent = false;
+    return { ok: true, body: { getReader: () => ({ read: async () => sent ? { done: true } : (sent = true, { done: false, value: bytes }) }) } };
+  };
+  element("wizSemTarget").value = "replace-host";
+  element("wizSemWebPort").value = "10000";
+  assert.equal(await context.executeStackDeploy("semaphore", "docker"), false);
+  assert.equal(payloads.length, 2);
+  assert.match(prompts[1], /existing data is not copied/);
+  assert.match(prompts[1], /compose\.playbook-studio\.yaml/);
+  approveReplacement = true;
+  assert.equal(await context.executeStackDeploy("semaphore", "docker"), true);
+  assert.equal(payloads.length, 5);
+  assert.equal(payloads[4].docker_replace_existing, true);
+  assert.equal(payloads[4].docker_named_volume, true);
+  assert.equal(payloads[4].docker_retry_token, "review-token");
+  context.confirmAction = originalConfirm;
+  context.apiJson = realApiJson;
+});
+
 test("wizard shows deployment paths only for Docker and TrueNAS", () => {
   for (const id of ["wizSemDetails", "wizGitDetails", "wizExistingPlaybooks"]) {
     element(id).querySelectorAll = () => [];
@@ -468,11 +553,15 @@ test("wizard shows deployment paths only for Docker and TrueNAS", () => {
   context.renderWizardOutputs();
   assert.match(element("wizSemDetails").innerHTML, /id="wizSemStoragePath"/);
   assert.match(element("wizGitDetails").innerHTML, /id="wizGitStoragePath"/);
+  assert.match(element("wizSemDetails").innerHTML, /id="wizSemWebPort" value="10000"/);
+  assert.match(element("wizGitDetails").innerHTML, /id="wizGitWebPort" value="10001"/);
   element("wizSemChoice").value = "deploy-lxc";
   element("wizGitChoice").value = "deploy-gitea-lxc";
   context.renderWizardOutputs();
   assert.doesNotMatch(element("wizSemDetails").innerHTML, /id="wizSemStoragePath"/);
   assert.doesNotMatch(element("wizGitDetails").innerHTML, /id="wizGitStoragePath"/);
+  assert.match(element("wizSemDetails").innerHTML, /id="wizSemWebPort" value="10000"/);
+  assert.match(element("wizGitDetails").innerHTML, /id="wizGitWebPort" value="10001"/);
   context.syncHostsFromWizard = realSyncHostsFromWizard;
 });
 

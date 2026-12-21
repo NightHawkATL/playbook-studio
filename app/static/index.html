@@ -2776,7 +2776,7 @@ function renderWizardOutputs() {
   document.getElementById("wizSemDetails").innerHTML =
     sem === "deploy-truenas" ? `
       ${truenasFields("semaphore")}
-      <div class="field"><label>Semaphore Web Port</label><input class="input" id="wizSemWebPort" value="3000" /></div>` :
+      <div class="field"><label>Semaphore Web Port</label><input class="input" id="wizSemWebPort" value="10000" /></div>` :
     sem.startsWith("deploy-") ? `
       <div class="row">
         <div class="field"><label>${semHostLabel}</label><input class="input" id="wizSemTarget" value="${esc(prevSem)}" oninput="clearTargetSshProbe('sem'); syncHostsFromWizard()" /></div>
@@ -2792,7 +2792,7 @@ function renderWizardOutputs() {
         <input class="input" id="wizSemStoragePath" value="/opt/semaphore" oninput="clearTargetSshProbe('sem'); markUnsaved(); renderPreviewOnly()" />
         <div class="muted">Use an absolute host path writable by the SSH user. Deployment creates missing folders when permitted; the container user also needs write access to the data folder. Existing ownership, ACLs and Compose files are not changed.</div>
       </div>` : ""}
-      <div class="field"><label>Semaphore Web Port</label><input class="input" id="wizSemWebPort" value="3000" /></div>
+      <div class="field"><label>Semaphore Web Port</label><input class="input" id="wizSemWebPort" value="10000" /></div>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
         <button class="btn btn-sm" id="btnTestSemSsh" onclick="testTargetSsh('sem')">Probe SSH on Host</button>
         <button class="btn btn-sm" onclick="scanAndPickHost('sem')">Scan &amp; Pick Host</button>
@@ -2842,7 +2842,7 @@ function renderWizardOutputs() {
   document.getElementById("wizGitDetails").innerHTML =
     git === "deploy-gitea-truenas" ? `
       ${truenasFields("gitea")}
-      <div class="field"><label>Gitea Web Port</label><input class="input" id="wizGitWebPort" value="3001" /></div>
+      <div class="field"><label>Gitea Web Port</label><input class="input" id="wizGitWebPort" value="10001" /></div>
       <div class="muted">After installation, complete Gitea administrator setup, create a token, and use Settings to set up the repository.</div>` :
     git.startsWith("deploy-gitea-") ? `
       <div class="row">
@@ -2860,7 +2860,7 @@ function renderWizardOutputs() {
         <div class="muted">Use an absolute host path writable by the SSH user. Deployment creates missing folders when permitted; the container user also needs write access to the data folder. Existing ownership, ACLs and Compose files are not changed.</div>
       </div>` : ""}
       <div class="row">
-        <div class="field"><label>Gitea Web Port</label><input class="input" id="wizGitWebPort" value="3001" /></div>
+        <div class="field"><label>Gitea Web Port</label><input class="input" id="wizGitWebPort" value="10001" /></div>
         <div class="field"><label>Repository Name</label><input class="input" id="wizGitRepoName" value="ansible-playbooks" placeholder="ansible-playbooks" /></div>
       </div>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
@@ -3577,7 +3577,7 @@ async function executeBothDeploys(semMethod, gitMethod) {
   }
 }
 
-async function executeStackDeploy(app, method, appendLog = false, useNamedVolume = false) {
+async function executeStackDeploy(app, method, appendLog = false, useNamedVolume = false, retryToken = null, replaceExisting = false) {
   if (deployInProgress) { toast("Wait for the active deployment to finish."); return false; }
   const isSem = (app === "semaphore");
   const pfx = isSem ? "wizSem" : "wizGit";
@@ -3585,7 +3585,7 @@ async function executeStackDeploy(app, method, appendLog = false, useNamedVolume
   const ssh_port = Number(document.getElementById(isSem ? "wizSemSshPort" : "wizGitSshPort")?.value) || 22;
   const ssh_user = document.getElementById(isSem ? "wizSemSshUser" : "wizGitSshUser")?.value.trim() || "root";
   const ssh_password = document.getElementById(isSem ? "wizSemSshPass" : "wizGitSshPass")?.value || "";
-  const web_port = Number(document.getElementById(isSem ? "wizSemWebPort" : "wizGitWebPort")?.value) || (isSem ? 3000 : 3001);
+  const web_port = Number(document.getElementById(isSem ? "wizSemWebPort" : "wizGitWebPort")?.value) || (isSem ? 10000 : 10001);
   const btn = document.getElementById(isSem ? "btnDeploySem" : "btnDeployGit");
 
   if (!host) { alert("Enter a target host IP first."); return false; }
@@ -3628,6 +3628,8 @@ async function executeStackDeploy(app, method, appendLog = false, useNamedVolume
   } else {
     payload.storage_path = document.getElementById(pfx + "StoragePath")?.value.trim() || `/opt/${app}`;
     payload.docker_named_volume = useNamedVolume;
+    if (retryToken) payload.docker_retry_token = retryToken;
+    if (replaceExisting) payload.docker_replace_existing = true;
   }
 
   btn.disabled = true;
@@ -3721,6 +3723,21 @@ async function executeStackDeploy(app, method, appendLog = false, useNamedVolume
       checkServicesHealth(false);
       return true;
     } else {
+      if (res?.offer_existing_retry && res.docker_retry_token && res.retry_details) {
+        const differentPort = payload.web_port !== res.retry_details.port;
+        const action = differentPort
+          ? `Your requested port is ${payload.web_port}; Studio will next offer a separate replacement for review.`
+          : "The file will be used unchanged. Studio will only restart a matching stopped container; active and unrelated containers will be left alone.";
+        if (await confirmAction(`Review the existing ${app} deployment?\n\nCompose file: ${res.retry_details.path}\nWeb port: ${res.retry_details.port}\nStorage: ${res.retry_details.storage}\n\n${action}`)) {
+          deployInProgress = false;
+          return await executeStackDeploy(app, method, true, false, res.docker_retry_token);
+        }
+      }
+      if (res?.offer_replacement && res.docker_retry_token && res.replacement_details &&
+          await confirmAction(`Create a separate replacement for ${app}?\n\nOriginal: ${res.replacement_details.original_path}\nReplacement: ${res.replacement_details.path}\nWeb port: ${res.replacement_details.port}\nStorage: ${res.replacement_details.reuse_volume ? "Existing Docker-managed volume" : "New empty Docker-managed volume; existing data is not copied"}\n\nThe original file and data will be preserved. Only a verified stopped container from that deployment will be removed.`)) {
+        deployInProgress = false;
+        return await executeStackDeploy(app, method, true, true, res.docker_retry_token, true);
+      }
       if (res?.offer_named_volume && !useNamedVolume &&
           await confirmAction("The data-folder check failed. Retry with a new Docker-managed volume? Service data will be stored in Docker's volume location, not the selected host folder. Existing data and permissions will not be changed.")) {
         deployInProgress = false;
