@@ -402,7 +402,7 @@ test("Docker deployment sends and remembers each service's host folder", async (
   element("wizGitWebPort").value = "";
   assert.equal(await context.executeStackDeploy("semaphore", "docker"), true);
   assert.equal(element("deployStreamBadge").textContent, "Deployed · Manual Setup Required");
-  assert.equal(await context.executeStackDeploy("gitea", "truenas"), true);
+  assert.equal(await context.executeStackDeploy("gitea", "docker"), true);
   assert.equal(payloads[0].storage_path, "/srv/sem stack");
   assert.equal(payloads[1].storage_path, "/srv/git stack");
   assert.equal(payloads[0].web_port, 10000);
@@ -717,7 +717,7 @@ test("SSH probe ignores results for edited connection details", async () => {
   }
 });
 
-test("TrueNAS discovery and deployment use API credentials without saving them in wizard state", async () => {
+test("TrueNAS discovery keeps credentials out of wizard state and deployment is blocked", async () => {
   let discovery;
   let deployment;
   context.apiJson = async (url, options) => {
@@ -747,12 +747,30 @@ test("TrueNAS discovery and deployment use API credentials without saving them i
     let sent = false;
     return { ok: true, body: { getReader: () => ({ read: async () => sent ? { done: true } : (sent = true, { done: false, value: bytes }) }) } };
   };
-  assert.equal(await context.executeStackDeploy("semaphore", "truenas"), true);
-  assert.equal(deployment.truenas_url, "https://nas.test");
-  assert.equal(deployment.truenas_user, "api-user");
-  assert.equal(deployment.truenas_key, "secret");
-  assert.equal(element("wizSemTrueNASKey").value, "");
+  assert.equal(await context.executeStackDeploy("semaphore", "truenas"), false);
+  assert.equal(deployment, undefined);
+  assert.equal(element("wizSemTrueNASKey").value, "secret");
   context.apiJson = realApiJson;
+});
+
+test("TrueNAS installation choices stay disabled for restored settings and scanned hosts", () => {
+  assert.match(html, /<option value="deploy-truenas" disabled>[^<]*\(coming soon\)<\/option>/);
+  assert.match(html, /<option value="deploy-gitea-truenas" disabled>[^<]*\(coming soon\)<\/option>/);
+  element("wizMode").value = "do-it-all";
+  context.applyWizardStateToUi({ wizSemChoice: "deploy-truenas", wizGitChoice: "deploy-gitea-truenas" });
+  assert.match(element("wizSemDetails").innerHTML, /coming soon/i);
+  assert.match(element("wizGitDetails").innerHTML, /coming soon/i);
+  assert.match(element("wizPreview").textContent, /Semaphore \(TrueNAS\): coming soon/);
+  assert.match(element("wizPreview").textContent, /Gitea \(TrueNAS\): coming soon/);
+  assert.doesNotMatch(element("deployActionArea").innerHTML, /executeStackDeploy|executeBothDeploys/);
+  assert.match(element("wizNextStepArea").innerHTML, /disabled/);
+
+  element("wizSemChoice").value = "deploy-docker";
+  element("wizGitChoice").value = "existing-git";
+  context.pickScannedHost("sem", "nas.test", false, true, false);
+  context.pickScannedHost("git", "nas.test", false, true, false);
+  assert.equal(element("wizSemChoice").value, "deploy-docker");
+  assert.equal(element("wizGitChoice").value, "existing-git");
 });
 
 test("Studio update indicator distinguishes updates, development builds, and failures", async () => {

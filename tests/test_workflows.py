@@ -178,6 +178,36 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(update["success"])
             self.assertIn("TrueNAS Apps", update["logs"][0])
 
+    async def test_truenas_semaphore_uses_standard_base64_encryption_key(self):
+        created = []
+        class FakeClient:
+            async def call(self, method, *args, **kwargs):
+                if method in ("app.query", "filesystem.listdir"):
+                    return []
+                if method == "filesystem.stat":
+                    return {"type": "DIRECTORY"}
+                if method == "app.create":
+                    created.append(args[0])
+                    return {"name": args[0]["app_name"], "state": "RUNNING"}
+                raise AssertionError(method)
+
+        @asynccontextmanager
+        async def fake_client(*args):
+            yield FakeClient()
+
+        health = AsyncMock()
+        health.__aenter__.return_value.get.return_value = SimpleNamespace(status_code=200)
+        with patch.object(main, "truenas_client", fake_client), \
+             patch.object(main.httpx, "AsyncClient", return_value=health), \
+             patch.object(main.secrets, "token_bytes", side_effect=lambda n: b"\xfb" * n):
+            result = await main._execute_stack_deploy(main.DeployStackIn(
+                app="semaphore", method="truenas", host="nas", storage_path="/mnt/pool/sem",
+                truenas_url="https://nas.test", truenas_user="admin", truenas_key="key",
+                app_admin_password="password"))
+        self.assertTrue(result["success"], result["logs"])
+        key = created[0]["custom_compose_config"]["services"]["semaphore"]["environment"]["SEMAPHORE_ACCESS_KEY_ENCRYPTION"]
+        self.assertEqual(base64.b64decode(key, validate=True), b"\xfb" * 32)
+
     async def test_truenas_gitea_auto_creates_only_missing_directories(self):
         requests = []
         parent = "/mnt/pool/gitea"
