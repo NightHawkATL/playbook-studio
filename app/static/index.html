@@ -784,6 +784,7 @@
     <div class="card-title">Start Over?</div>
     <div>This clears Studio settings, stored tokens, the managed SSH key, discovered hosts and remembered lint rules. Saved playbooks remain. Recover the SSH key first if you need it for existing hosts.</div>
     <div class="muted">You may separately select verified failed deployments for removal. Running containers may be stopped and removed. Unselected services, external repositories, and installed authorized keys are not deleted; their cleanup records will be cleared.</div>
+    <div id="startOverDeploymentStatus" class="muted"></div>
     <div id="startOverAttempts" class="muted">Checking failed deployments...</div>
     <div id="startOverFolderPolicy" class="muted"></div>
     <label class="check-row"><input type="checkbox" id="startOverDeleteData" /><span>Also delete verified deployment-managed data (requires a separate confirmation). Proxmox LXC removal always deletes its root disk. Existing host folders are never deleted automatically.</span></label>
@@ -4044,8 +4045,29 @@ function notificationTypeChanged() {
 
 let startOverAttempts = [];
 let startOverInterrupted = [];
+let startOverSuccessful = [];
+let startOverUnverified = [];
 let startOverBusy = false;
 let startOverMode = "hold-hands";
+
+function startOverDeploymentNotice(successful, unverified, hasFailures) {
+  const messages = [];
+  if (successful.length) {
+    const names = [...new Set(successful.map(item => item.app))].join(", ");
+    messages.push(`Studio previously reported successful deployments: ${names}. ` +
+      (hasFailures ? "Other attempts may have failed; check the current status." :
+        "If they are working, you should not need to start over.") +
+      " This records the deployment result, not current health or completion of any manual setup.");
+  }
+  if (unverified.length) {
+    const names = [...new Set(unverified.map(item => item.app))].join(", ");
+    messages.push(`Studio has deployment details for ${names}, but their successful completion was not recorded. Verify them before continuing.`);
+  }
+  if (successful.length || unverified.length) {
+    messages.push("Start Over is intended for failed installs and will not remove successful or unverified services or their folders. If you still reset and want them removed, back up data and remove them manually.");
+  }
+  return messages.join("\n\n");
+}
 
 function startOverDescription(attempt) {
   const resource = attempt.resource;
@@ -4067,13 +4089,19 @@ async function openStartOver() {
   modal.classList.remove("hidden");
   document.getElementById("startOverDeleteData").checked = false;
   document.getElementById("startOverAttempts").textContent = "Checking failed deployments...";
+  document.getElementById("startOverDeploymentStatus").textContent = "";
   status.textContent = "";
   confirm.disabled = true;
   try {
     const result = await apiJson("/api/settings/start-over/attempts");
     startOverAttempts = result.attempts;
     startOverInterrupted = result.interrupted || [];
+    startOverSuccessful = result.successful || [];
+    startOverUnverified = result.unverified || [];
     startOverMode = result.mode || "hold-hands";
+    document.getElementById("startOverDeploymentStatus").textContent =
+      startOverDeploymentNotice(startOverSuccessful, startOverUnverified,
+        startOverAttempts.length || startOverInterrupted.length);
     document.getElementById("startOverFolderPolicy").textContent = startOverMode === "do-it-all"
       ? "Do It All For Me can also remove verified Studio-created Docker folders and everything in them when data deletion is approved. Existing or unverified folders remain; inspect them manually."
       : "Host folders remain. After reviewing their contents and backing up anything needed, remove unwanted deployment folders manually.";
@@ -4115,12 +4143,16 @@ async function restartSetup() {
     const selection = { attempt_ids: selected.map(attempt => attempt.id), delete_data: deleteData };
     const review = await apiJson("/api/settings/start-over/review", { method: "POST", body: JSON.stringify(selection) });
     startOverMode = review.mode || startOverMode;
+    startOverSuccessful = review.successful || [];
+    startOverUnverified = review.unverified || [];
     const targets = selected.length ? selected.map(attempt => `- ${startOverDescription(attempt)}`).join("\n") : "No deployments selected.";
     const interrupted = startOverInterrupted.length ? "\n\nInterrupted operations require manual inspection; their records will also be erased." : "";
+    const deploymentNotice = startOverDeploymentNotice(startOverSuccessful, startOverUnverified,
+      startOverAttempts.length || startOverInterrupted.length);
     const folderWarning = startOverMode === "do-it-all"
       ? "Existing or unverified host folders are preserved. Verified Studio-created Docker folders may be removed only if data deletion is approved."
       : "Host folders are preserved. Inspect and manually remove unwanted deployment folders after backing up any data you need.";
-    if (!await confirmAction(`Start over and erase Studio setup settings and secrets?\n\nFailed deployments selected for cleanup:\n${targets}\n\nUnselected services are preserved. ${folderWarning} Cleanup records will be erased after reset.${interrupted}`)) {
+    if (!await confirmAction(`Start over and erase Studio setup settings and secrets?\n\n${deploymentNotice ? deploymentNotice + "\n\n" : ""}Failed deployments selected for cleanup:\n${targets}\n\nUnselected services are preserved. ${folderWarning} Cleanup records will be erased after reset.${interrupted}`)) {
       status.textContent = "Start Over cancelled.";
       return;
     }

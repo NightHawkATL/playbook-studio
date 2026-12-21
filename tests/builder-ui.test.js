@@ -1714,3 +1714,38 @@ test("start over explains mode-specific folder handling before confirmation", as
   await context.restartSetup();
   assert.match(messages[3], /folders and all their contents may also be permanently deleted/);
 });
+
+test("start over warns about successful deployments before resetting", async () => {
+  const successful = [
+    { app: "semaphore", method: "docker", resource: {} },
+    { app: "gitea", method: "docker", resource: {} },
+  ];
+  let prompt = "";
+  const calls = [];
+  context.apiJson = async url => {
+    calls.push(url);
+    if (url.endsWith("/attempts")) return { active: false, attempts: [], successful, unverified: [] };
+    return { review_token: "review", successful, unverified: [] };
+  };
+  context.confirmAction = async text => { prompt = text; return false; };
+  await context.openStartOver();
+  assert.match(element("startOverDeploymentStatus").textContent, /successful deployments: semaphore, gitea/i);
+  assert.match(element("startOverDeploymentStatus").textContent, /should not need to start over/i);
+  await context.restartSetup();
+  assert.match(prompt, /not current health/i);
+  assert.match(prompt, /services or their folders.*remove them manually/i);
+  assert.equal(calls.includes("/api/settings/start-over"), false);
+});
+
+test("start over distinguishes failed attempts and older unverified deployments", async () => {
+  const successful = [{ app: "gitea", method: "docker", resource: {} }];
+  const attempts = [{ id: "d".repeat(32), app: "semaphore", method: "docker",
+    resource: { host: "host", dir: "/deploy" } }];
+  const unverified = [{ app: "semaphore", method: "docker" }];
+  context.apiJson = async () => ({ active: false, attempts, successful, unverified });
+  await context.openStartOver();
+  const status = element("startOverDeploymentStatus").textContent;
+  assert.match(status, /Other attempts may have failed/);
+  assert.match(status, /successful completion was not recorded/);
+  assert.doesNotMatch(status, /should not need to start over/);
+});

@@ -1401,6 +1401,52 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(main.get_settings()["has_git_token"])
         self.assertEqual(main.start_over_attempts()["attempts"], [])
 
+    async def test_start_over_reports_success_and_never_selects_it_for_cleanup(self):
+        success_id, failure_id = "a" * 32, "b" * 32
+        success = main.DeployStackIn(app="semaphore", method="docker", host="host", storage_path="/good")
+        main._begin_deployment_attempt(success_id, success)
+        main._set_attempt_resource(success_id, {"host": "host", "ssh_port": success.ssh_port, "dir": "/good"})
+        main._finish_deployment_attempt(success_id, True)
+        self.failed_attempt(failure_id, "docker", {"host": "other", "dir": "/failed"})
+        state = main.start_over_attempts()
+        self.assertEqual([item["id"] for item in state["successful"]], [success_id])
+        self.assertEqual([item["id"] for item in state["attempts"]], [failure_id])
+        with self.assertRaises(HTTPException):
+            main.review_start_over(main.StartOverReviewIn(attempt_ids=[success_id]))
+        review = main.review_start_over(main.StartOverReviewIn(attempt_ids=[failure_id]))
+        with patch.object(main, "_cleanup_failed_docker", new_callable=AsyncMock) as cleanup:
+            await main.start_over(main.StartOverIn(attempt_ids=[failure_id], review_token=review["review_token"]))
+        self.assertEqual(cleanup.await_args.args[0]["id"], failure_id)
+
+    def test_successful_retry_supersedes_failures_for_the_same_docker_target(self):
+        first, second = "a" * 32, "b" * 32
+        body = main.DeployStackIn(app="semaphore", method="docker", host="host", storage_path="/deploy")
+        resource = {"host": "host", "ssh_port": body.ssh_port, "dir": "/deploy"}
+        main._begin_deployment_attempt(first, body)
+        main._set_attempt_resource(first, resource)
+        main._finish_deployment_attempt(first, False)
+        main._begin_deployment_attempt(second, body)
+        main._set_attempt_resource(second, resource)
+        main._finish_deployment_attempt(second, True)
+        state = main.start_over_attempts()
+        self.assertEqual(state["attempts"], [])
+        self.assertEqual([item["id"] for item in state["successful"]], [second])
+        with self.assertRaises(HTTPException):
+            main.review_start_over(main.StartOverReviewIn(attempt_ids=[first]))
+
+    async def test_start_over_does_not_infer_old_deployment_success_and_binds_success_review(self):
+        main.save_settings({"deploy_meta": {"semaphore": {"method": "docker", "host": "host"}}})
+        state = main.start_over_attempts()
+        self.assertEqual(state["successful"], [])
+        self.assertEqual(state["unverified"], [{"app": "semaphore", "method": "docker"}])
+        review = main.review_start_over(main.StartOverReviewIn(attempt_ids=[]))
+        body = main.DeployStackIn(app="gitea", method="docker", host="other", storage_path="/new")
+        main._begin_deployment_attempt("b" * 32, body)
+        main._finish_deployment_attempt("b" * 32, True)
+        with self.assertRaises(HTTPException):
+            await main.start_over(main.StartOverIn(attempt_ids=[], review_token=review["review_token"]))
+        self.assertEqual(len(main.start_over_attempts()["successful"]), 1)
+
     async def test_start_over_authenticated_http_flow(self):
         main.save_settings({"git_token": "test-token"})
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
