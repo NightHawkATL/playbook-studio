@@ -463,6 +463,7 @@
                 </select>
               </div>
               <div id="wizSemDetails" class="field"></div>
+              <button class="btn btn-sm hidden" id="wizardTestSemaphore" onclick="testSemaphoreConnection()">Test Semaphore</button>
             </div>
 
             <div class="card" id="wizSec3">
@@ -478,15 +479,12 @@
                 </select>
               </div>
               <div id="wizGitDetails" class="field"></div>
+              <button class="btn btn-sm hidden" id="wizardTestGit" onclick="testGiteaConnection()">Test Git</button>
             </div>
           </div>
           <div class="card">
-            <div class="card-title">Connection and playbook handoff checklist</div>
-            <div class="muted" id="wizardHandoffGuide">Save configuration first, then test both connections and use Setup / Verify Repo and Auto-Configure in Settings as needed. Your first network scan can suggest SSH hosts for a playbook; you choose which hosts or existing Semaphore inventory to use. Configure each playbook after its Git push.</div>
-            <div id="wizardConnectionButtons" style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button class="btn btn-sm" id="wizardTestSemaphore" onclick="testSemaphoreConnection()">Test Semaphore</button>
-              <button class="btn btn-sm" id="wizardTestGit" onclick="testGiteaConnection()">Test Git</button>
-            </div>
+            <div class="card-title">Playbook handoff checklist</div>
+            <div class="muted" id="wizardHandoffGuide">Save configuration first, then verify connections in Settings as needed. Your first network scan can suggest SSH hosts for a playbook; review its inventory and variables before running it.</div>
           </div>
 
           <div class="row" id="wizSec4">
@@ -787,7 +785,8 @@
     <div>This clears Studio settings, stored tokens, the managed SSH key, discovered hosts and remembered lint rules. Saved playbooks remain. Recover the SSH key first if you need it for existing hosts.</div>
     <div class="muted">You may separately select verified failed deployments for removal. Running containers may be stopped and removed. Unselected services, external repositories, and installed authorized keys are not deleted; their cleanup records will be cleared.</div>
     <div id="startOverAttempts" class="muted">Checking failed deployments...</div>
-    <label class="check-row"><input type="checkbox" id="startOverDeleteData" /><span>Also delete verified deployment-managed data (requires a separate confirmation). Proxmox LXC removal always deletes its root disk. Existing host folders are never deleted.</span></label>
+    <div id="startOverFolderPolicy" class="muted"></div>
+    <label class="check-row"><input type="checkbox" id="startOverDeleteData" /><span>Also delete verified deployment-managed data (requires a separate confirmation). Proxmox LXC removal always deletes its root disk. Existing host folders are never deleted automatically.</span></label>
     <div id="startOverStatus" class="muted"></div>
     <div style="display:flex;gap:8px;justify-content:flex-end;">
       <button class="btn" id="startOverCancel" onclick="document.getElementById('restartSetupModal').classList.add('hidden')">Cancel</button>
@@ -2736,9 +2735,8 @@ function renderWizardOutputs() {
   rememberWizardSection(playbookDetails, wizardSectionDrafts.playbooks);
   const sem = document.getElementById("wizSemChoice").value;
   const git = document.getElementById("wizGitChoice").value;
-  document.getElementById("wizardTestSemaphore").classList.toggle("hidden", sem === "skip");
-  document.getElementById("wizardTestGit").classList.toggle("hidden", git === "skip");
-  document.getElementById("wizardConnectionButtons").classList.toggle("hidden", sem === "skip" && git === "skip");
+  document.getElementById("wizardTestSemaphore").classList.toggle("hidden", sem !== "existing");
+  document.getElementById("wizardTestGit").classList.toggle("hidden", git !== "existing-git");
   document.getElementById("wizardHandoffGuide").textContent = sem === "skip"
     ? `CLI-only: prepare an inventory and ${git === "skip" ? "download your playbooks" : "push your playbooks to Git or download them"}. The network scan can suggest SSH hosts; you choose which ones to add.`
     : "Save configuration first, then test the selected connections in Settings as needed. Your first network scan can suggest SSH hosts for a playbook; review its inventory and variables before running it.";
@@ -3096,8 +3094,9 @@ function openServiceHealthModal(svc) {
       </div>`;
   } else if (info.status === "ok") {
     body.innerHTML = `
-      <div><span class="badge b-ok">Healthy (HTTP ${esc(String(info.http_code || 200))})</span></div>
+      <div><span class="badge b-ok">${svc === "semaphore" ? "Ping reachable" : "Healthy"} (HTTP ${esc(String(info.http_code || 200))})</span></div>
       <div class="muted">Endpoint: <code>${esc(info.url)}</code></div>
+      ${svc === "semaphore" ? `<div class="muted">A ping response does not verify installation or authentication. Use Test Semaphore to check the API token.</div>` : ""}
       <div class="muted">LXCs are configured with <code>onboot=1</code> &amp; <code>Restart=always</code>; Docker containers use <code>restart: unless-stopped</code>.</div>
       ${updateSection}`;
   } else {
@@ -3200,7 +3199,7 @@ async function checkServicesHealth(manual = false) {
   try {
     const res = await apiJson("/api/services/health");
     lastHealthData = res;
-    const applyState = (pill, valEl, info) => {
+    const applyState = (pill, valEl, info, semaphore = false) => {
       if (!info || info.status === "unconfigured") {
         pill.style.borderColor = "var(--border)";
         valEl.style.color = "var(--muted)";
@@ -3209,8 +3208,9 @@ async function checkServicesHealth(manual = false) {
       } else if (info.status === "ok") {
         pill.style.borderColor = "var(--ok)";
         valEl.style.color = "var(--ok)";
-        valEl.textContent = "OK";
-        pill.title = `${info.url} (HTTP ${info.http_code}) — click to re-check`;
+        valEl.textContent = semaphore ? "Reachable" : "OK";
+        pill.title = semaphore ? `${info.url}: ping responded; installation and authentication not verified`
+          : `${info.url} (HTTP ${info.http_code}) — click to re-check`;
       } else {
         pill.style.borderColor = "var(--err)";
         valEl.style.color = "var(--err)";
@@ -3218,7 +3218,7 @@ async function checkServicesHealth(manual = false) {
         pill.title = `${info.url}: ${info.error || "unreachable"} — click to re-check`;
       }
     };
-    applyState(semPill, semVal, res.semaphore);
+    applyState(semPill, semVal, res.semaphore, true);
     applyState(gitPill, gitVal, res.gitea);
     checkServicesUpdates(manual);
     if (manual) toast("Service health refreshed.");
@@ -4045,12 +4045,15 @@ function notificationTypeChanged() {
 let startOverAttempts = [];
 let startOverInterrupted = [];
 let startOverBusy = false;
+let startOverMode = "hold-hands";
 
 function startOverDescription(attempt) {
   const resource = attempt.resource;
   if (attempt.method === "docker") {
     return `${attempt.app} Docker on ${resource.host}, ${resource.dir}` +
-      (resource.volume ? `; managed volume ${resource.volume}` : "; existing host data is preserved");
+      (resource.volume ? `; managed volume ${resource.volume}` : "") +
+      (startOverMode === "do-it-all" && resource.folder_identity
+        ? "; Studio-created folder may be deleted with data approval" : "; host folder is preserved");
   }
   if (attempt.method === "lxc") return `${attempt.app} Proxmox LXC ${resource.ctid} on ${resource.host}; root disk will be deleted`;
   return `${attempt.app} TrueNAS app ${resource.app_name} at ${resource.truenas_url}; host folder ${resource.dir} is preserved`;
@@ -4070,6 +4073,10 @@ async function openStartOver() {
     const result = await apiJson("/api/settings/start-over/attempts");
     startOverAttempts = result.attempts;
     startOverInterrupted = result.interrupted || [];
+    startOverMode = result.mode || "hold-hands";
+    document.getElementById("startOverFolderPolicy").textContent = startOverMode === "do-it-all"
+      ? "Do It All For Me can also remove verified Studio-created Docker folders and everything in them when data deletion is approved. Existing or unverified folders remain; inspect them manually."
+      : "Host folders remain. After reviewing their contents and backing up anything needed, remove unwanted deployment folders manually.";
     if (result.active) {
       status.textContent = "Wait for the active deployment or cleanup to finish.";
       return;
@@ -4107,13 +4114,20 @@ async function restartSetup() {
   try {
     const selection = { attempt_ids: selected.map(attempt => attempt.id), delete_data: deleteData };
     const review = await apiJson("/api/settings/start-over/review", { method: "POST", body: JSON.stringify(selection) });
+    startOverMode = review.mode || startOverMode;
     const targets = selected.length ? selected.map(attempt => `- ${startOverDescription(attempt)}`).join("\n") : "No deployments selected.";
     const interrupted = startOverInterrupted.length ? "\n\nInterrupted operations require manual inspection; their records will also be erased." : "";
-    if (!await confirmAction(`Start over and erase Studio setup settings and secrets?\n\nFailed deployments selected for cleanup:\n${targets}\n\nUnselected services and existing host folders will be preserved. Cleanup records will be erased after reset.${interrupted}`)) {
+    const folderWarning = startOverMode === "do-it-all"
+      ? "Existing or unverified host folders are preserved. Verified Studio-created Docker folders may be removed only if data deletion is approved."
+      : "Host folders are preserved. Inspect and manually remove unwanted deployment folders after backing up any data you need.";
+    if (!await confirmAction(`Start over and erase Studio setup settings and secrets?\n\nFailed deployments selected for cleanup:\n${targets}\n\nUnselected services are preserved. ${folderWarning} Cleanup records will be erased after reset.${interrupted}`)) {
       status.textContent = "Start Over cancelled.";
       return;
     }
-    if (deleteData && selected.length && !await confirmAction(`Permanently delete verified deployment-managed data for these failed deployments?\n\n${targets}\n\nDocker volumes, TrueNAS-managed volumes and Proxmox root disks may be deleted. Existing host folders are not deleted.`)) {
+    const dataWarning = startOverMode === "do-it-all"
+      ? "Verified Studio-created Docker folders and all their contents may also be permanently deleted. Existing or unverified host folders remain."
+      : "Host folders remain; inspect and remove unwanted folders manually.";
+    if (deleteData && selected.length && !await confirmAction(`Permanently delete verified deployment-managed data for these failed deployments?\n\n${targets}\n\nDocker volumes, TrueNAS-managed volumes and Proxmox root disks may be deleted. ${dataWarning}`)) {
       status.textContent = "Data deletion cancelled; nothing was reset.";
       return;
     }

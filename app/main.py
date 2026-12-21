@@ -116,6 +116,15 @@ def _init_db() -> None:
             )
         """)
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS deployment_target_claims (
+                attempt_id TEXT PRIMARY KEY,
+                host TEXT NOT NULL,
+                port INTEGER NOT NULL,
+                directory TEXT NOT NULL,
+                UNIQUE(host, port, directory)
+            )
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -957,12 +966,23 @@ async def _probe_http_service(url: str, paths: List[str]) -> Dict[str, Any]:
         return {"status": "down", "url": base, "error": str(exc)}
 
 
+async def _probe_semaphore(url: str) -> Dict[str, Any]:
+    base = url.rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=4.0, follow_redirects=False, verify=False) as client:
+            response = await client.get(f"{base}/api/ping", headers={"User-Agent": "ansible-playbook-studio/1.0"})
+        if response.status_code == 200 and response.text.strip() == "pong":
+            return {"status": "ok", "url": base, "http_code": response.status_code}
+        return {"status": "down", "url": base, "http_code": response.status_code,
+                "error": "Semaphore ping response was not verified"}
+    except (httpx.RequestError, httpx.InvalidURL) as exc:
+        return {"status": "down", "url": base, "error": str(exc)}
+
+
 @app.get("/api/services/health")
 async def services_health():
     s = _load_settings_raw()
     sem_url = (s.get("semaphore_url") or "").strip()
-    if not sem_url and s.get("semaphore_host"):
-        sem_url = f"http://{s['semaphore_host'].strip()}:3000"
 
     git_url = (s.get("gitea_url") or "").strip()
     if not git_url and s.get("git_repo_url"):
@@ -972,7 +992,7 @@ async def services_health():
     if not git_url and s.get("gitea_host"):
         git_url = f"http://{s['gitea_host'].strip()}:3001"
 
-    sem_res = await _probe_http_service(sem_url, ["/api/ping", "/"]) if sem_url else {"status": "unconfigured"}
+    sem_res = await _probe_semaphore(sem_url) if sem_url else {"status": "unconfigured"}
     git_res = await _probe_http_service(git_url, ["/api/v1/version", "/"]) if git_url else {"status": "unconfigured"}
     return {"semaphore": sem_res, "gitea": git_res}
 
@@ -1321,6 +1341,7 @@ def _recover_interrupted_operations() -> None:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("DELETE FROM deployment_attempts WHERE status IN ('active', 'cleaning') AND resource_json IS NULL")
         conn.execute("UPDATE deployment_attempts SET status='interrupted' WHERE status IN ('active', 'cleaning')")
+        conn.execute("DELETE FROM deployment_target_claims")
         conn.execute("DELETE FROM kv WHERE k='setup_reset_in_progress'")
 
 
@@ -3030,6 +3051,30 @@ def _begin_deployment_attempt(attempt_id: str, body: DeployStackIn) -> None:
         conn.execute("BEGIN IMMEDIATE")
         if conn.execute("SELECT 1 FROM kv WHERE k='setup_reset_in_progress'").fetchone():
             raise HTTPException(409, "Setup is being reset; wait before deploying.")
+        if body.method == "docker" and body.host:
+            host = body.host.strip().lower()
+            directory = _docker_deployment_path((body.storage_path or "").strip() or f"/opt/{body.app}")
+            try:
+                conn.execute(
+                    "INSERT INTO deployment_target_claims (attempt_id, host, port, directory) VALUES (?, ?, ?, ?)",
+                    (attempt_id, host, body.ssh_port, directory),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise HTTPException(409, "Another deployment is already using this host folder.") from exc
+            rows = conn.execute(
+                "SELECT id, resource_json FROM deployment_attempts WHERE method='docker' AND status='failed' "
+                "AND resource_json IS NOT NULL"
+            ).fetchall()
+            for row in rows:
+                resource = json.loads(row["resource_json"])
+                if (str(resource.get("host", "")).strip().lower() == host
+                        and resource.get("ssh_port") == body.ssh_port and resource.get("dir") == directory):
+                    resource["folder_identity"] = None
+                    resource["compose_path"] = None
+                    resource["compose_digest"] = None
+                    resource["volume"] = None
+                    conn.execute("UPDATE deployment_attempts SET resource_json=? WHERE id=?",
+                                 (json.dumps(resource), row["id"]))
         conn.execute(
             "INSERT INTO deployment_attempts (id, app, method, status) VALUES (?, ?, ?, 'active')",
             (attempt_id, body.app, body.method),
@@ -3048,6 +3093,7 @@ def _set_attempt_resource(attempt_id: str, resource: Dict[str, Any]) -> None:
 
 def _finish_deployment_attempt(attempt_id: str, succeeded: bool, interrupted: bool = False) -> None:
     with _db() as conn:
+        conn.execute("DELETE FROM deployment_target_claims WHERE attempt_id=?", (attempt_id,))
         if succeeded:
             conn.execute("DELETE FROM deployment_attempts WHERE id=? AND status='active'", (attempt_id,))
         else:
@@ -4031,12 +4077,32 @@ async def _execute_stack_deploy_attempt(body: DeployStackIn, attempt_id: str, em
 
     quoted_dir = shlex.quote(remote_dir)
     quoted_compose = shlex.quote(f"{remote_dir}/compose.yaml")
-    rc, out = await run_remote(f"mkdir -p -- {quoted_dir}")
+    quoted_parent = shlex.quote(posixpath.dirname(remote_dir))
+    owner_marker = f"{remote_dir}/.playbook-studio-owner"
+    rc, out = await run_remote(
+        f"if [ -e {quoted_dir} ] || [ -L {quoted_dir} ]; then "
+        f"mkdir -p -- {quoted_dir} && echo existing; else "
+        f"mkdir -p -- {quoted_parent} && mkdir -- {quoted_dir} && "
+        f"printf %s {shlex.quote(attempt_id)} > {shlex.quote(owner_marker)} && "
+        f"stat -c 'created %d:%i' -- {quoted_dir}; fi",
+        stdout_only=True,
+    )
     if rc != 0:
         await log(f"[FAIL] Could not create deployment directory {remote_dir}; check the SSH user's permissions.")
         if out:
             await log(out)
         return {"success": False, "logs": logs}
+    folder_identity = None
+    if out.startswith("created "):
+        folder_identity = out.removeprefix("created ").strip()
+        if not re.fullmatch(r"[0-9]+:[0-9]+", folder_identity):
+            raise HTTPException(409, "Could not record the new deployment folder identity; inspect it manually.")
+        _set_attempt_resource(attempt_id, {
+            "host": body.host, "ssh_port": body.ssh_port, "ssh_user": body.ssh_user,
+            "dir": remote_dir, "marker": attempt_id, "folder_identity": folder_identity,
+        })
+    elif out != "existing":
+        raise HTTPException(409, "Could not verify the deployment folder; inspect it manually.")
 
     rc, out = await run_remote(
         f"cd {quoted_dir} && for file in compose.yaml compose.yml docker-compose.yaml docker-compose.yml compose.playbook-studio.yaml; do "
@@ -4221,6 +4287,7 @@ async def _execute_stack_deploy_attempt(body: DeployStackIn, attempt_id: str, em
     attempt_resource = {
         "host": body.host, "ssh_port": body.ssh_port, "ssh_user": body.ssh_user,
         "dir": remote_dir, "marker": attempt_id,
+        "folder_identity": folder_identity,
         "volume": volume_name if volume_name and (
             not retry_existing or (replace_existing and not retry_details["named"])
         ) else None,
@@ -4496,7 +4563,8 @@ def start_over_attempts():
             "SELECT 1 FROM deployment_attempts WHERE status IN ('active', 'cleaning') LIMIT 1"
         ).fetchone() or conn.execute("SELECT 1 FROM kv WHERE k='setup_reset_in_progress'").fetchone())
         return {"active": active, "attempts": _failed_attempts(conn),
-                "interrupted": _failed_attempts(conn, status="interrupted")}
+                "interrupted": _failed_attempts(conn, status="interrupted"),
+                "mode": _load_settings_raw()["mode"]}
 
 
 @app.post("/api/settings/start-over/review")
@@ -4507,7 +4575,8 @@ def review_start_over(body: StartOverReviewIn):
             attempts = _failed_attempts(conn, body.attempt_ids)
     if not body.delete_data and any(item["method"] == "lxc" for item in attempts):
         raise HTTPException(400, "Removing a Proxmox LXC also deletes its root disk; approve data deletion to continue.")
-    review = {"attempts": attempts, "delete_data": body.delete_data}
+    review = {"attempts": attempts, "delete_data": body.delete_data,
+              "mode": _load_settings_raw()["mode"]}
     return {"review_token": FERNET.encrypt(json.dumps(review, sort_keys=True).encode()).decode(), **review}
 
 
@@ -4537,7 +4606,8 @@ async def _recovery_ssh(resource: Dict[str, Any], password: str, command: str) -
     return stdout.decode("utf-8", "replace").strip()
 
 
-async def _cleanup_failed_docker(attempt: Dict[str, Any], password: str, delete_data: bool) -> None:
+async def _cleanup_failed_docker(attempt: Dict[str, Any], password: str, delete_data: bool,
+                                 delete_folder: bool = False) -> None:
     resource = attempt["resource"]
     marker = attempt["id"]
     if resource.get("marker") != marker or not re.fullmatch(r"[0-9a-f]{32}", marker):
@@ -4607,6 +4677,51 @@ async def _cleanup_failed_docker(attempt: Dict[str, Any], password: str, delete_
         await remote(
             f"test ! -L {quoted} && test -f {quoted} && "
             f"test \"$(sha256sum < {quoted} | cut -d ' ' -f 1)\" = {shlex.quote(digest)} && rm -- {quoted}"
+        )
+    identity = resource.get("folder_identity")
+    if delete_folder and delete_data and identity:
+        if not isinstance(identity, str) or not re.fullmatch(r"[0-9]+:[0-9]+", identity):
+            raise HTTPException(409, "The recorded deployment folder cannot be verified.")
+        directory = _docker_deployment_path(resource["dir"])
+        other_ids = (await remote("docker ps -a -q --no-trunc")).splitlines()
+        if any(not re.fullmatch(r"[0-9a-f]{64}", item) for item in other_ids):
+            raise HTTPException(409, "Could not verify other Docker containers before removing the folder.")
+        for item in other_ids:
+            inspected = json.loads(await remote(f"docker inspect {item}"))
+            if not isinstance(inspected, list) or len(inspected) != 1 or not isinstance(inspected[0], dict):
+                raise HTTPException(409, "Could not verify other Docker containers before removing the folder.")
+            container = inspected[0]
+            mounts = container.get("Mounts")
+            labels = (container.get("Config") or {}).get("Labels") or {}
+            if not isinstance(mounts, list) or not isinstance(labels, dict):
+                raise HTTPException(409, "Could not verify other Docker containers before removing the folder.")
+            paths = [labels.get("com.docker.compose.project.working_dir")]
+            for mount in mounts:
+                if not isinstance(mount, dict) or not isinstance(mount.get("Source"), str):
+                    raise HTTPException(409, "Could not verify other Docker containers before removing the folder.")
+                paths.append(mount["Source"])
+            for path in paths:
+                if not path:
+                    continue
+                if not isinstance(path, str) or not path.startswith("/"):
+                    raise HTTPException(409, "Could not verify other Docker containers before removing the folder.")
+                path = posixpath.normpath(path)
+                common = posixpath.commonpath((directory, path))
+                if common in (directory, path):
+                    raise HTTPException(409, "Another Docker container uses the deployment folder; it was preserved.")
+        quoted = shlex.quote(directory)
+        marker_file = shlex.quote(f"{directory}/.playbook-studio-owner")
+        await remote(
+            f"test ! -L {quoted} && test -d {quoted} && "
+            f"test \"$(realpath -e -- {quoted})\" = {quoted} && "
+            f"test \"$(stat -c '%d:%i' -- {quoted})\" = {shlex.quote(identity)} && "
+            f"test ! -L {marker_file} && test -f {marker_file} && "
+            f"test \"$(cat -- {marker_file})\" = {shlex.quote(marker)} && "
+            "command -v mountpoint >/dev/null && "
+            f"find {quoted} -xdev -type d -exec sh -c 'for path do "
+            "mountpoint -q -- \"$path\"; result=$?; [ \"$result\" -eq 32 ] || exit 1; done' sh {} + && "
+            f"test \"$(stat -c '%d:%i' -- {quoted})\" = {shlex.quote(identity)} && "
+            f"rm -rf --one-file-system -- {quoted}"
         )
 
 
@@ -4698,7 +4813,8 @@ async def _start_over_locked(body: StartOverIn):
         ).fetchone() or conn.execute("SELECT 1 FROM kv WHERE k='setup_reset_in_progress'").fetchone():
             raise HTTPException(409, "Wait for deployment or cleanup to finish before restarting setup.")
         attempts = _failed_attempts(conn, body.attempt_ids)
-        if review != {"attempts": attempts, "delete_data": body.delete_data}:
+        mode = _load_settings_raw()["mode"]
+        if review != {"attempts": attempts, "delete_data": body.delete_data, "mode": mode}:
             raise HTTPException(409, "The cleanup selection changed; review it again.")
         if not body.delete_data and any(item["method"] == "lxc" for item in attempts):
             raise HTTPException(400, "Removing a Proxmox LXC also deletes its root disk.")
@@ -4709,7 +4825,7 @@ async def _start_over_locked(body: StartOverIn):
                 conn.execute("UPDATE deployment_attempts SET status='cleaning' WHERE id=? AND status='failed'", (item["id"],))
             password = body.ssh_passwords.get(item["id"], "")
             if item["method"] == "docker":
-                await _cleanup_failed_docker(item, password, body.delete_data)
+                await _cleanup_failed_docker(item, password, body.delete_data, mode == "do-it-all")
             elif item["method"] == "lxc":
                 await _cleanup_failed_lxc(item, password, body.delete_data)
             elif item["method"] == "truenas":

@@ -39,6 +39,7 @@ const realApiJson = context.apiJson;
 const realSyncHostsFromWizard = context.syncHostsFromWizard;
 const realRenderDetectedHostInputs = context.renderDetectedHostInputs;
 const realRenderLintFindings = context.renderLintFindings;
+const realCheckServicesHealth = context.checkServicesHealth;
 
 test("autosave serializes overlapping edits and saves the latest playbook and chat", async () => {
   vm.runInContext(`
@@ -583,8 +584,46 @@ test("wizard keeps Git independent when Semaphore is skipped", () => {
   assert.match(element("wizardHandoffGuide").textContent, /push.*Git/i);
   element("wizGitChoice").value = "skip";
   context.renderWizardOutputs();
-  assert.equal(element("wizardConnectionButtons").classList.hidden, true);
+  assert.equal(element("wizardTestSemaphore").classList.hidden, true);
+  assert.equal(element("wizardTestGit").classList.hidden, true);
   assert.match(element("wizardHandoffGuide").textContent, /download/);
+});
+
+test("wizard shows connection tests only beside existing-service choices", () => {
+  for (const id of ["wizSemDetails", "wizGitDetails", "wizExistingPlaybooks"]) {
+    element(id).querySelectorAll = () => [];
+  }
+  element("wizAnsibleCard").style = {};
+  element("wizSemChoice").value = "deploy-docker";
+  element("wizGitChoice").value = "deploy-gitea-docker";
+  context.renderWizardOutputs();
+  assert.equal(element("wizardTestSemaphore").classList.hidden, true);
+  assert.equal(element("wizardTestGit").classList.hidden, true);
+  element("wizSemChoice").value = "existing";
+  element("wizGitChoice").value = "existing-git";
+  context.renderWizardOutputs();
+  assert.equal(element("wizardTestSemaphore").classList.hidden, false);
+  assert.equal(element("wizardTestGit").classList.hidden, false);
+});
+
+test("Semaphore health labels a successful ping as reachability rather than installation", async () => {
+  for (const id of ["topSemHealth", "topSemHealthVal", "topGitHealth", "topGitHealthVal"]) {
+    element(id).style = {};
+  }
+  const savedCheck = context.checkServicesHealth;
+  const savedUpdates = context.checkServicesUpdates;
+  context.checkServicesHealth = realCheckServicesHealth;
+  context.checkServicesUpdates = () => {};
+  context.apiJson = async () => ({
+    semaphore: { status: "ok", url: "http://host", http_code: 200 },
+    gitea: { status: "unconfigured" },
+  });
+  await context.checkServicesHealth();
+  assert.equal(element("topSemHealthVal").textContent, "Reachable");
+  assert.match(element("topSemHealth").title, /installation and authentication not verified/);
+  context.checkServicesHealth = savedCheck;
+  context.checkServicesUpdates = savedUpdates;
+  context.apiJson = realApiJson;
 });
 
 test("wizard saves Git configuration even when Semaphore is skipped", async () => {
@@ -1650,4 +1689,28 @@ test("start over displays cleanup failures without reloading", async () => {
   assert.equal(reloaded, false);
   assert.match(element("startOverStatus").textContent, /settings were preserved.*resources may already have been removed.*Unverified resource/);
   assert.equal(element("startOverConfirm").disabled, false);
+});
+
+test("start over explains mode-specific folder handling before confirmation", async () => {
+  const attempt = { id: "c".repeat(32), app: "semaphore", method: "docker",
+    resource: { host: "host", dir: "/deploy", folder_identity: "1:2" } };
+  let mode = "hold-hands";
+  const messages = [];
+  context.apiJson = async url => url.endsWith("/attempts")
+    ? { active: false, attempts: [attempt], mode }
+    : { review_token: "review", mode };
+  context.confirmAction = async text => { messages.push(text); return messages.length % 2 === 1; };
+  await context.openStartOver();
+  assert.match(element("startOverFolderPolicy").textContent, /remove unwanted deployment folders manually/i);
+  element(`startOverAttempt-${attempt.id}`).checked = true;
+  element("startOverDeleteData").checked = true;
+  await context.restartSetup();
+  assert.match(messages[1], /Host folders remain/);
+  mode = "do-it-all";
+  await context.openStartOver();
+  assert.match(element("startOverFolderPolicy").textContent, /everything in them/);
+  element(`startOverAttempt-${attempt.id}`).checked = true;
+  element("startOverDeleteData").checked = true;
+  await context.restartSetup();
+  assert.match(messages[3], /folders and all their contents may also be permanently deleted/);
 });
