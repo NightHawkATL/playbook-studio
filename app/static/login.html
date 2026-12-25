@@ -5,18 +5,32 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Sign in - Playbook Studio</title>
   <style>
-    body { font: 14px system-ui, sans-serif; background: #17191e; color: #e8e9ed; display: grid; place-items: center; min-height: 100vh; margin: 0; }
-    main { background: #232731; border: 1px solid #3b414d; border-radius: 6px; padding: 24px; width: min(360px, 80vw); }
-    h1 { font-size: 20px; margin: 0 0 16px; }
+    :root {
+      font-size: 14px; /* FONT_SIZE */
+      --bg: #15171b; --panel: #1c1f25; --card: #232730; --input: #181b20; --border: #2f3542;
+      --text: #e6e9ef; --muted: #939aa8; --accent: #e09132; --accent-fg: #14120e;
+    }
+    [data-theme="blueprint"] { --bg: #111620; --panel: #161d2b; --card: #1d2638; --input: #131926; --border: #2b3750; --accent: #4d8ef0; --accent-fg: #ffffff; }
+    [data-theme="sage"] { --bg: #111715; --panel: #17201d; --card: #1e2925; --input: #131a18; --border: #2b3a34; --accent: #49b682; --accent-fg: #0d1612; }
+    [data-theme="paper"] { --bg: #f1efe9; --panel: #faf8f4; --card: #ffffff; --input: #f6f4ef; --border: #d8d2c5; --text: #1c1f24; --muted: #5b626e; --accent: #c86d16; --accent-fg: #ffffff; }
+    body { font: 1rem system-ui, sans-serif; background: var(--bg); color: var(--text); display: grid; place-items: center; min-height: 100vh; margin: 0; }
+    main { background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 24px; width: min(360px, 80vw); }
+    .brand { display: flex; align-items: center; gap: 10px; margin: 0 0 16px; }
+    .brand-mark { width: 44px; height: 44px; flex: 0 0 44px; }
+    .brand-mark svg { display: block; width: 100%; height: 100%; }
+    h1 { font-size: 1.428571rem; margin: 0; }
     label { display: block; margin: 12px 0 5px; }
-    input { box-sizing: border-box; width: 100%; padding: 9px; color: inherit; background: #17191e; border: 1px solid #4b5360; border-radius: 4px; }
-    button { margin-top: 16px; padding: 9px 16px; border: 0; border-radius: 4px; background: #e09132; color: #161616; font-weight: 700; cursor: pointer; }
-    #error { color: #ff9a9a; min-height: 1.4em; margin: 10px 0 0; }
+    input { font: inherit; box-sizing: border-box; width: 100%; padding: 9px; color: inherit; background: var(--input); border: 1px solid var(--border); border-radius: 4px; }
+    button { font: inherit; margin-top: 16px; padding: 9px 16px; border: 0; border-radius: 4px; background: var(--accent); color: var(--accent-fg); font-weight: 700; cursor: pointer; }
+    #error { color: #d9534f; min-height: 1.4em; margin: 10px 0 0; }
   </style>
 </head>
-<body>
+<body data-theme="amber">
   <main>
-    <h1>Playbook Studio</h1>
+    <div class="brand">
+      <span class="brand-mark"><!-- PLAYBOOK_LOGO --></span>
+      <h1>Playbook Studio</h1>
+    </div>
     <form id="loginForm">
       <label for="username">Administrator username</label>
       <input id="username" autocomplete="username" required />

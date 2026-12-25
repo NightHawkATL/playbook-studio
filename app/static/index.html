@@ -35,37 +35,40 @@
   [data-density="compact"] { --pad: 9px; }
 
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 13.5px; }
-  button, input, select, textarea { font-family: inherit; color: var(--text); }
-  .app { display: grid; grid-template-rows: 48px 1fr; height: 100vh; }
+  html { font-size: 13.5px; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); }
+  button, input, select, textarea { font-family: inherit; font-size: inherit; color: var(--text); }
+  .app { display: grid; grid-template-rows: minmax(48px, auto) minmax(0, 1fr); height: 100vh; }
 
   .topbar {
-    display: flex; align-items: center; justify-content: space-between;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
     padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--border);
   }
+  .topbar > div { flex-wrap: wrap; justify-content: flex-end; }
   .brand {
     display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: 0.2px;
     cursor: pointer; user-select: none; background: none; border: 0; padding: 4px 6px; border-radius: 4px;
   }
   .brand:hover { background: var(--card); }
   .brand-mark {
-    width: 24px; height: 24px; border-radius: 4px; background: var(--accent); color: var(--accent-fg);
-    display: grid; place-items: center; font-family: var(--mono); font-weight: 800; font-size: 12px;
+    width: 32px; height: 32px; flex: 0 0 32px;
+    display: grid; place-items: center;
   }
+  .brand-mark svg { display: block; width: 100%; height: 100%; }
   .pill {
     padding: 4px 10px; border-radius: 4px; border: 1px solid var(--border);
-    background: var(--card); font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px;
+    background: var(--card); font-size: 0.888889rem; color: var(--muted); display: inline-flex; align-items: center; gap: 6px;
   }
   .pill strong { color: var(--text); font-weight: 600; }
 
   .body { display: grid; grid-template-columns: 270px minmax(0, 1fr); min-height: 0; }
   .sidebar {
     background: var(--panel); border-right: 1px solid var(--border);
-    display: flex; flex-direction: column; min-height: 0; padding: 12px; gap: 10px;
+    display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: 12px; gap: 10px;
   }
   .btn {
     padding: 7px 12px; border-radius: 4px; border: 1px solid var(--border);
-    background: var(--card); cursor: pointer; font-weight: 600; font-size: 12.5px;
+    background: var(--card); cursor: pointer; font-weight: 600; font-size: 0.925926rem;
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   }
   .btn:hover { border-color: var(--accent); }
@@ -74,16 +77,16 @@
   .btn-primary:hover { filter: brightness(1.06); }
   .btn-danger { border-color: var(--err); color: var(--err); }
   .btn-danger:hover { background: var(--err); color: #fff; }
-  .btn-sm { padding: 4px 8px; font-size: 11.5px; }
+  .btn-sm { padding: 4px 8px; font-size: 0.851852rem; }
   .btn-icon {
-    background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 13px;
+    background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 0.962963rem;
     padding: 2px 5px; border-radius: 3px; line-height: 1;
   }
   .btn-icon:hover { color: var(--err); background: var(--input); }
 
   .input, select, textarea {
     width: 100%; background: var(--input); border: 1px solid var(--border);
-    border-radius: 4px; padding: 7px 9px; font-size: 12.5px; outline: none;
+    border-radius: 4px; padding: 7px 9px; font-size: 0.925926rem; outline: none;
   }
   .input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 
@@ -94,15 +97,16 @@
   }
   .session-item:hover { background: var(--card); }
   .session-item.active { background: var(--card); border-color: var(--accent); }
-  .session-title { font-weight: 600; font-size: 12.5px; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .session-title { font-weight: 600; font-size: 0.925926rem; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
   .session-title span.sname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .session-meta { font-size: 11px; color: var(--muted); font-family: var(--mono); display: flex; justify-content: space-between; }
+  .session-meta { font-size: 0.814815rem; color: var(--muted); font-family: var(--mono); display: flex; justify-content: space-between; }
+  .session-actions { display: flex; gap: 5px; margin-top: 5px; }
 
   .sidebar-footer {
     border-top: 1px solid var(--border); padding-top: 10px;
     display: flex; flex-direction: column; gap: 8px;
   }
-  .sidebar-footer .field label { font-size: 11px; color: var(--muted); font-weight: 600; }
+  .sidebar-footer .field label { font-size: 0.814815rem; color: var(--muted); font-weight: 600; }
 
   .main { display: flex; flex-direction: column; min-height: 0; overflow: hidden; position: relative; }
   .studio-grid { display: grid; grid-template-columns: minmax(340px, 0.78fr) minmax(0, 1.22fr); flex: 1; min-height: 0; }
@@ -118,7 +122,7 @@
   .stepper > .btn { flex-shrink: 0; white-space: nowrap; }
   .step-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
   .step-tab {
-    padding: 10px 12px; font-size: 12px; font-weight: 600; color: var(--muted);
+    padding: 10px 12px; font-size: 0.888889rem; font-weight: 600; color: var(--muted);
     border-bottom: 2px solid transparent; cursor: pointer; background: none; border-top: 0; border-left: 0; border-right: 0;
   }
   .step-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
@@ -128,17 +132,17 @@
     background: var(--card); border: 1px solid var(--border); border-radius: 5px; padding: var(--pad);
     display: flex; flex-direction: column; gap: 10px;
   }
-  .card-title { font-weight: 700; font-size: 13px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-  .muted { color: var(--muted); font-size: 12px; }
+  .card-title { font-weight: 700; font-size: 0.962963rem; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .muted { color: var(--muted); font-size: 0.888889rem; }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .field { display: flex; flex-direction: column; gap: 5px; }
-  .field label { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+  .field label { font-size: 0.851852rem; color: var(--muted); font-weight: 600; }
   .ai-settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: start; }
   .ai-settings-column { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .chip {
     padding: 4px 9px; border-radius: 3px; border: 1px solid var(--border); background: var(--input);
-    font-size: 11.5px; cursor: pointer; color: var(--muted);
+    font-size: 0.851852rem; cursor: pointer; color: var(--muted);
   }
   .chip:hover { border-color: var(--accent); color: var(--text); }
   .chip:disabled { opacity: 0.4; cursor: not-allowed; }
@@ -151,10 +155,11 @@
 
   .chat-dock {
     border-top: 1px solid var(--border); background: var(--panel);
-    display: flex; flex-direction: column; max-height: 225px; min-height: 145px;
+    display: flex; flex-direction: column; height: 225px; max-height: 70vh; min-height: 145px;
+    resize: vertical; overflow: auto;
   }
   .chat-log { flex: 1; overflow-y: auto; padding: 10px var(--pad); display: flex; flex-direction: column; gap: 8px; }
-  .msg { padding: 7px 10px; border-radius: 4px; font-size: 12px; line-height: 1.45; border: 1px solid var(--border); white-space: pre-wrap; }
+  .msg { padding: 7px 10px; border-radius: 4px; font-size: 0.888889rem; line-height: 1.45; border: 1px solid var(--border); white-space: pre-wrap; }
   .msg.user { background: var(--card); align-self: flex-end; max-width: 88%; border-left: 3px solid var(--accent); }
   .msg.ai { background: var(--input); align-self: flex-start; max-width: 92%; }
   .chat-bar { display: flex; gap: 8px; padding: 8px var(--pad); border-top: 1px solid var(--border); }
@@ -169,21 +174,26 @@
   #activePathLabel { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .code-box {
     flex: 1; min-height: 0; width: 100%; border: 0; resize: none; padding: 12px;
-    background: var(--input); color: var(--text); font-family: var(--mono); font-size: 12px; line-height: 1.5; outline: none;
+    background: var(--input); color: var(--text); font-family: var(--mono); font-size: 0.888889rem; line-height: 1.5; outline: none;
   }
   .lint-panel {
     flex: 1; min-height: 0; padding: 10px 12px; overflow-y: auto;
     display: flex; flex-direction: column; gap: 6px; background: var(--panel);
   }
-  .lint-item { font-size: 11.5px; display: flex; gap: 8px; align-items: flex-start; font-family: var(--mono); line-height: 1.4; overflow-wrap: anywhere; }
+  .lint-checking { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
+  .lint-spinner { width: 14px; height: 14px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: lint-spin 0.8s linear infinite; }
+  @keyframes lint-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .lint-spinner { animation: none; } }
+  .lint-item { font-size: 0.851852rem; display: flex; gap: 8px; align-items: flex-start; font-family: var(--mono); line-height: 1.4; overflow-wrap: anywhere; }
   .lint-link { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-align: left; text-decoration: underline; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
   .lint-actions .refine-progress { width: 100%; margin: 0; }
   .lint-actions { border-top: 1px solid var(--border); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
-  .lint-actions details { color: var(--muted); font-size: 12px; max-height: 120px; overflow-y: auto; overflow-wrap: anywhere; }
+  .lint-actions details { color: var(--muted); font-size: 0.888889rem; max-height: 120px; overflow-y: auto; overflow-wrap: anywhere; }
   .lint-actions summary { cursor: pointer; color: var(--text); font-weight: 600; }
-  .lint-status { color: var(--muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+  .lint-status { color: var(--muted); font-size: 0.888889rem; line-height: 1.4; overflow-wrap: anywhere; }
   .lint-status[data-state="error"] { color: var(--err); }
-  .badge { padding: 1px 6px; border-radius: 3px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; flex-shrink: 0; }
+  #sessionSaveStatus[data-state="error"] { color: var(--err); }
+  .badge { padding: 1px 6px; border-radius: 3px; font-size: 0.777778rem; font-weight: 700; text-transform: uppercase; flex-shrink: 0; }
   .ai-test-status { min-width: 0; max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; text-transform: none; flex-shrink: 1; }
   .ai-model-field, .ai-model-select { min-width: 0; }
   .ai-model-status { overflow-wrap: anywhere; }
@@ -195,12 +205,12 @@
     display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 12px; border-top: 1px solid var(--border); background: var(--card);
   }
 
-  .check-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; }
+  .check-row { display: flex; align-items: center; gap: 8px; font-size: 0.925926rem; cursor: pointer; }
   .check-row input { width: auto; accent-color: var(--accent); }
   .tip {
     display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%;
     border: 1px solid var(--border); background: var(--input); color: var(--muted);
-    font-size: 10.5px; font-weight: 700; cursor: help; flex-shrink: 0;
+    font-size: 0.777778rem; font-weight: 700; cursor: help; flex-shrink: 0;
   }
   .tip:hover { border-color: var(--accent); color: var(--accent); }
 
@@ -215,7 +225,7 @@
     display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
     gap: 8px 16px; padding-top: 10px;
   }
-  .setup-guide { font-size: 12px; line-height: 1.5; color: var(--muted); }
+  .setup-guide { font-size: 0.888889rem; line-height: 1.5; color: var(--muted); }
   .setup-guide a, .setup-guide a:visited {
     color: var(--text); font-weight: 600; text-decoration: underline;
     text-decoration-color: var(--muted); text-underline-offset: 3px;
@@ -238,10 +248,10 @@
   }
 
   .hidden { display: none !important; }
-  pre.mini { margin: 0; padding: 10px; background: var(--input); border: 1px solid var(--border); border-radius: 4px; font-family: var(--mono); font-size: 11.5px; overflow-x: auto; white-space: pre-wrap; }
-  table.scan { width: 100%; border-collapse: collapse; font-size: 12px; font-family: var(--mono); }
+  pre.mini { margin: 0; padding: 10px; background: var(--input); border: 1px solid var(--border); border-radius: 4px; font-family: var(--mono); font-size: 0.851852rem; overflow-x: auto; white-space: pre-wrap; }
+  table.scan { width: 100%; border-collapse: collapse; font-size: 0.888889rem; font-family: var(--mono); }
   table.scan th, table.scan td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
-  table.scan th { color: var(--muted); font-family: var(--sans); font-size: 11px; text-transform: uppercase; }
+  table.scan th { color: var(--muted); font-family: var(--sans); font-size: 0.814815rem; text-transform: uppercase; }
 
   .modal-backdrop {
     position: fixed; inset: 0; background: rgba(0,0,0,0.62); display: grid; place-items: center; z-index: 50;
@@ -251,23 +261,32 @@
     border-radius: 6px; padding: 18px; display: flex; flex-direction: column; gap: 12px;
   }
   .toast {
-    position: fixed; bottom: 16px; right: 16px; padding: 9px 14px; border-radius: 4px;
-    background: var(--card); border: 1px solid var(--accent); font-size: 12.5px; z-index: 60;
+    position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); padding: 9px 14px; border-radius: 4px;
+    max-width: min(440px, 90vw); overflow-wrap: anywhere; pointer-events: none;
+    background: var(--card); border: 1px solid var(--accent); font-size: 0.925926rem; z-index: 60;
     box-shadow: 0 4px 18px rgba(0,0,0,0.35);
   }
+  .confirm-dialog {
+    position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); margin: 0;
+    box-sizing: border-box; max-height: 85vh; overflow: auto; color: var(--text);
+  }
+  .confirm-dialog:not([open]) { display: none; }
+  .confirm-dialog::backdrop { background: rgba(0,0,0,0.62); }
+  .confirm-dialog.review { width: 760px; }
+  .review-yaml { width: 100%; min-height: 180px; max-height: 50vh; resize: vertical; }
 </style>
 </head>
 <body data-theme="amber" data-density="comfortable">
 <div class="app">
   <header class="topbar">
     <button class="brand" onclick="openBrandHome()" title="Return to main workspace">
-      <div class="brand-mark">PS</div>
+      <span class="brand-mark"><!-- PLAYBOOK_LOGO --></span>
       <span id="brandTitle">Playbook Studio</span>
     </button>
     <div style="display:flex;align-items:center;gap:8px;">
-      <button class="pill" id="topSemHealth" onclick="openServiceHealthModal('semaphore')" title="Click for Semaphore health, updates &amp; recovery" style="cursor:pointer;background:transparent;">Sem: <strong id="topSemHealthVal">—</strong><span class="badge b-warn hidden" id="topSemUpdateBadge" style="margin-left:5px;padding:1px 5px;font-size:10px;">↑ Update</span></button>
-      <button class="pill" id="topGitHealth" onclick="openServiceHealthModal('gitea')" title="Click for Gitea health, updates &amp; recovery" style="cursor:pointer;background:transparent;">Gitea: <strong id="topGitHealthVal">—</strong><span class="badge b-warn hidden" id="topGitUpdateBadge" style="margin-left:5px;padding:1px 5px;font-size:10px;">↑ Update</span></button>
-      <button class="btn btn-sm" id="btnTopCheckUpdates" onclick="checkServicesUpdates(true)" title="Check GitHub for newer Semaphore &amp; Gitea releases now" style="padding:3px 8px;font-size:11px;">Check Updates</button>
+      <button class="pill" id="topSemHealth" onclick="openServiceHealthModal('semaphore')" title="Click for Semaphore health, updates &amp; recovery" style="cursor:pointer;background:transparent;">Sem: <strong id="topSemHealthVal">—</strong><span class="badge b-warn hidden" id="topSemUpdateBadge" style="margin-left:5px;padding:1px 5px;font-size:0.740741rem;">↑ Update</span></button>
+      <button class="pill" id="topGitHealth" onclick="openServiceHealthModal('gitea')" title="Click for Gitea health, updates &amp; recovery" style="cursor:pointer;background:transparent;">Gitea: <strong id="topGitHealthVal">—</strong><span class="badge b-warn hidden" id="topGitUpdateBadge" style="margin-left:5px;padding:1px 5px;font-size:0.740741rem;">↑ Update</span></button>
+      <button class="btn btn-sm" id="btnTopCheckUpdates" onclick="checkServicesUpdates(true)" title="Check GitHub for newer Semaphore &amp; Gitea releases now" style="padding:3px 8px;font-size:0.814815rem;">Check Updates</button>
       <button class="btn btn-sm hidden" id="studioUpdateBadge" onclick="switchView('settings')" title="A Playbook Studio update is available">Studio Update</button>
       <span class="pill">Mode: <strong id="topModeLabel">Hold my hands</strong></span>
       <span class="pill">AI: <strong id="topAiLabel">OpenAI-Compatible</strong></span>
@@ -302,7 +321,7 @@
       <!-- 0. BLANK -->
       <div id="view-blank" class="empty-state hidden">
         <div class="empty-card">
-          <div class="card-title" style="font-size:16px;">No Playbook Open</div>
+          <div class="card-title" style="font-size:1.185185rem;">No Playbook Open</div>
           <div class="muted">Select a saved playbook on the left, start a new draft, or open Getting Started to configure Semaphore, Gitea/GitHub, and your AI provider.</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
             <button class="btn btn-primary" onclick="newPlaybook()">+ New Playbook</button>
@@ -333,6 +352,7 @@
 
           <div class="chat-dock">
             <div class="chat-log" id="chatLog"></div>
+            <div class="lint-status hidden" id="chatRefineStatus" role="status" aria-live="polite" style="margin:0 12px 6px;"></div>
             <progress class="refine-progress hidden" id="chatRefineProgress" aria-label="AI refinement in progress"></progress>
             <div class="chat-bar">
               <input class="input" id="chatInput" placeholder="Paste Ansible/Semaphore output or ask for a refinement..." onkeydown="if(event.key==='Enter')sendChat()" />
@@ -347,19 +367,21 @@
               <div style="display:flex;gap:6px;">
                 <button class="btn btn-sm btn-primary" id="tabYaml" onclick="setRightTab('yaml')">Playbook YAML</button>
                 <button class="btn btn-sm" id="tabSetup" onclick="setRightTab('setup')">Inventory / Vars</button>
+                <button class="btn btn-sm" id="saveSessionBtn" onclick="saveCurrentSession(true)">Save Session</button>
               </div>
               <span class="muted" id="activePathLabel"></span>
             </div>
+            <div class="muted" id="sessionSaveStatus" role="status" aria-live="polite" style="padding:4px 12px;">Changes save automatically.</div>
             <textarea class="code-box" id="yamlEditor" spellcheck="false" oninput="onYamlEdit()"></textarea>
             <div class="export-bar">
               <button class="btn btn-sm btn-primary" onclick="copyYaml()">Copy</button>
               <button class="btn btn-sm" onclick="downloadYaml()">Download .yml</button>
               <button class="btn btn-sm" id="editorPushGit" onclick="pushToGit()">Push to Git</button>
-              <button class="btn btn-sm" onclick="saveCurrentSession(true)">Save Session</button>
             </div>
           </div>
           <section class="lint-workspace" aria-labelledby="lintHeading">
             <div class="pane-tabs"><strong id="lintHeading">Lint &amp; Refinement</strong></div>
+            <div class="lint-checking muted hidden" id="lintChecking" role="status" aria-live="polite"><span class="lint-spinner" aria-hidden="true"></span>Checking playbook...</div>
             <div class="lint-panel" id="lintPanel"></div>
             <div class="lint-actions">
               <button class="btn btn-sm" id="refineLintBtn" onclick="refineLintFindings()">Refine Lint Findings</button>
@@ -381,9 +403,9 @@
           <div class="card" style="border-color:var(--muted);">
             <div class="card-title">Getting Started - Complete &#10003;</div>
             <div class="muted">Setup is complete. Change connection settings in Settings, or restart setup if you need to begin again.</div>
-            <div class="muted">For each playbook, push the reviewed YAML to Git, then use Configure in Semaphore to review its project, inventory, variables, and task template. Studio does not start a task; existing Semaphore schedules and integrations are unaffected.</div>
+            <div class="muted">Review each playbook and use your configured Git and Semaphore services as needed, or run it with the Ansible CLI. Studio does not start a task; existing Semaphore schedules and integrations are unaffected.</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button class="btn btn-danger" onclick="document.getElementById('restartSetupModal').classList.remove('hidden')">Restart Setup</button>
+              <button class="btn btn-danger" onclick="openStartOver()">Start Over</button>
               <button class="btn" onclick="switchView('settings')">See Settings</button>
               <button class="btn" onclick="openBrandHome()">Go Back</button>
             </div>
@@ -396,12 +418,13 @@
             <div class="card-title">
               <span>1. Getting Started — Environment &amp; Automation Mode</span>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-sm btn-danger" onclick="openStartOver()">Start Over</button>
                 <button class="btn btn-sm" onclick="openWizardTutorial(false)">Tutorial / Guide</button>
                 <button class="btn btn-sm btn-primary" onclick="saveWizardConfig()">Save Config (Sections 1–5)</button>
               </div>
             </div>
             <div class="muted">Configure where Semaphore, Gitea/GitHub, and your playbooks live. Choices carry directly into Settings.</div>
-            <div class="muted">Connect both services and verify the repository and Semaphore project in Settings. After generating and pushing a playbook, review its inventory, variables, secrets, and task template in the builder. Choose Skip for Ansible CLI-only use.</div>
+            <div class="muted">Choose Semaphore and Git independently. Verify each selected service in Settings, and review playbook inventory, variables, secrets, and task templates before running.</div>
             <div class="field" style="margin-top:6px;">
               <label>Automation Mode</label>
               <select id="wizMode" onchange="syncMode(this.value, true); renderPreviewOnly();">
@@ -431,39 +454,37 @@
               <div class="card-title">2. Semaphore UI Deployment</div>
               <div class="field">
                 <label>Deployment Method</label>
-                <select id="wizSemChoice" onchange="renderWizardOutputs()">
+                <select id="wizSemChoice" onchange="markUnsaved(); renderWizardOutputs()">
                   <option value="deploy-docker">Deploy new Semaphore (Docker)</option>
                   <option value="deploy-lxc">Deploy new Semaphore (Proxmox LXC)</option>
-                  <option value="deploy-truenas">Deploy new Semaphore (TrueNAS SCALE App)</option>
+                  <option value="deploy-truenas" disabled>Deploy new Semaphore (TrueNAS SCALE App) (coming soon)</option>
                   <option value="existing">Connect to existing Semaphore</option>
                   <option value="skip">Skip — I only use Ansible CLI</option>
                 </select>
               </div>
               <div id="wizSemDetails" class="field"></div>
+              <button class="btn btn-sm hidden" id="wizardTestSemaphore" onclick="testSemaphoreConnection()">Test Semaphore</button>
             </div>
 
             <div class="card" id="wizSec3">
               <div class="card-title">3. Gitea / GitHub Repository</div>
               <div class="field">
                 <label>Git Setup</label>
-                <select id="wizGitChoice" onchange="renderWizardOutputs()">
+                <select id="wizGitChoice" onchange="markUnsaved(); renderWizardOutputs()">
                   <option value="deploy-gitea-docker">Deploy new Gitea (Docker) + create repo</option>
                   <option value="deploy-gitea-lxc">Deploy new Gitea (Proxmox LXC) + create repo</option>
-                  <option value="deploy-gitea-truenas">Deploy new Gitea (TrueNAS SCALE) + create repo</option>
+                  <option value="deploy-gitea-truenas" disabled>Deploy new Gitea (TrueNAS Apps) (coming soon)</option>
                   <option value="existing-git">Use existing Gitea or GitHub</option>
                   <option value="skip">Skip — local YAML export only</option>
                 </select>
               </div>
               <div id="wizGitDetails" class="field"></div>
+              <button class="btn btn-sm hidden" id="wizardTestGit" onclick="testGiteaConnection()">Test Git</button>
             </div>
           </div>
           <div class="card">
-            <div class="card-title">Connection and playbook handoff checklist</div>
-            <div class="muted" id="wizardHandoffGuide">Save configuration first, then test both connections and use Setup / Verify Repo and Auto-Configure in Settings as needed. Your first network scan can suggest SSH hosts for a playbook; you choose which hosts or existing Semaphore inventory to use. Configure each playbook after its Git push.</div>
-            <div id="wizardConnectionButtons" style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button class="btn btn-sm" onclick="testSemaphoreConnection()">Test Semaphore</button>
-              <button class="btn btn-sm" onclick="testGiteaConnection()">Test Git</button>
-            </div>
+            <div class="card-title">Playbook handoff checklist</div>
+            <div class="muted" id="wizardHandoffGuide">Save configuration first, then verify connections in Settings as needed. Your first network scan can suggest SSH hosts for a playbook; review its inventory and variables before running it.</div>
           </div>
 
           <div class="row" id="wizSec4">
@@ -541,7 +562,7 @@
                 <div class="field">
                   <label style="display:flex;justify-content:space-between;align-items:center;">
                     <span>API Key / Token <span class="muted" id="aiKeyStatus"></span></span>
-                    <button type="button" class="btn btn-sm" id="openWebUiKeyGuideBtn" onclick="document.getElementById('openWebUiKeyModal').classList.remove('hidden')" style="padding:2px 8px;font-size:11px;">Open WebUI Key Steps</button>
+                    <button type="button" class="btn btn-sm" id="openWebUiKeyGuideBtn" onclick="document.getElementById('openWebUiKeyModal').classList.remove('hidden')" style="padding:2px 8px;font-size:0.814815rem;">Open WebUI Key Steps</button>
                   </label>
                   <input class="input" type="password" id="setAiKey" placeholder="sk-... (or 'ollama' for direct Ollama)" oninput="markUnsaved(); invalidateAiModels()" />
                 </div>
@@ -584,7 +605,7 @@
                 <div style="display:flex;gap:6px;flex-wrap:wrap;">
                   <button class="btn btn-sm" onclick="autoConfigureExisting()">Auto-Configure</button>
                   <button class="btn btn-sm" onclick="openTokenRecoveryModal()">Recover Tokens</button>
-                  <button class="btn btn-sm" onclick="testGiteaConnection()">Test Gitea</button>
+                  <button class="btn btn-sm" onclick="testGiteaConnection()">Test Git</button>
                   <button class="btn btn-sm" onclick="testSemaphoreConnection()">Test Semaphore</button>
                 </div>
               </div>
@@ -592,7 +613,7 @@
                 <div class="field">
                   <label>Default Ansible SSH User</label>
                   <input class="input" id="setAnsibleUser" value="ansible" oninput="markUnsaved()" />
-                  <div class="muted" style="font-size:11px;margin-top:3px;">Defaults to <code>ansible</code> (automatically created with sudo &amp; your default SSH key on newly deployed LXCs).</div>
+                  <div class="muted" style="font-size:0.814815rem;margin-top:3px;">Defaults to <code>ansible</code> (automatically created with sudo &amp; your default SSH key on newly deployed LXCs).</div>
                 </div>
                 <div class="field">
                   <label>Default SSH Port</label>
@@ -627,7 +648,7 @@
                   <button class="btn btn-sm" onclick="copyDefaultPublicKey()">Copy Public Key</button>
                   <button class="btn btn-sm" onclick="openSshKeyRecoveryModal()">Recover Private Key</button>
                 </div>
-                <div class="muted" style="font-size:11px;margin-top:4px;">Stored encrypted in Playbook Studio. Anyone with access to the recovery API can retrieve this key.</div>
+                <div class="muted" style="font-size:0.814815rem;margin-top:4px;">Stored encrypted in Playbook Studio. Anyone with access to the recovery API can retrieve this key.</div>
               </div>
             </div>
 
@@ -692,7 +713,7 @@
                   <div>Installed: <strong id="studioVersion">Loading...</strong></div>
                   <div class="muted" id="studioUpdateStatus" role="status" aria-live="polite">Update status not checked.</div>
                   <button class="btn btn-sm" onclick="checkStudioUpdates()">Check for Studio Updates</button>
-                  <a href="https://gitea.dom-pr.com/NightHawk-ATL/playbook-studio/releases" target="_blank" rel="noopener noreferrer">Release notes</a>
+                  <a href="https://github.com/NightHawkATL/playbook-studio/releases" target="_blank" rel="noopener noreferrer">Release notes</a>
                   <div class="muted">Update the container from your host; Studio does not update itself.</div>
                 </div>
               </div>
@@ -703,6 +724,15 @@
                   <select id="setDensity" onchange="applyAppearance(true)">
                     <option value="comfortable">Comfortable</option>
                     <option value="compact">Compact</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="setFontScale">Font Size</label>
+                  <select id="setFontScale" onchange="applyFontScale(true)">
+                    <option value="100">Default</option>
+                    <option value="115">Larger (115%)</option>
+                    <option value="130">Large (130%)</option>
+                    <option value="145">Extra large (145%)</option>
                   </select>
                 </div>
               </div>
@@ -750,13 +780,18 @@
 </div>
 
 <div id="restartSetupModal" class="modal-backdrop hidden">
-  <div class="modal" style="border:2px solid var(--err);">
-    <div class="card-title">Restart Setup?</div>
-    <div>This removes Studio settings, stored tokens and the managed SSH key. Saved playbooks remain. External services, repositories, credentials and installed authorized keys are not deleted or revoked.</div>
-    <div class="muted">Recover the SSH key first if you will need it to access existing hosts. Studio will lose its connections until reconfigured.</div>
+  <div class="modal" style="border:2px solid var(--err);max-height:85vh;overflow:auto;">
+    <div class="card-title">Start Over?</div>
+    <div>This clears Studio settings, stored tokens, the managed SSH key, discovered hosts and remembered lint rules. Saved playbooks remain. Recover the SSH key first if you need it for existing hosts.</div>
+    <div class="muted">You may separately select verified failed deployments for removal. Running containers may be stopped and removed. Unselected services, external repositories, and installed authorized keys are not deleted; their cleanup records will be cleared.</div>
+    <div id="startOverDeploymentStatus" class="muted"></div>
+    <div id="startOverAttempts" class="muted">Checking failed deployments...</div>
+    <div id="startOverFolderPolicy" class="muted"></div>
+    <label class="check-row"><input type="checkbox" id="startOverDeleteData" /><span>Also delete verified deployment-managed data (requires a separate confirmation). Proxmox LXC removal always deletes its root disk. Existing host folders are never deleted automatically.</span></label>
+    <div id="startOverStatus" class="muted"></div>
     <div style="display:flex;gap:8px;justify-content:flex-end;">
-      <button class="btn" onclick="document.getElementById('restartSetupModal').classList.add('hidden')">Cancel</button>
-      <button class="btn btn-danger" onclick="restartSetup()">Erase Settings &amp; Restart</button>
+      <button class="btn" id="startOverCancel" onclick="document.getElementById('restartSetupModal').classList.add('hidden')">Cancel</button>
+      <button class="btn btn-danger" id="startOverConfirm" onclick="restartSetup()">Review &amp; Start Over</button>
     </div>
   </div>
 </div>
@@ -768,7 +803,7 @@
     <div id="tagManagerList"></div>
     <div style="display:flex;gap:8px;justify-content:flex-end;">
       <button class="btn" onclick="document.getElementById('tagManagerModal').classList.add('hidden')">Cancel</button>
-      <button class="btn btn-primary" onclick="saveTags()">Save Tags</button>
+      <button class="btn btn-primary" id="saveTagsBtn" onclick="saveTags()">Save Tags</button>
     </div>
   </div>
 </div>
@@ -804,11 +839,11 @@
     <div class="muted">This key is stored encrypted in Playbook Studio. Anyone with access to the recovery API can retrieve it.</div>
     <div class="field">
       <label>Public Key (add to target <code>~/.ssh/authorized_keys</code>)</label>
-      <textarea class="input" id="recPubKey" rows="2" readonly style="font-family:monospace;font-size:11px;"></textarea>
+      <textarea class="input" id="recPubKey" rows="2" readonly style="font-family:monospace;font-size:0.814815rem;"></textarea>
     </div>
     <div class="field">
       <label>Private Key (Ed25519)</label>
-      <textarea class="input" id="recPrivKey" rows="7" readonly style="font-family:monospace;font-size:11px;"></textarea>
+      <textarea class="input" id="recPrivKey" rows="7" readonly style="font-family:monospace;font-size:0.814815rem;"></textarea>
     </div>
     <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
       <button class="btn" onclick="copyRecoveredKey('recPubKey', 'Public key')">Copy Public Key</button>
@@ -876,10 +911,10 @@
     <span id="wizTourTitle">Step 1 of 6</span>
     <button class="btn btn-sm" onclick="dismissWizardTutorial()">Skip / Close</button>
   </div>
-  <div id="wizTourBody" style="font-size:12.5px;line-height:1.5;color:var(--text);"></div>
+  <div id="wizTourBody" style="font-size:0.925926rem;line-height:1.5;color:var(--text);"></div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:8px;">
     <button class="btn btn-sm" id="wizTourBack" onclick="stepWizardTour(-1)">← Back</button>
-    <span class="muted" style="font-size:11px;">Fill in the highlighted section or click Next</span>
+    <span class="muted" style="font-size:0.814815rem;">Fill in the highlighted section or click Next</span>
     <button class="btn btn-sm btn-primary" id="wizTourNext" onclick="stepWizardTour(1)">Next →</button>
   </div>
 </div>
@@ -887,7 +922,7 @@
 <div id="openWebUiKeyModal" class="modal-backdrop hidden">
   <div class="modal" style="max-width:560px;width:92%;">
     <div class="card-title">How to Get an Open WebUI API Key</div>
-    <div style="font-size:13px;line-height:1.55;display:flex;flex-direction:column;gap:8px;">
+    <div style="font-size:0.962963rem;line-height:1.55;display:flex;flex-direction:column;gap:8px;">
       <div><strong>1. Enable API Keys (Admin):</strong> In Open WebUI's admin <strong>Settings → Authentication</strong>, turn <strong>API Keys</strong> on and save.</div>
       <div><strong>2. Grant permission if needed:</strong> For a non-admin account, an administrator must enable the <strong>API Keys</strong> feature permission for its group under <strong>Settings → Groups</strong>.</div>
       <div><strong>3. Find or create a key:</strong> Click your profile icon → <strong>Settings → Profile</strong>, then click <strong>Show</strong> beside <strong>Secrets</strong>. Use a previously saved key, or select <strong>Create new secret key</strong> and copy it when shown. Later, only a partial hint is visible.</div>
@@ -901,7 +936,34 @@
   </div>
 </div>
 
-<div id="toast" class="toast hidden"></div>
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+<dialog id="confirmDialog" class="modal confirm-dialog" aria-labelledby="confirmDialogTitle" aria-describedby="confirmDialogMessage">
+  <div class="card-title" id="confirmDialogTitle">Confirm</div>
+  <div id="confirmDialogMessage" style="white-space:pre-wrap;overflow-wrap:anywhere;"></div>
+  <div id="confirmReview" class="hidden">
+    <strong>AI explanation (not independently verified)</strong>
+    <div id="confirmReviewExplanation" style="white-space:pre-wrap;overflow-wrap:anywhere;"></div>
+    <details id="confirmReviewYaml">
+      <summary>Inspect proposed YAML</summary>
+      <textarea id="confirmReviewYamlText" class="input review-yaml" readonly spellcheck="false" aria-label="Proposed playbook YAML"></textarea>
+    </details>
+  </div>
+  <form method="dialog" style="display:flex;gap:8px;justify-content:flex-end;">
+    <button class="btn" value="cancel" autofocus>Cancel</button>
+    <button class="btn btn-primary" id="confirmDialogAccept" value="confirm">Confirm</button>
+  </form>
+</dialog>
+<dialog id="styleExamplesDialog" class="modal confirm-dialog review" aria-labelledby="styleExamplesTitle">
+  <div class="card-title" id="styleExamplesTitle">Optional style examples</div>
+  <div>Choose imported playbooks for this request only. Their full YAML will be sent to your configured AI provider. Review for secrets first. Examples guide style, not behavior, and do not train the model.</div>
+  <div class="muted">Select up to 3 examples, at most 16 KiB each and 32 KiB total. Nothing is selected by default.</div>
+  <div id="styleExamplesList"></div>
+  <div id="styleExamplesError" role="alert" style="color:var(--err);"></div>
+  <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+    <button class="btn" type="button" id="styleExamplesCancel">Cancel request</button>
+    <button class="btn btn-primary" type="button" id="styleExamplesContinue">Continue</button>
+  </div>
+</dialog>
 
 <script>
 const DEFAULT_SEED = [
@@ -968,6 +1030,7 @@ let activeStep = 1;
 let rightTab = "yaml";
 let currentView = "blank";
 let pendingDeleteId = null;
+const sessionSaveStates = new Map();
 let lintTimer = null;
 let lintRequestId = 0;
 let lintFindingSession = null;
@@ -990,6 +1053,7 @@ let hostScanStatus = "";
 let networkScanInProgress = false;
 let hostScanLoading = false;
 let semaphoreSetupApproval = null;
+let styleExampleCandidates = [];
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
@@ -1001,16 +1065,77 @@ function toast(msg) {
   clearTimeout(window._toastTimer);
   window._toastTimer = setTimeout(() => el.classList.add("hidden"), 3200);
 }
+function confirmAction(message, review = null) {
+  const dialog = document.getElementById("confirmDialog");
+  if (dialog.open) return Promise.resolve(false);
+  document.getElementById("confirmDialogMessage").textContent = message;
+  document.getElementById("confirmReview").classList.toggle("hidden", !review);
+  dialog.classList.toggle("review", !!review);
+  document.getElementById("confirmReviewExplanation").textContent = review?.explanation || "The AI did not provide an explanation. Inspect the proposed YAML before applying.";
+  document.getElementById("confirmReviewYamlText").value = review?.yaml || "";
+  document.getElementById("confirmReviewYaml").open = false;
+  document.getElementById("confirmDialogAccept").textContent = review ? "Apply changes" : "Confirm";
+  dialog.returnValue = "";
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"), { once: true });
+    dialog.showModal();
+  });
+}
 function activeSession() {
   if (draftSession && activeId === draftSession.id) return draftSession;
   return sessions.find(s => s.id === activeId) || null;
 }
 
-async function apiJson(url, opts = {}) {
-  const r = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-    ...opts,
+function getStyleExampleCandidates(s) {
+  return sessions.filter(item => item.id !== s.id && item.id.startsWith("import-") && typeof item.yaml === "string" && item.yaml.trim())
+    .map(item => ({ name: item.name, path: item.path, yaml: item.yaml }));
+}
+
+function previewStyleExample(details, index) {
+  if (details.open && styleExampleCandidates[index]) details.querySelector("pre").textContent = styleExampleCandidates[index].yaml;
+}
+
+function chooseStyleExamples(candidates) {
+  const dialog = document.getElementById("styleExamplesDialog");
+  if (dialog.open) return Promise.resolve(null);
+  styleExampleCandidates = candidates;
+  const encoder = new TextEncoder();
+  document.getElementById("styleExamplesList").innerHTML = candidates.map((item, index) => `
+    <div class="field" style="margin:8px 0;">
+      <label class="check-row"><input type="checkbox" data-example-index="${index}" /> ${esc(item.name)} (${esc(item.path)}, ${encoder.encode(item.yaml).length} bytes)</label>
+      <details ontoggle="previewStyleExample(this, ${index})"><summary>Preview YAML</summary><pre class="mini"></pre></details>
+    </div>`).join("");
+  const error = document.getElementById("styleExamplesError");
+  error.textContent = "";
+  let selected = null;
+  document.getElementById("styleExamplesCancel").onclick = () => dialog.close();
+  document.getElementById("styleExamplesContinue").onclick = () => {
+    const choices = [...dialog.querySelectorAll("input[data-example-index]:checked")]
+      .map(input => candidates[Number(input.dataset.exampleIndex)].yaml);
+    const sizes = choices.map(yaml => encoder.encode(yaml).length);
+    if (choices.length > 3) { error.textContent = "Select at most 3 examples."; return; }
+    if (sizes.some(size => size > 16 * 1024)) { error.textContent = "Each example must be at most 16 KiB."; return; }
+    if (sizes.reduce((total, size) => total + size, 0) > 32 * 1024) { error.textContent = "Examples must total at most 32 KiB."; return; }
+    selected = choices;
+    dialog.close();
+  };
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => {
+      styleExampleCandidates = [];
+      document.getElementById("styleExamplesList").innerHTML = "";
+      resolve(selected);
+    }, { once: true });
+    dialog.showModal();
   });
+}
+
+async function apiJson(url, opts = {}) {
+  const { onProgress, ...requestOpts } = opts;
+  const r = await fetch(onProgress ? url + "/stream" : url, {
+    headers: { "Content-Type": "application/json", ...(requestOpts.headers || {}) },
+    ...requestOpts,
+  });
+  if (r.ok && onProgress) return readRefinementStream(r, onProgress);
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
     if (r.status === 401 && url !== "/api/auth/login") {
@@ -1027,8 +1152,42 @@ async function apiJson(url, opts = {}) {
   return data;
 }
 
+async function readRefinementStream(response, onProgress) {
+  if (!response.body || !response.headers.get("content-type")?.includes("application/x-ndjson")) {
+    throw new Error("The server returned an invalid refinement stream.");
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "", result, complete = false;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      let end;
+      while ((end = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 1);
+        if (!line) continue;
+        const event = JSON.parse(line);
+        if (event.type === "status" && ["checking", "waiting", "thinking", "receiving", "nonstream", "validating"].includes(event.phase)) onProgress(event.phase);
+        else if (event.type === "error") throw new Error(event.message || "AI refinement failed.");
+        else if (event.type === "result" && result === undefined && event.result && typeof event.result === "object") result = event.result;
+        else throw new Error("The server returned an invalid refinement event.");
+      }
+      if (done) break;
+    }
+    if (buffer.trim() || result === undefined) throw new Error("The refinement stream ended before completion.");
+    complete = true;
+    return result;
+  } finally {
+    if (!complete) await reader.cancel();
+    reader.releaseLock();
+  }
+}
+
 async function signOut() {
-  if (!confirmLeaveSettings()) return;
+  if (!await confirmLeaveSettings()) return;
+  if (!await flushPendingSessions()) return;
   try {
     await apiJson("/api/auth/logout", { method: "POST" });
     window.location.assign("/login");
@@ -1047,7 +1206,7 @@ async function initApp() {
       await apiJson("/api/sessions", { method: "POST", body: JSON.stringify(DEFAULT_SEED[0]) });
     }
     activeId = sessions[0].id;
-    switchView(s.onboarding_completed ? "studio" : "wizard");
+    await switchView(s.onboarding_completed ? "studio" : "wizard");
     renderSessions();
     renderStep();
     renderRightPane();
@@ -1062,7 +1221,7 @@ async function initApp() {
     if (err.sessionExpired) return;
     sessions = DEFAULT_SEED;
     activeId = sessions[0].id;
-    switchView("studio");
+    await switchView("studio");
     renderSessions();
     renderStep();
     renderRightPane();
@@ -1083,7 +1242,7 @@ async function loadStudioVersion() {
 
 async function checkStudioUpdates() {
   const status = document.getElementById("studioUpdateStatus");
-  status.textContent = "Checking Gitea for updates...";
+  status.textContent = "Checking GitHub for updates...";
   try {
     const data = await apiJson("/api/studio/updates");
     document.getElementById("studioVersion").textContent = data.current_version;
@@ -1110,6 +1269,8 @@ function loadSettingsToUi(s, restoreWizard = true) {
   document.getElementById("setTitle").value = s.title || "Playbook Studio";
   document.getElementById("setTheme").value = s.theme || "amber";
   document.getElementById("setDensity").value = s.density || "comfortable";
+  document.getElementById("setFontScale").value = s.font_scale ?? 100;
+  applyFontScale(false);
   document.getElementById("setAccent").value = s.accent || "#e09132";
   document.getElementById("sideMode").value = s.mode || "hold-hands";
   document.getElementById("wizMode").value = s.mode || "hold-hands";
@@ -1145,7 +1306,7 @@ function loadSettingsToUi(s, restoreWizard = true) {
   document.getElementById("notifyUserKeyStatus").textContent = s.has_notify_user_key ? "(saved ✓)" : "(not set)";
   updateNotificationFields();
   refreshSettingsChecks(s);
-  document.getElementById("editorPushGit").classList.toggle("hidden", s.wizard_state?.wizSemChoice === "skip");
+  document.getElementById("editorPushGit").classList.toggle("hidden", s.wizard_state?.wizGitChoice === "skip");
   updateNotificationSetupAlert(s);
   applyAppearance(false);
   if (s.accent && s.accent !== "#e09132") applyCustomAccent(false);
@@ -1163,18 +1324,19 @@ function loadSettingsToUi(s, restoreWizard = true) {
 }
 
 function openBrandHome() { switchView(activeSession() ? "studio" : "blank"); }
-function closeActivePlaybook() {
-  if (!confirmLeaveSettings()) return;
+async function closeActivePlaybook() {
+  if (!await confirmLeaveSettings()) return;
+  if (!await flushActiveSession()) return;
   draftSession = null;
   activeId = null;
   setLintRefineStatus("Ready to refine all current findings.");
   renderSessions();
-  switchView("blank");
+  await switchView("blank");
 }
 
-function confirmLeaveSettings() {
+async function confirmLeaveSettings() {
   if (currentView !== "settings" || !settingsDirty) return true;
-  if (!window.confirm("You have unsaved settings. Leave and discard your changes?")) return false;
+  if (!await confirmAction("You have unsaved settings. Leave and discard your changes?")) return false;
   loadSettingsToUi(cachedSettingsMeta);
   return true;
 }
@@ -1185,19 +1347,21 @@ function cancelSettings() {
 }
 
 window.addEventListener("beforeunload", event => {
-  if (settingsDirty) { event.preventDefault(); event.returnValue = ""; }
+  if (settingsDirty || [...sessionSaveStates.values()].some(state => state.revision > state.savedRevision || state.saving)) {
+    event.preventDefault(); event.returnValue = "";
+  }
 });
-window.addEventListener("popstate", event => {
+window.addEventListener("popstate", async event => {
   const destination = event.state?.studioView || "blank";
-  if (!confirmLeaveSettings()) {
+  if (!await confirmLeaveSettings()) {
     history.pushState({ studioView: currentView }, "");
     return;
   }
-  switchView(destination, false);
+  await switchView(destination, false);
 });
 
-function switchView(v, recordHistory = true) {
-  if (v !== currentView && !confirmLeaveSettings()) return false;
+async function switchView(v, recordHistory = true) {
+  if (v !== currentView && !await confirmLeaveSettings()) return false;
   if (v === "studio" && !activeSession()) v = "blank";
   if (recordHistory && v !== currentView) {
     if (!historyReady) { history.replaceState({ studioView: currentView }, ""); historyReady = true; }
@@ -1241,20 +1405,26 @@ function renderSessions() {
   el.innerHTML = sessions
     .filter(s => (!filter.value || (s.tags || []).includes(filter.value)) && (s.name.toLowerCase().includes(q) || s.category.toLowerCase().includes(q) || (s.tags || []).some(t => t.toLowerCase().includes(q))))
     .map(s => `
-      <div class="session-item ${s.id === activeId ? "active" : ""}" onclick="selectSession('${esc(s.id)}')">
+      <div class="session-item ${s.id === activeId ? "active" : ""}" onclick="selectSession(sessions[${sessions.indexOf(s)}].id)">
         <div class="session-title">
           <span class="sname">${esc(s.name)}</span>
-          <button class="btn-icon" title="Delete playbook" onclick="event.stopPropagation();openDeleteModal('${esc(s.id)}')">🗑</button>
+          <button class="btn-icon" title="Delete playbook" aria-label="Delete ${esc(s.name)}" onclick="event.stopPropagation();openDeleteModal(sessions[${sessions.indexOf(s)}].id)">🗑</button>
         </div>
         <div class="session-meta"><span>${esc(s.category)}</span><span>${s.git_pushed ? "git" : "local"}</span></div>
         ${(s.tags || []).length ? `<div class="muted">${esc(s.tags.join(", "))}</div>` : ""}
+        <div class="session-actions">
+          <button class="btn btn-sm" onclick="event.stopPropagation();editListedPlaybook(${sessions.indexOf(s)})" aria-label="Edit ${esc(s.name)}">Edit</button>
+          <button class="btn btn-sm" onclick="event.stopPropagation();openTagManager(${sessions.indexOf(s)})" aria-label="Edit tags for ${esc(s.name)}">Tags</button>
+        </div>
       </div>
     `).join("");
 }
 
-function openTagManager() {
-  document.getElementById("tagManagerList").innerHTML = sessions.map((s, i) =>
-    `<div class="field" style="margin:10px 0"><label>${esc(s.name)} (${esc(s.path)})</label><input class="input" data-tag-index="${i}" value="${esc((s.tags || []).join(", "))}" placeholder="linux, updates" /></div>`
+function openTagManager(index = null) {
+  const selected = index === null ? sessions : [sessions[index]].filter(Boolean);
+  if (index !== null && !selected.length) { toast("Playbook no longer exists."); return; }
+  document.getElementById("tagManagerList").innerHTML = selected.map(s =>
+    `<div class="field" style="margin:10px 0"><label>${esc(s.name)} (${esc(s.path)})</label><input class="input" data-tag-id="${esc(s.id)}" value="${esc((s.tags || []).join(", "))}" placeholder="linux, updates" /></div>`
   ).join("") || '<div class="muted">No saved playbooks.</div>';
   document.getElementById("tagManagerModal").classList.remove("hidden");
 }
@@ -1277,7 +1447,13 @@ async function importSelectedPlaybooks() {
   btn.disabled = true;
   try {
     const result = await apiJson("/api/git/import", { method: "POST", body: JSON.stringify({ paths }) });
-    sessions = await apiJson("/api/sessions");
+    const loaded = await apiJson("/api/sessions");
+    const current = activeSession();
+    sessions = loaded.map(item => {
+      const previous = sessions.find(session => session.id === item.id);
+      const state = sessionSaveStates.get(item.id);
+      return previous && (previous === current || state?.saving || state?.revision > state?.savedRevision) ? previous : item;
+    });
     renderSessions();
     document.getElementById("importModal").classList.add("hidden");
     toast(`Imported ${result.imported} playbook(s); ${result.skipped.length} existing path(s) skipped.`);
@@ -1286,33 +1462,53 @@ async function importSelectedPlaybooks() {
 }
 
 async function saveTags() {
+  const button = document.getElementById("saveTagsBtn");
+  button.disabled = true;
   try {
-    for (const input of document.querySelectorAll("[data-tag-index]")) {
-      const session = sessions[Number(input.dataset.tagIndex)];
+    for (const input of document.querySelectorAll("[data-tag-id]")) {
+      const session = sessions.find(item => item.id === input.dataset.tagId);
+      if (!session) throw new Error("A playbook no longer exists; reopen the tag editor.");
       const tags = [...new Set(input.value.split(",").map(t => t.trim()).filter(Boolean))];
-      await apiJson("/api/sessions", { method: "POST", body: JSON.stringify({ ...session, tags }) });
-      session.tags = tags;
+      const result = await apiJson(`/api/sessions/${encodeURIComponent(session.id)}/tags`, {
+        method: "PATCH", body: JSON.stringify({ tags })
+      });
+      if (!sessions.includes(session)) throw new Error("A playbook no longer exists; reopen the tag editor.");
+      session.tags = result.tags;
+      markSessionChanged(session);
     }
     renderSessions();
     document.getElementById("tagManagerModal").classList.add("hidden");
     toast("Tags saved.");
   } catch (e) { renderSessions(); toast("Some tags may not have saved: " + e.message); }
+  finally { button.disabled = false; }
 }
 
-function selectSession(id) {
-  if (!confirmLeaveSettings()) return;
+async function selectSession(id) {
+  if (!await confirmLeaveSettings()) return false;
+  if (!sessions.some(s => s.id === id)) { toast("Playbook no longer exists."); return false; }
+  if (!await flushActiveSession()) return false;
   draftSession = null;
   activeId = id;
+  updateSessionSaveStatus();
   setLintRefineStatus("Ready to refine all current findings.");
-  switchView("studio");
+  await switchView("studio");
   renderSessions();
   renderStep();
   renderRightPane();
   renderChat();
+  return true;
 }
 
-function newPlaybook() {
-  if (!confirmLeaveSettings()) return;
+async function editListedPlaybook(index) {
+  const session = sessions[index];
+  if (!session || !await selectSession(session.id)) return;
+  setRightTab("yaml");
+  document.getElementById("yamlEditor").focus();
+}
+
+async function newPlaybook() {
+  if (!await confirmLeaveSettings()) return;
+  if (!await flushActiveSession()) return;
   setLintRefineStatus("Ready to refine all current findings.");
   const id = "pb-" + Date.now();
   draftSession = {
@@ -1325,32 +1521,108 @@ function newPlaybook() {
     detected_hosts: [],
     customFileEdited: false,
     specifics: { reachability: true, nonInteractive: true, autoReboot: false, firmwareCheck: false, behindCloudflare: false, summaryNotify: true },
-    chat: [{ role: "ai", text: "Describe your playbook in Step 1. Nothing is saved to the sidebar until you save or generate." }],
+    chat: [{ role: "ai", text: "Describe your playbook in Step 1. Changes are saved automatically." }],
     yaml: "---\n- name: Check host reachability\n  hosts: all\n  gather_facts: false\n  tasks:\n    - name: Reachability check block\n      block:\n        - name: Wait up to 10s for SSH connection\n          ansible.builtin.wait_for_connection:\n            timeout: 10\n          check_mode: false\n",
     git_pushed: false
   };
   activeId = id;
+  updateSessionSaveStatus();
   setStep(1);
-  switchView("studio");
+  await switchView("studio");
   renderSessions();
   renderStep();
   renderRightPane();
   renderChat();
 }
 
+function sessionSaveState(s) {
+  if (!sessionSaveStates.has(s.id)) sessionSaveStates.set(s.id, { session: s, revision: 0, savedRevision: 0, timer: null, saving: null, error: "", deleting: false });
+  const state = sessionSaveStates.get(s.id);
+  state.session = s;
+  return state;
+}
+
+function updateSessionSaveStatus() {
+  const s = activeSession();
+  const state = s && sessionSaveStates.get(s.id);
+  const status = document.getElementById("sessionSaveStatus");
+  status.textContent = state?.error ? "Autosave failed: " + state.error + ". Use Save Session to retry."
+    : state?.saving ? "Saving session..."
+    : state && state.revision > state.savedRevision ? "Changes waiting to save..."
+    : "Changes save automatically.";
+  status.dataset.state = state?.error ? "error" : "";
+}
+
+function markSessionChanged(s) {
+  if (!s) return;
+  const state = sessionSaveState(s);
+  if (state.deleting) return;
+  state.revision++;
+  state.error = "";
+  if (state.timer === null) state.timer = setTimeout(() => { state.timer = null; flushSessionSave(s); }, 1000);
+  if (activeSession() === s) updateSessionSaveStatus();
+}
+
+async function flushSessionSave(s) {
+  const state = sessionSaveState(s);
+  if (state.deleting) return false;
+  if (state.saving) return state.saving;
+  if (state.savedRevision >= state.revision) return true;
+  state.saving = Promise.resolve().then(async () => {
+    try {
+      while (state.savedRevision < state.revision) {
+        const revision = state.revision;
+        await apiJson("/api/sessions", { method: "POST", body: JSON.stringify(s) });
+        state.savedRevision = revision;
+        state.error = "";
+        if (!sessions.some(item => item.id === s.id)) sessions.unshift(s);
+        if (draftSession && s.id === draftSession.id) draftSession = null;
+        renderSessions();
+      }
+      return true;
+    } catch (e) {
+      state.error = e.message;
+      toast("Session save failed: " + e.message);
+      return false;
+    } finally {
+      state.saving = null;
+      if (activeSession() === s) updateSessionSaveStatus();
+    }
+  });
+  if (activeSession() === s) updateSessionSaveStatus();
+  return state.saving;
+}
+
 async function saveCurrentSession(showToast = false, s = activeSession()) {
   if (!s) return false;
-  try {
-    await apiJson("/api/sessions", { method: "POST", body: JSON.stringify(s) });
-    if (!sessions.some(item => item.id === s.id)) sessions.unshift(s);
-    if (draftSession && s.id === draftSession.id) draftSession = null;
-    renderSessions();
-    if (showToast) toast("Playbook session saved.");
-    return true;
-  } catch (e) {
-    toast("Save failed: " + e.message);
-    return false;
+  const state = sessionSaveState(s);
+  if (state.deleting) return false;
+  clearTimeout(state.timer);
+  state.timer = null;
+  state.revision++;
+  const saved = await flushSessionSave(s);
+  if (saved && showToast) toast("Playbook session saved.");
+  return saved;
+}
+
+async function flushActiveSession() {
+  const s = activeSession();
+  const state = s && sessionSaveStates.get(s.id);
+  if (!state || (state.revision <= state.savedRevision && !state.saving)) return true;
+  clearTimeout(state.timer);
+  state.timer = null;
+  return flushSessionSave(s);
+}
+
+async function flushPendingSessions() {
+  for (const state of sessionSaveStates.values()) {
+    if (state.deleting) { toast("Wait for playbook deletion to finish before signing out."); return false; }
+    if (state.revision <= state.savedRevision && !state.saving) continue;
+    clearTimeout(state.timer);
+    state.timer = null;
+    if (!await flushSessionSave(state.session)) return false;
   }
+  return true;
 }
 
 function openDeleteModal(id) {
@@ -1370,15 +1642,44 @@ function closeDeleteModal() {
 async function confirmDelete(deleteGit) {
   if (!pendingDeleteId) return;
   const id = pendingDeleteId;
+  const session = sessions.find(item => item.id === id);
+  if (!session) { toast("Playbook no longer exists."); closeDeleteModal(); return; }
+  const repo = cachedSettingsMeta.git_repo_url || "";
+  const branch = cachedSettingsMeta.git_branch || "main";
+  const path = session.path;
+  if (deleteGit) {
+    if (!session.git_pushed) { toast("This playbook has not been pushed to Git."); return; }
+    if (!await confirmAction(`Permanently delete "${path}" from the configured Git repository and delete the local playbook?\n\nRepository: ${repo || "(not configured)"}\nBranch: ${branch}\n\nThis creates a Git commit. Continue?`)) return;
+    if (pendingDeleteId !== id || !sessions.includes(session) || session.path !== path ||
+        (cachedSettingsMeta.git_repo_url || "") !== repo || (cachedSettingsMeta.git_branch || "main") !== branch) {
+      toast("Playbook or Git settings changed. Review the deletion again.");
+      return;
+    }
+  }
   if (generationSessionId === id) stopGeneration();
   closeDeleteModal();
+  const saveState = sessionSaveState(session);
+  saveState.deleting = true;
+  clearTimeout(saveState.timer);
+  saveState.timer = null;
+  if (saveState.saving) await saveState.saving;
   try {
-    await apiJson(`/api/sessions/${encodeURIComponent(id)}?delete_git=${deleteGit}`, { method: "DELETE" });
+    const params = new URLSearchParams({ delete_git: String(deleteGit) });
+    if (deleteGit) {
+      params.set("expected_path", path);
+      params.set("expected_repo", repo);
+      params.set("expected_branch", branch);
+    }
+    const result = await apiJson(`/api/sessions/${encodeURIComponent(id)}?${params}`, { method: "DELETE" });
+    if (deleteGit && !result.git_deleted) throw new Error("Git deletion was not confirmed; refresh the playbook list.");
     sessions = sessions.filter(x => x.id !== id);
-    if (activeId === id) { activeId = null; switchView("blank"); }
+    sessionSaveStates.delete(id);
+    if (activeId === id) { activeId = null; await switchView("blank"); }
     renderSessions();
     toast(deleteGit ? "Deleted locally and from Git." : "Deleted locally.");
   } catch (e) {
+    saveState.deleting = false;
+    if (saveState.revision > saveState.savedRevision) markSessionChanged(session);
     toast("Delete failed: " + e.message);
   }
 }
@@ -1427,6 +1728,7 @@ function onIdeaInput(val) {
   renderDetectedHostInputs();
   document.querySelectorAll(".starter-chip").forEach(chip => { chip.disabled = !!val.trim(); });
   if (rightTab === "setup") renderRightPane();
+  markSessionChanged(s);
 }
 
 function renderDetectedHostInputs() {
@@ -1517,18 +1819,18 @@ async function openNetworkHosts() {
   }
 }
 
-function closeNetworkHosts() {
-  if (networkHostUpdateInProgress || !confirmDiscardNetworkHostEdits()) return;
+async function closeNetworkHosts() {
+  if (networkHostUpdateInProgress || !await confirmDiscardNetworkHostEdits()) return;
   document.getElementById("networkHostsModal").classList.add("hidden");
   document.getElementById("manageHostsBtn").focus();
 }
 
-function confirmDiscardNetworkHostEdits() {
+async function confirmDiscardNetworkHostEdits() {
   const host = savedNetworkHosts[editingNetworkHost];
   if (!host) return true;
   const changed = document.getElementById("networkHostName").value !== (host.name || "") ||
     document.getElementById("networkHostNotes").value !== (host.notes || "");
-  return !changed || window.confirm("Discard unsaved host edits?");
+  return !changed || await confirmAction("Discard unsaved host edits?");
 }
 
 function renderNetworkHosts() {
@@ -1548,8 +1850,8 @@ function renderNetworkHosts() {
     </div>`).join("") : '<div class="muted">No saved hosts. Scan a subnet to discover hosts.</div>';
 }
 
-function editNetworkHost(index) {
-  if (networkHostUpdateInProgress || !confirmDiscardNetworkHostEdits()) return;
+async function editNetworkHost(index) {
+  if (networkHostUpdateInProgress || !await confirmDiscardNetworkHostEdits()) return;
   editingNetworkHost = index;
   renderNetworkHosts();
 }
@@ -1575,7 +1877,11 @@ async function saveNetworkHost(index) {
 
 async function deleteNetworkHost(index) {
   const host = savedNetworkHosts[index];
-  if (!host || networkHostUpdateInProgress || !confirmDiscardNetworkHostEdits() || !window.confirm(`Remove ${host.name || host.ip} from saved hosts?`)) return;
+  if (!host || networkHostUpdateInProgress || !await confirmDiscardNetworkHostEdits() || !await confirmAction(`Remove ${host.name || host.ip} from saved hosts?`)) return;
+  if (networkHostUpdateInProgress || savedNetworkHosts[index] !== host) {
+    toast("Host list changed; review it before removing a host.");
+    return;
+  }
   networkHostUpdateInProgress = true;
   networkHostRevision++;
   const status = document.getElementById("networkHostsStatus");
@@ -1644,15 +1950,17 @@ function addScannedHost(index) {
     return;
   }
   s.detected_hosts.push({ name: host.ip, ip: host.ip });
+  markSessionChanged(s);
   renderDetectedHostInputs();
   if (rightTab === "setup") renderRightPane();
 }
-function addHost() { activeSession().detected_hosts.push({ name: "", ip: "" }); renderDetectedHostInputs(); }
-function removeHost(idx) { activeSession().detected_hosts.splice(idx, 1); renderDetectedHostInputs(); if (rightTab === "setup") renderRightPane(); }
+function addHost() { const s = activeSession(); s.detected_hosts.push({ name: "", ip: "" }); markSessionChanged(s); renderDetectedHostInputs(); }
+function removeHost(idx) { const s = activeSession(); s.detected_hosts.splice(idx, 1); markSessionChanged(s); renderDetectedHostInputs(); if (rightTab === "setup") renderRightPane(); }
 function updateHostEntry(idx, key, val) {
   const s = activeSession();
   if (!s?.detected_hosts[idx]) return;
   s.detected_hosts[idx][key] = val;
+  markSessionChanged(s);
   if (rightTab === "setup") renderRightPane();
 }
 
@@ -1662,6 +1970,7 @@ function renderStep() {
   const el = document.getElementById("stepContent");
   const mode = document.getElementById("sideMode").value;
   const cliOnly = cachedSettingsMeta.wizard_state?.wizSemChoice === "skip";
+  const gitEnabled = cachedSettingsMeta.wizard_state?.wizGitChoice !== "skip";
 
   if (activeStep === 1) {
     el.innerHTML = `
@@ -1707,6 +2016,7 @@ function renderStep() {
         <label class="check-row"><input type="checkbox" ${sp.autoReboot ? "checked" : ""} onchange="toggleSpec('autoReboot', this.checked)" /> Auto-reboot hosts when required (keep Proxmox hypervisors manual) <span class="tip" title="Reboots VMs/containers automatically while leaving hypervisors manual.">?</span></label>
         <label class="check-row"><input type="checkbox" ${sp.behindCloudflare ? "checked" : ""} onchange="toggleSpec('behindCloudflare', this.checked)" /> Endpoint behind Cloudflare Tunnel <span class="tip" title="Adds custom User-Agent header so Cloudflare does not block Python requests with 403.">?</span></label>
         <label class="check-row"><input type="checkbox" ${sp.summaryNotify ? "checked" : ""} onchange="toggleSpec('summaryNotify', this.checked)" /> Send single combined notification summary <span class="tip" title="Posts one combined summary card from localhost instead of one alert per host.">?</span></label>
+        <div class="muted">Generate sends the current YAML to your configured AI provider. Review it for sensitive information first.</div>
         <div id="generationError" role="alert" class="hidden" style="color:var(--err);margin:10px 0;"></div>
         <details id="generationResponseBox" class="hidden">
           <summary>Show AI response</summary>
@@ -1725,7 +2035,7 @@ function renderStep() {
       <div class="card">
         <div class="card-title">Step 3 — ${cliOnly ? "Ansible CLI" : "Ansible / Semaphore"} Setup <span class="badge b-warn">${esc(modeLabel)}</span></div>
         <div class="muted">${esc(s.prerequisites || (cliOnly ? "Prepare an inventory and any variables required by the playbook." : "Ensure your Variable Group, Key Store, and Inventory include the required SSH user and tokens."))}</div>
-        <div class="muted">${cliOnly ? "Review the playbook's variable names and prepare your CLI inventory." : `Review the playbook's actual variable names and inventory. After pushing to Git, ${mode === "tell-me" ? "configure these in Semaphore manually" : "use Configure in Semaphore to review the setup"}.`}</div>
+        <div class="muted">${cliOnly ? "Review the playbook's variable names and prepare your CLI inventory." : !gitEnabled ? "Review the playbook's variable names and inventory. Configure Git before using the Semaphore handoff." : `Review the playbook's actual variable names and inventory. After pushing to Git, ${mode === "tell-me" ? "configure these in Semaphore manually" : "use Configure in Semaphore to review the setup"}.`}</div>
         ${mode === "hold-hands" && !cliOnly ? `<div style="display:flex;gap:8px;"><button class="btn btn-sm" onclick="testSemaphoreConnection()">Test Semaphore Connection</button></div>` : ""}
         <div style="display:flex;justify-content:space-between;">
           <button class="btn" onclick="setStep(2)">← Back</button>
@@ -1736,12 +2046,12 @@ function renderStep() {
     el.innerHTML = `
       <div class="card">
         <div class="card-title">Step 4 — Review, Lint &amp; Push</div>
-        <div class="muted">Inspect the YAML and Guardrail Lint panel on the right, then ${cliOnly ? "download the playbook" : "push to Git or download"}.</div>
+        <div class="muted">Inspect the YAML and Guardrail Lint panel on the right, then ${gitEnabled ? "push to Git or download" : "download the playbook"}.</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          ${cliOnly ? "" : `<button class="btn btn-primary" onclick="pushToGit()">Push ${esc(s.path)} to Git</button>`}
+          ${gitEnabled ? `<button class="btn btn-primary" onclick="pushToGit()">Push ${esc(s.path)} to Git</button>` : ""}
           <button class="btn" onclick="downloadYaml()">Download .yml</button>
         </div>
-        ${cliOnly ? `<div class="muted">Use your CLI inventory and review the playbook before running <code>ansible-playbook -i &lt;inventory&gt; &lt;downloaded-playbook.yml&gt;</code>.</div>` : `
+        ${cliOnly ? `<div class="muted">Use your CLI inventory and review the playbook before running <code>ansible-playbook -i &lt;inventory&gt; &lt;downloaded-playbook.yml&gt;</code>.</div>` : !gitEnabled ? `<div class="muted">Git setup is skipped. Configure a Git repository before using the Semaphore handoff.</div>` : `
         ${(mode === "do-it-all" || document.getElementById("setShowNextSteps").checked) ? `<div class="card">
           <div class="card-title">Next Steps</div>
           <div>Review and lint the YAML and inventory. Push the playbook to the configured Git branch before running it in Semaphore, or download it for the Ansible CLI.</div>
@@ -1780,6 +2090,7 @@ async function generatePlaybookAi() {
   const error = document.getElementById("generationError");
   const responseBox = document.getElementById("generationResponseBox");
   const responseText = document.getElementById("generationResponse");
+  const yaml = s.yaml;
   error.classList.add("hidden");
   error.textContent = "";
   responseBox.classList.add("hidden");
@@ -1790,16 +2101,34 @@ async function generatePlaybookAi() {
   stop.classList.remove("hidden");
   topStop.classList.remove("hidden");
   try {
+    let styleExamples = [];
+    const candidates = getStyleExampleCandidates(s);
+    if (candidates.length) {
+      btn.textContent = "Select examples...";
+      stop.classList.add("hidden");
+      topStop.classList.add("hidden");
+      styleExamples = await chooseStyleExamples(candidates);
+      if (styleExamples === null) return;
+      if (controller.signal.aborted || activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed; generation was not started."); return; }
+      btn.textContent = "Generating...";
+      stop.classList.remove("hidden");
+      topStop.classList.remove("hidden");
+    }
     const res = await apiJson("/api/ai/generate-playbook", {
       method: "POST",
       signal: controller.signal,
       body: JSON.stringify({
         idea: s.idea, target: s.target, path: s.path,
-        specifics: s.specifics, detected_hosts: s.detected_hosts || []
+        specifics: s.specifics, detected_hosts: s.detected_hosts || [], current_yaml: yaml, style_examples: styleExamples
       })
     });
     if (controller.signal.aborted) return;
     if (typeof res.yaml !== "string" || !res.yaml.trim()) throw new Error("AI response did not contain playbook YAML.");
+    if (activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed; generation was not applied."); return; }
+    stop.classList.add("hidden");
+    topStop.classList.add("hidden");
+    if (!await confirmAction("Review the proposed playbook before replacing the current YAML. The explanation may omit changes; inspect the YAML before applying.", { explanation: res.summary, yaml: res.yaml })) return;
+    if (controller.signal.aborted || activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed or generation stopped; generation was not applied."); return; }
     s.yaml = res.yaml;
     if (res.prerequisites) s.prerequisites = res.prerequisites;
     s.chat.push({ role: "ai", text: res.summary || "Generated playbook from Step 1 & Step 2." });
@@ -1841,6 +2170,7 @@ function updatePlaybookLocation(field, value) {
   }
   document.getElementById("activePathLabel").textContent = s.path;
   if (rightTab === "setup") renderRightPane();
+  markSessionChanged(s);
 }
 
 function updateField(k, v) {
@@ -1849,8 +2179,9 @@ function updateField(k, v) {
   s[k] = v;
   document.getElementById("activePathLabel").textContent = s.path;
   if (rightTab === "setup") renderRightPane();
+  markSessionChanged(s);
 }
-function toggleSpec(k, v) { activeSession().specifics[k] = v; }
+function toggleSpec(k, v) { const s = activeSession(); s.specifics[k] = v; markSessionChanged(s); }
 function selectInventoryGroup(value) {
   if (value === "__new__") {
     const name = window.prompt("New inventory group name (letters, numbers, and underscores):");
@@ -1884,15 +2215,18 @@ function renderRightPane() {
 }
 
 function onYamlEdit() {
-  if (rightTab !== "yaml" || !activeSession()) return;
-  activeSession().yaml = document.getElementById("yamlEditor").value;
+  const s = activeSession();
+  if (rightTab !== "yaml" || !s) return;
+  s.yaml = document.getElementById("yamlEditor").value;
+  markSessionChanged(s);
   clearTimeout(lintTimer);
-  lintTimer = setTimeout(() => lintYamlServer(activeSession().yaml), 400);
+  lintTimer = setTimeout(() => { if (activeSession() === s) lintYamlServer(s.yaml); }, 400);
 }
 
 async function lintYamlServer(yaml) {
   const session = activeSession();
   const requestId = ++lintRequestId;
+  document.getElementById("lintChecking").classList.remove("hidden");
   try {
     const res = await apiJson("/api/lint", { method: "POST", body: JSON.stringify({ yaml }) });
     if (requestId !== lintRequestId || activeSession() !== session || session?.yaml !== yaml) return;
@@ -1900,6 +2234,8 @@ async function lintYamlServer(yaml) {
   } catch {
     if (requestId !== lintRequestId || activeSession() !== session || session?.yaml !== yaml) return;
     renderLintFindings([{ level: "warn", message: "Backend linter offline — start FastAPI server for full ansible-lint." }]);
+  } finally {
+    if (requestId === lintRequestId) document.getElementById("lintChecking").classList.add("hidden");
   }
 }
 
@@ -1976,22 +2312,36 @@ async function sendChat() {
   const yaml = s.yaml;
   const history = s.chat.filter(m => m.role === "user" || m.role === "ai")
     .map(m => ({ role: m.role === "ai" ? "assistant" : "user", content: m.text }));
-  s.chat.push({ role: "user", text: txt });
-  inp.value = "";
-  renderChat();
-  setRefining(true, "chat");
+  let chatChanged = false;
+  setRefining(true);
   try {
+    let styleExamples = [];
+    const candidates = getStyleExampleCandidates(s);
+    if (candidates.length) {
+      styleExamples = await chooseStyleExamples(candidates);
+      if (styleExamples === null) return;
+      if (activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed; refinement was not started."); return; }
+    }
+    s.chat.push({ role: "user", text: txt });
+    chatChanged = true;
+    markSessionChanged(s);
+    inp.value = "";
+    renderChat();
+    setRefineProgress("chat");
+    setAiRefineStatus("chat", "waiting");
     const res = await apiJson("/api/ai/chat", {
       method: "POST",
-      body: JSON.stringify({ yaml, history, message: txt })
+      body: JSON.stringify({ yaml, history, message: txt, style_examples: styleExamples }),
+      onProgress: phase => setAiRefineStatus("chat", phase),
     });
     setRefineProgress("");
     if (typeof res.yaml !== "string" || !res.yaml.trim()) throw new Error("AI response did not contain playbook YAML.");
     if (activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed; refinement was not applied."); return; }
-    if (!window.confirm("AI refinement is ready. Update the playbook YAML?")) {
+    if (!await confirmAction("Review the proposed refinement before replacing the current YAML. The explanation may omit changes; inspect the YAML before applying.", { explanation: res.reply, yaml: res.yaml })) {
       s.chat.push({ role: "ai", text: "Refinement was not applied." });
       return;
     }
+    if (activeSession() !== s || s.yaml !== yaml) { toast("Playbook changed; refinement was not applied."); return; }
     s.yaml = res.yaml;
     renderRightPane();
     s.chat.push({ role: "ai", text: res.reply || "Updated playbook." });
@@ -1999,12 +2349,14 @@ async function sendChat() {
   } catch (e) {
     s.chat.push({ role: "ai", text: "Error: " + e.message });
   } finally {
+    if (chatChanged && (draftSession === s || sessions.includes(s))) markSessionChanged(s);
     setRefining(false);
     renderChat();
   }
 }
 
 function setRefineProgress(source) {
+  document.getElementById("chatRefineStatus").classList.toggle("hidden", source !== "chat");
   document.getElementById("chatRefineProgress").classList.toggle("hidden", source !== "chat");
   document.getElementById("lintRefineProgress").classList.toggle("hidden", source !== "lint");
 }
@@ -2021,20 +2373,51 @@ function setLintRefineStatus(message, state = "") {
   status.dataset.state = state;
 }
 
+function setAiRefineStatus(source, phase) {
+  const messages = {
+    preparing: "Preparing refinement.",
+    checking: "Checking lint findings.",
+    waiting: "Waiting for the AI provider. This may take a few minutes.",
+    thinking: "The provider reports that the model is thinking.",
+    receiving: "Receiving output from the AI provider.",
+    nonstream: "Live status is unavailable; using a standard response.",
+    validating: "Checking the AI response and lint findings.",
+  };
+  if (source === "chat") document.getElementById("chatRefineStatus").textContent = messages[phase];
+  else setLintRefineStatus(messages[phase], "busy");
+}
+
 async function refineLintFindings() {
   const s = activeSession();
   if (!s || document.getElementById("refineLintBtn").disabled) return;
   if (generationController) { toast("Wait for generation to finish."); return; }
   const yaml = s.yaml;
   const btn = document.getElementById("refineLintBtn");
-  setRefining(true, "lint");
+  setRefining(true);
   btn.textContent = "Refining…";
   btn.ariaBusy = "true";
-  setLintRefineStatus("Checking findings and waiting for the AI. This may take a few minutes.", "busy");
   try {
+    let styleExamples = [];
+    const candidates = getStyleExampleCandidates(s);
+    if (candidates.length) {
+      setLintRefineStatus("Choose optional style examples before refinement.", "busy");
+      styleExamples = await chooseStyleExamples(candidates);
+      if (styleExamples === null) {
+        setLintRefineStatus("Refinement cancelled before sending.");
+        return;
+      }
+      if (activeSession() !== s || s.yaml !== yaml) {
+        setLintRefineStatus("Playbook changed; refinement was not started.", "error");
+        toast("Playbook changed; refinement was not started.");
+        return;
+      }
+    }
+    setRefineProgress("lint");
+    setAiRefineStatus("lint", "preparing");
     const res = await apiJson("/api/ai/refine-lint", {
       method: "POST",
-      body: JSON.stringify({ yaml }),
+      body: JSON.stringify({ yaml, style_examples: styleExamples }),
+      onProgress: phase => setAiRefineStatus("lint", phase),
     });
     setRefineProgress("");
     if (activeSession() !== s || s.yaml !== yaml) {
@@ -2043,8 +2426,13 @@ async function refineLintFindings() {
       return;
     }
     setLintRefineStatus("AI refinement is ready. Confirm whether to update the playbook YAML.");
-    if (!window.confirm("AI refinement is ready. Update the playbook YAML?")) {
+    if (!await confirmAction("Review the proposed refinement before replacing the current YAML. The explanation may omit changes; inspect the YAML before applying.", { explanation: res.reply, yaml: res.yaml })) {
       setLintRefineStatus("Refinement not applied. The playbook and remembered rules are unchanged.");
+      return;
+    }
+    if (activeSession() !== s || s.yaml !== yaml) {
+      setLintRefineStatus("Playbook changed; refinement was not applied.", "error");
+      toast("Playbook changed; refinement was not applied.");
       return;
     }
     s.yaml = res.yaml;
@@ -2065,7 +2453,11 @@ async function refineLintFindings() {
       toast("Playbook changed; no lint rules were remembered.");
       return;
     }
-    if (res.resolved_rules.length && window.confirm("Remember these resolved lint rules for future AI prompts?\n\n" + res.resolved_rules.join("\n") + "\n\nOnly rule identifiers will be stored.")) {
+    if (res.resolved_rules.length && await confirmAction("Remember these resolved lint rules for future AI prompts?\n\n" + res.resolved_rules.join("\n") + "\n\nOnly rule identifiers will be stored.")) {
+      if (activeSession() !== s || s.yaml !== res.yaml) {
+        setLintRefineStatus("Playbook changed; no lint rules were remembered.", "error");
+        return;
+      }
       try {
         await apiJson("/api/ai/lint-lessons", { method: "POST", body: JSON.stringify({ rules: res.resolved_rules }) });
         await loadLintLessons();
@@ -2105,7 +2497,7 @@ async function loadLintLessons() {
 }
 
 async function clearLintLessons() {
-  if (!window.confirm("Clear all remembered lint rules?")) return;
+  if (!await confirmAction("Clear all remembered lint rules?")) return;
   try {
     await apiJson("/api/ai/lint-lessons", { method: "DELETE" });
     await loadLintLessons();
@@ -2224,14 +2616,131 @@ async function applySemaphoreSetup() {
   } catch (e) { review.textContent = "Semaphore setup failed: " + e.message; }
 }
 
+const wizardSectionDrafts = { semaphore: {}, git: {}, playbooks: {} };
+
+function rememberWizardSection(element, drafts) {
+  const choice = element.dataset.renderedChoice;
+  if (!choice) return;
+  const draft = drafts[choice] || {};
+  element.querySelectorAll("input[id], select[id], textarea[id]").forEach(input => {
+    draft[input.id] = input.type === "checkbox" ? input.checked : input.value;
+  });
+  drafts[choice] = draft;
+}
+
+function restoreWizardSection(element, drafts, choice) {
+  element.dataset.renderedChoice = choice;
+  const draft = drafts[choice] || {};
+  element.querySelectorAll("input[id], select[id], textarea[id]").forEach(input => {
+    if (!(input.id in draft)) return;
+    if (input.type === "checkbox") input.checked = draft[input.id];
+    else input.value = draft[input.id];
+  });
+}
+
+function syncWizardCredentials() {
+  const gitToken = document.getElementById("wizGitToken");
+  const semToken = document.getElementById("wizSemToken");
+  if (gitToken) document.getElementById("setGitToken").value = gitToken.value;
+  if (semToken) document.getElementById("setSemToken").value = semToken.value;
+  markUnsaved();
+}
+
+function clearWizardCredentialDrafts() {
+  for (const [drafts, id] of [[wizardSectionDrafts.git, "wizGitToken"], [wizardSectionDrafts.semaphore, "wizSemToken"]]) {
+    for (const draft of Object.values(drafts)) delete draft[id];
+    const input = document.getElementById(id);
+    if (input) input.value = "";
+  }
+}
+
+function truenasFields(app) {
+  const isSem = app === "semaphore";
+  const pfx = isSem ? "wizSem" : "wizGit";
+  const name = isSem ? "Semaphore" : "Gitea";
+  return `
+    <input type="hidden" id="${pfx}Target" />
+    <div class="field"><label for="${pfx}TrueNASUrl">TrueNAS HTTPS URL</label>
+      <input class="input" id="${pfx}TrueNASUrl" placeholder="https://nas.example.com" oninput="syncTrueNASHost('${app}')" /></div>
+    <div class="row">
+      <div class="field"><label for="${pfx}TrueNASUser">API key user</label><input class="input" id="${pfx}TrueNASUser" value="truenas_admin" oninput="markUnsaved()" /></div>
+      <div class="field"><label for="${pfx}TrueNASKey">TrueNAS API key</label><input class="input" type="password" id="${pfx}TrueNASKey" autocomplete="off" placeholder="Enter key or use saved key" /></div>
+    </div>
+    <div class="muted">Use a trusted HTTPS certificate and an API key with Apps, catalog, pool, disk, dataset and filesystem read access. Creating Gitea directories in Do It All For Me also requires filesystem write access. Keys are encrypted after authentication.</div>
+    <div class="field"><label for="${pfx}StoragePath">${name} existing storage path on TrueNAS</label>
+      <input class="input" id="${pfx}StoragePath" placeholder="/mnt/pool/apps/${app}" oninput="markUnsaved(); renderPreviewOnly()" />
+      <div class="muted">${isSem ? "Choose an existing empty directory writable by Semaphore." : "Choose an existing parent directory. In Do It All For Me, Studio creates missing config, data and postgres directories; in guided modes, create them first. Existing directories must be empty. Ensure each is writable by its container user."} Studio does not change existing ownership or ACLs.</div>
+      <button class="btn btn-sm" onclick="discoverTrueNASStorage('${app}')">Discover datasets</button>
+      <select id="${pfx}TrueNASDatasets" onchange="selectTrueNASStorage('${app}')"><option value="">Select a discovered dataset</option></select>
+      <div class="muted" id="${pfx}TrueNASStatus"></div>
+    </div>`;
+}
+
+function syncTrueNASHost(app) {
+  const pfx = app === "semaphore" ? "wizSem" : "wizGit";
+  const input = document.getElementById(pfx + "TrueNASUrl").value.trim();
+  let host = "";
+  try { host = new URL(input).hostname; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+  document.getElementById(pfx + "Target").value = host;
+  markUnsaved();
+  syncHostsFromWizard();
+  renderPreviewOnly();
+}
+
+function clearTrueNASKeyDraft(app) {
+  const isSem = app === "semaphore";
+  const id = isSem ? "wizSemTrueNASKey" : "wizGitTrueNASKey";
+  const drafts = isSem ? wizardSectionDrafts.semaphore : wizardSectionDrafts.git;
+  for (const draft of Object.values(drafts)) delete draft[id];
+  const input = document.getElementById(id);
+  if (input) input.value = "";
+}
+
+async function discoverTrueNASStorage(app) {
+  const pfx = app === "semaphore" ? "wizSem" : "wizGit";
+  const status = document.getElementById(pfx + "TrueNASStatus");
+  status.textContent = "Reading TrueNAS storage...";
+  try {
+    const result = await apiJson("/api/truenas/storage", {
+      method: "POST",
+      body: JSON.stringify({
+        app, url: document.getElementById(pfx + "TrueNASUrl").value.trim(),
+        username: document.getElementById(pfx + "TrueNASUser").value.trim(),
+        api_key: document.getElementById(pfx + "TrueNASKey").value,
+      }),
+    });
+    clearTrueNASKeyDraft(app);
+    const list = document.getElementById(pfx + "TrueNASDatasets");
+    list.innerHTML = '<option value="">Select a discovered dataset</option>' + result.candidates.map(item =>
+      `<option value="${esc(item.path)}">${esc(item.path)} (${esc(item.media)}, ${esc(item.status || "unknown")})</option>`).join("");
+    status.textContent = result.candidates.length ? "Select a dataset or enter an existing path. Disk type may be unknown." : "No available datasets found.";
+  } catch (e) { status.textContent = "Storage discovery failed: " + e.message; }
+}
+
+function selectTrueNASStorage(app) {
+  const pfx = app === "semaphore" ? "wizSem" : "wizGit";
+  const path = document.getElementById(pfx + "TrueNASDatasets").value;
+  if (path) {
+    document.getElementById(pfx + "StoragePath").value = path;
+    markUnsaved();
+    renderPreviewOnly();
+  }
+}
+
 function renderWizardOutputs() {
+  const semDetails = document.getElementById("wizSemDetails");
+  const gitDetails = document.getElementById("wizGitDetails");
+  const playbookDetails = document.getElementById("wizExistingPlaybooks");
+  rememberWizardSection(semDetails, wizardSectionDrafts.semaphore);
+  rememberWizardSection(gitDetails, wizardSectionDrafts.git);
+  rememberWizardSection(playbookDetails, wizardSectionDrafts.playbooks);
   const sem = document.getElementById("wizSemChoice").value;
-  const git = sem === "skip" ? "skip" : document.getElementById("wizGitChoice").value;
-  document.getElementById("wizGitChoice").disabled = sem === "skip";
-  document.getElementById("wizardConnectionButtons").classList.toggle("hidden", sem === "skip");
+  const git = document.getElementById("wizGitChoice").value;
+  document.getElementById("wizardTestSemaphore").classList.toggle("hidden", sem !== "existing");
+  document.getElementById("wizardTestGit").classList.toggle("hidden", git !== "existing-git");
   document.getElementById("wizardHandoffGuide").textContent = sem === "skip"
-    ? "CLI-only: prepare an inventory and download your playbooks. The network scan can suggest SSH hosts; you choose which ones to add."
-    : "Save configuration first, then test both connections and use Setup / Verify Repo and Auto-Configure in Settings as needed. Your first network scan can suggest SSH hosts for a playbook; you choose which hosts or existing Semaphore inventory to use. Configure each playbook after its Git push.";
+    ? `CLI-only: prepare an inventory and ${git === "skip" ? "download your playbooks" : "push your playbooks to Git or download them"}. The network scan can suggest SSH hosts; you choose which ones to add.`
+    : "Save configuration first, then test the selected connections in Settings as needed. Your first network scan can suggest SSH hosts for a playbook; review its inventory and variables before running it.";
   const hasPb = document.getElementById("wizHasPlaybooks").checked;
   const skipBoth = (sem === "skip" && git === "skip");
 
@@ -2268,24 +2777,38 @@ function renderWizardOutputs() {
         </div>
       </div>` : "";
   document.getElementById("wizSemDetails").innerHTML =
+    sem === "deploy-truenas" ? `
+      <div class="muted">TrueNAS deployment is coming soon. Select another deployment method to continue.</div>
+      ${truenasFields("semaphore")}
+      <div class="field"><label>Semaphore Web Port</label><input class="input" id="wizSemWebPort" value="10000" /></div>` :
     sem.startsWith("deploy-") ? `
       <div class="row">
-        <div class="field"><label>${semHostLabel}</label><input class="input" id="wizSemTarget" value="${esc(prevSem)}" oninput="syncHostsFromWizard()" /></div>
-        <div class="field"><label>Target SSH Port</label><input class="input" id="wizSemSshPort" value="22" /></div>
+        <div class="field"><label>${semHostLabel}</label><input class="input" id="wizSemTarget" value="${esc(prevSem)}" oninput="clearTargetSshProbe('sem'); syncHostsFromWizard()" /></div>
+        <div class="field"><label>Target SSH Port</label><input class="input" id="wizSemSshPort" value="22" oninput="clearTargetSshProbe('sem')" /></div>
       </div>
       <div class="row">
-        <div class="field"><label>SSH User (must have sudo/root)</label><input class="input" id="wizSemSshUser" data-choice="${esc(sem)}" value="${esc(prevSemUser)}" /></div>
-        <div class="field"><label>SSH Password</label><input class="input" type="password" id="wizSemSshPass" placeholder="Leave blank if using SSH key" /></div>
+        <div class="field"><label>${sem === "deploy-lxc" ? "SSH User (must have sudo/root)" : "SSH User (must have Docker access)"}</label><input class="input" id="wizSemSshUser" data-choice="${esc(sem)}" value="${esc(prevSemUser)}" oninput="clearTargetSshProbe('sem')" /></div>
+        <div class="field"><label>SSH Password</label><input class="input" type="password" id="wizSemSshPass" placeholder="Leave blank if using SSH key" oninput="clearTargetSshProbe('sem')" /></div>
       </div>
       ${semLxcFields}
-      <div class="field"><label>Semaphore Web Port</label><input class="input" id="wizSemWebPort" value="3000" /></div>
+      ${sem !== "deploy-lxc" ? `
+      <div class="field"><label for="wizSemStoragePath">Semaphore deployment folder on Docker host</label>
+        <input class="input" id="wizSemStoragePath" value="/opt/semaphore" oninput="clearTargetSshProbe('sem'); markUnsaved(); renderPreviewOnly()" />
+        <div class="muted">Use an absolute host path writable by the SSH user. Deployment creates missing folders when permitted; the container user also needs write access to the data folder. Existing ownership, ACLs and Compose files are not changed.</div>
+      </div>` : ""}
+      <div class="field"><label>Semaphore Web Port</label><input class="input" id="wizSemWebPort" value="10000" /></div>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
         <button class="btn btn-sm" id="btnTestSemSsh" onclick="testTargetSsh('sem')">Probe SSH on Host</button>
         <button class="btn btn-sm" onclick="scanAndPickHost('sem')">Scan &amp; Pick Host</button>
         <span id="semSshProbeBadge" class="badge hidden"></span>
       </div>
       <div id="semSshHelpBox"></div>` :
-    sem === "existing" ? `<label>Existing Semaphore URL</label><input class="input" id="wizSemTarget" placeholder="http://semaphore.example.com:3000" oninput="renderPreviewOnly()" />` :
+    sem === "existing" ? `
+      <label for="wizSemTarget">Existing Semaphore URL</label>
+      <input class="input" id="wizSemTarget" placeholder="https://semaphore.example.com" oninput="syncHostsFromWizard(); markUnsaved()" />
+      <label for="wizSemToken">Semaphore API Token ${cachedSettingsMeta.has_semaphore_token ? "(saved)" : "(not set)"}</label>
+      <input class="input" type="password" id="wizSemToken" autocomplete="off" placeholder="Leave blank to keep a saved token" oninput="syncWizardCredentials()" />
+      <div class="muted">In Semaphore, open the account menu → API Tokens → New Token. Name it, select an expiry, and copy it here. Give the account access to the project you intend to use. <a href="https://semaphoreui.com/docs/reference/api" target="_blank" rel="noopener noreferrer">Semaphore API guide</a> For SSH access, generate or import an appropriate key in Semaphore's project key store; the API token is not an SSH key.</div>` :
     `<span class="muted">Playbooks will target standard ansible-playbook CLI.</span>`;
 
   const prevGit = document.getElementById("wizGitTarget")?.value || "192.168.10.11";
@@ -2321,18 +2844,28 @@ function renderWizardOutputs() {
         </div>
       </div>` : "";
   document.getElementById("wizGitDetails").innerHTML =
+    git === "deploy-gitea-truenas" ? `
+      <div class="muted">TrueNAS deployment is coming soon. Select another deployment method to continue.</div>
+      ${truenasFields("gitea")}
+      <div class="field"><label>Gitea Web Port</label><input class="input" id="wizGitWebPort" value="10001" /></div>
+      <div class="muted">After installation, complete Gitea administrator setup, create a token, and use Settings to set up the repository.</div>` :
     git.startsWith("deploy-gitea-") ? `
       <div class="row">
-        <div class="field"><label>${gitHostLabel}</label><input class="input" id="wizGitTarget" value="${esc(prevGit)}" oninput="syncHostsFromWizard()" /></div>
-        <div class="field"><label>Target SSH Port</label><input class="input" id="wizGitSshPort" value="22" /></div>
+        <div class="field"><label>${gitHostLabel}</label><input class="input" id="wizGitTarget" value="${esc(prevGit)}" oninput="clearTargetSshProbe('git'); syncHostsFromWizard()" /></div>
+        <div class="field"><label>Target SSH Port</label><input class="input" id="wizGitSshPort" value="22" oninput="clearTargetSshProbe('git')" /></div>
       </div>
       <div class="row">
-        <div class="field"><label>SSH User</label><input class="input" id="wizGitSshUser" data-choice="${esc(git)}" value="${esc(prevGitUser)}" /></div>
-        <div class="field"><label>SSH Password</label><input class="input" type="password" id="wizGitSshPass" placeholder="Leave blank if using SSH key" /></div>
+        <div class="field"><label>SSH User</label><input class="input" id="wizGitSshUser" data-choice="${esc(git)}" value="${esc(prevGitUser)}" oninput="clearTargetSshProbe('git')" /></div>
+        <div class="field"><label>SSH Password</label><input class="input" type="password" id="wizGitSshPass" placeholder="Leave blank if using SSH key" oninput="clearTargetSshProbe('git')" /></div>
       </div>
       ${gitLxcFields}
+      ${git !== "deploy-gitea-lxc" ? `
+      <div class="field"><label for="wizGitStoragePath">Gitea deployment folder on Docker host</label>
+        <input class="input" id="wizGitStoragePath" value="/opt/gitea" oninput="clearTargetSshProbe('git'); markUnsaved(); renderPreviewOnly()" />
+        <div class="muted">Use an absolute host path writable by the SSH user. Deployment creates missing folders when permitted; the container user also needs write access to the data folder. Existing ownership, ACLs and Compose files are not changed.</div>
+      </div>` : ""}
       <div class="row">
-        <div class="field"><label>Gitea Web Port</label><input class="input" id="wizGitWebPort" value="3001" /></div>
+        <div class="field"><label>Gitea Web Port</label><input class="input" id="wizGitWebPort" value="10001" /></div>
         <div class="field"><label>Repository Name</label><input class="input" id="wizGitRepoName" value="ansible-playbooks" placeholder="ansible-playbooks" /></div>
       </div>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
@@ -2343,18 +2876,24 @@ function renderWizardOutputs() {
       <div id="gitSshHelpBox"></div>` :
     git === "existing-git" ? `
       <label>Do you already have a playbooks repository created?</label>
-      <select id="wizRepoExists" onchange="renderWizardOutputs()">
+      <select id="wizRepoExists" onchange="markUnsaved(); renderWizardOutputs()">
         <option value="yes" ${prevRepoExists === "yes" ? "selected" : ""}>Yes — I have a repo URL</option>
         <option value="no" ${prevRepoExists === "no" ? "selected" : ""}>No — help me create one &amp; pick a license</option>
       </select>
-      <div id="wizRepoSub" style="margin-top:6px;"></div>` :
+      <div id="wizRepoSub" style="margin-top:6px;"></div>
+      <label for="wizGitToken">Git personal access token ${cachedSettingsMeta.has_git_token ? "(saved)" : "(not set)"}</label>
+      <input class="input" type="password" id="wizGitToken" autocomplete="off" placeholder="Leave blank to keep a saved token" oninput="syncWizardCredentials()" />
+      <div class="muted">In Gitea, open Settings → Applications → Generate New Token. Select <code>read:user</code> and <code>write:repository</code>. For GitHub, create a personal access token with access to the selected repository and Contents read/write permissions for pushing. Copy the token here. Test Git checks GitHub repository read access, not write access.</div>` :
     `<span class="muted">Playbooks export locally as .yml files.</span>`;
 
   const sub = document.getElementById("wizRepoSub");
   if (sub) {
     sub.innerHTML = prevRepoExists === "yes"
-      ? `<input class="input" id="wizRepoUrl" placeholder="https://git.example.com/org/ansible-playbooks.git" oninput="renderPreviewOnly()" />`
-      : `<label>Recommended License</label>
+      ? `<label for="wizRepoUrl">Repository URL</label><input class="input" id="wizRepoUrl" placeholder="https://git.example.com/org/ansible-playbooks.git" oninput="syncHostsFromWizard(); markUnsaved()" />`
+      : `<label for="wizGiteaUrl">Git server URL (Gitea or GitHub)</label>
+         <input class="input" id="wizGiteaUrl" placeholder="https://git.example.com or https://github.com" oninput="markUnsaved(); renderPreviewOnly()" />
+         <div class="muted">Setup / Verify Repo currently creates repositories on Gitea. Create GitHub repositories on GitHub.</div>
+         <label>Recommended License</label>
          <select id="wizLicense" onchange="renderPreviewOnly()">
            <option value="Private">Private / No License (Recommended for internal/homelab)</option>
            <option value="MIT">MIT License (Permissive open-source)</option>
@@ -2365,6 +2904,9 @@ function renderWizardOutputs() {
 
   document.getElementById("wizExistingPlaybooks").innerHTML = hasPb
     ? `<input class="input" id="wizPbPath" placeholder="/opt/playbooks or https://git.example.com/org/playbooks.git" oninput="renderPreviewOnly()" />` : "";
+  restoreWizardSection(semDetails, wizardSectionDrafts.semaphore, sem);
+  restoreWizardSection(gitDetails, wizardSectionDrafts.git, git);
+  restoreWizardSection(playbookDetails, wizardSectionDrafts.playbooks, String(hasPb));
   document.getElementById("wizAnsibleCard").style.opacity = skipBoth ? "1" : "0.65";
   syncHostsFromWizard();
 }
@@ -2477,10 +3019,10 @@ async function autoConfigureExisting(silent = false, force = false) {
 function syncHostsFromWizard() {
   const sem = document.getElementById("wizSemChoice").value;
   const semT = document.getElementById("wizSemTarget")?.value || "";
-  if (sem === "existing" && semT) document.getElementById("setSemUrl").value = semT;
+  if (sem === "existing") document.getElementById("setSemUrl").value = semT;
   else if (sem !== "skip" && sem !== "deploy-lxc" && semT) document.getElementById("setSemHost").value = semT;
-  const repoUrl = sem === "skip" ? "" : document.getElementById("wizRepoUrl")?.value;
-  if (repoUrl) document.getElementById("setGitRepoUrl").value = repoUrl;
+  const repoUrl = document.getElementById("wizRepoUrl")?.value;
+  if (repoUrl !== undefined) document.getElementById("setGitRepoUrl").value = repoUrl;
   renderPreviewOnly();
 }
 
@@ -2502,6 +3044,7 @@ function openServiceHealthModal(svc) {
   const body = document.getElementById("svcHealthBody");
 
   const autoEnabled = svc === "semaphore" ? !!cachedSettingsMeta.auto_update_semaphore : !!cachedSettingsMeta.auto_update_gitea;
+  const isTrueNAS = !!cachedSettingsMeta.deploy_meta?.[svc]?.truenas_api_url;
   const autoSched = cachedSettingsMeta.auto_update_schedule || "weekly";
   const curVer = upd?.current_version ? `v${upd.current_version}` : "unknown";
   const latVer = upd?.latest_version ? `v${upd.latest_version}` : "unknown";
@@ -2509,13 +3052,15 @@ function openServiceHealthModal(svc) {
     ? `<span class="badge b-warn">Update Available (${esc(curVer)} → ${esc(latVer)})</span>`
     : (upd?.configured ? `<span class="badge b-ok">Up to Date (${esc(curVer)})</span>` : `<span class="badge">Not checked</span>`);
 
-  const updateSection = (info && info.status !== "unconfigured") ? `
+  const updateSection = (info && info.status !== "unconfigured" && isTrueNAS)
+    ? `<div class="muted">Manage updates for this app in TrueNAS Apps. Studio automatic updates are disabled.</div>`
+    : (info && info.status !== "unconfigured") ? `
     <div style="margin-top:4px;padding-top:10px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
         <strong>Software Version &amp; Updates</strong>
         ${updBadge}
       </div>
-      <div class="muted" style="font-size:12px;">Installed: <code>${esc(curVer)}</code> · Latest Release: <code>${esc(latVer)}</code></div>
+      <div class="muted" style="font-size:0.888889rem;">Installed: <code>${esc(curVer)}</code> · Latest Release: <code>${esc(latVer)}</code></div>
       <div class="row">
         <div class="field">
           <label>Auto-Update Schedule</label>
@@ -2552,13 +3097,15 @@ function openServiceHealthModal(svc) {
       </div>`;
   } else if (info.status === "ok") {
     body.innerHTML = `
-      <div><span class="badge b-ok">Healthy (HTTP ${esc(String(info.http_code || 200))})</span></div>
+      <div><span class="badge b-ok">${svc === "semaphore" ? "Ping reachable" : "Healthy"} (HTTP ${esc(String(info.http_code || 200))})</span></div>
       <div class="muted">Endpoint: <code>${esc(info.url)}</code></div>
+      ${svc === "semaphore" ? `<div class="muted">A ping response does not verify installation or authentication. Use Test Semaphore to check the API token.</div>` : ""}
       <div class="muted">LXCs are configured with <code>onboot=1</code> &amp; <code>Restart=always</code>; Docker containers use <code>restart: unless-stopped</code>.</div>
       ${updateSection}`;
   } else {
     const svcName = svc === "semaphore" ? "semaphore" : "gitea";
-    const dirName = `/opt/${svcName}`;
+    const dirName = cachedSettingsMeta.deploy_meta?.[svc]?.dir || `/opt/${svcName}`;
+    const quotedDir = "'" + dirName.replace(/'/g, "'\\''") + "'";
     body.innerHTML = `
       <div><span class="badge b-err">Unreachable / Faulty</span></div>
       <div class="muted">Target: <code>${esc(info.url || "unknown")}</code></div>
@@ -2569,7 +3116,7 @@ function openServiceHealthModal(svc) {
           <li><strong>Re-provision LXC/Container:</strong> Open <em>Getting Started / Deploy</em> if the container is missing.</li>
         </ul>
       </div>
-      <pre class="mini" style="border-left:3px solid var(--warn);margin:0;"><strong>Proxmox LXC (from PVE host):</strong>
+      ${isTrueNAS ? `<div class="muted">Open TrueNAS Apps to inspect the app status and logs.</div>` : `<pre class="mini" style="border-left:3px solid var(--warn);margin:0;"><strong>Proxmox LXC (from PVE host):</strong>
 pct list | grep ${svcName}
 pct start &lt;CTID&gt;
 pct exec &lt;CTID&gt; -- systemctl restart ${svcName}
@@ -2577,8 +3124,8 @@ pct exec &lt;CTID&gt; -- journalctl -u ${svcName} -n 30 --no-pager
 
 <strong>Docker Host (from target host):</strong>
 docker ps -a | grep ${svcName}
-cd ${dirName} &amp;&amp; docker compose logs --tail 30
-cd ${dirName} &amp;&amp; docker compose up -d</pre>
+cd ${esc(quotedDir)} &amp;&amp; docker compose logs --tail 30
+cd ${esc(quotedDir)} &amp;&amp; docker compose up -d</pre>`}
       ${updateSection}`;
   }
   document.getElementById("serviceHealthModal").classList.remove("hidden");
@@ -2655,7 +3202,7 @@ async function checkServicesHealth(manual = false) {
   try {
     const res = await apiJson("/api/services/health");
     lastHealthData = res;
-    const applyState = (pill, valEl, info) => {
+    const applyState = (pill, valEl, info, semaphore = false) => {
       if (!info || info.status === "unconfigured") {
         pill.style.borderColor = "var(--border)";
         valEl.style.color = "var(--muted)";
@@ -2664,8 +3211,9 @@ async function checkServicesHealth(manual = false) {
       } else if (info.status === "ok") {
         pill.style.borderColor = "var(--ok)";
         valEl.style.color = "var(--ok)";
-        valEl.textContent = "OK";
-        pill.title = `${info.url} (HTTP ${info.http_code}) — click to re-check`;
+        valEl.textContent = semaphore ? "Reachable" : "OK";
+        pill.title = semaphore ? `${info.url}: ping responded; installation and authentication not verified`
+          : `${info.url} (HTTP ${info.http_code}) — click to re-check`;
       } else {
         pill.style.borderColor = "var(--err)";
         valEl.style.color = "var(--err)";
@@ -2673,7 +3221,7 @@ async function checkServicesHealth(manual = false) {
         pill.title = `${info.url}: ${info.error || "unreachable"} — click to re-check`;
       }
     };
-    applyState(semPill, semVal, res.semaphore);
+    applyState(semPill, semVal, res.semaphore, true);
     applyState(gitPill, gitVal, res.gitea);
     checkServicesUpdates(manual);
     if (manual) toast("Service health refreshed.");
@@ -2691,12 +3239,12 @@ const WIZARD_TOUR_STEPS = [
   {
     secId: "wizSec2",
     title: "Step 2 of 6 — Semaphore UI Deployment",
-    body: "• <em>Deploy new Semaphore (Docker)</em>: Spins up Semaphore via Docker Compose on an existing Docker host over SSH.<br/>• <em>Deploy new Semaphore (Proxmox LXC)</em>: Provisions a fresh Debian 12 LXC on your Proxmox host with native <code>systemd</code> and the <code>ansible</code> user pre-configured.<br/>• <em>Deploy new Semaphore (TrueNAS SCALE App)</em>: Deploys Semaphore via Compose onto a TrueNAS SCALE host (defaulting to <code>truenas_admin</code>).<br/>• <em>Connect to existing / Skip</em>: Point to an already-running Semaphore URL or skip to target <code>ansible-playbook</code> CLI directly."
+    body: "• <em>Deploy new Semaphore (Docker)</em>: Spins up Semaphore via Docker Compose on an existing Docker host over SSH.<br/>• <em>Deploy new Semaphore (Proxmox LXC)</em>: Provisions a fresh Debian 12 LXC on your Proxmox host with native <code>systemd</code> and the <code>ansible</code> user pre-configured.<br/>• <em>Deploy new Semaphore (TrueNAS SCALE App)</em>: Coming soon.<br/>• <em>Connect to existing / Skip</em>: Point to an already-running Semaphore URL or skip to target <code>ansible-playbook</code> CLI directly."
   },
   {
     secId: "wizSec3",
     title: "Step 3 of 6 — Gitea / GitHub Repository",
-    body: "• <em>Deploy new Gitea (Docker / Proxmox LXC / TrueNAS SCALE)</em>: Provisions a self-hosted Gitea instance via Docker Compose or a fresh Debian 12 Proxmox LXC and initializes it ready for playbooks.<br/>• <em>Use existing Gitea or GitHub / Skip</em>: Connect an existing Git repository URL (or get guided repo/license setup), or skip Git to export <code>.yml</code> files locally."
+    body: "• <em>Deploy new Gitea (Docker / Proxmox LXC)</em>: Provisions a self-hosted Gitea instance.<br/>• <em>Deploy new Gitea (TrueNAS Apps)</em>: Coming soon.<br/>• <em>Use existing Gitea or GitHub / Skip</em>: Connect an existing Git repository URL (or get guided repo/license setup), or skip Git to export <code>.yml</code> files locally."
   },
   {
     secId: "wizSec4",
@@ -2766,13 +3314,13 @@ async function dismissWizardTutorial() {
 
 const WIZARD_STATE_FIELDS = [
   "wizMode", "wizAppAdminUser", "wizAppAdminEmail", "wizSemChoice", "wizGitChoice", "wizHasPlaybooks", "wizCliInv", "scanCidrs",
-  "wizSemTarget", "wizSemSshPort", "wizSemSshUser", "wizSemWebPort",
+  "wizSemTarget", "wizSemSshPort", "wizSemSshUser", "wizSemWebPort", "wizSemStoragePath", "wizSemTrueNASUrl", "wizSemTrueNASUser",
   "wizSemLxcHost", "wizSemLxcCtid", "wizSemLxcStorage", "wizSemLxcBridge", "wizSemLxcVlan",
   "wizSemLxcIp", "wizSemLxcGw", "wizSemLxcCores", "wizSemLxcMem", "wizSemLxcDisk",
-  "wizGitTarget", "wizGitSshPort", "wizGitSshUser", "wizGitWebPort", "wizGitRepoName",
+  "wizGitTarget", "wizGitSshPort", "wizGitSshUser", "wizGitWebPort", "wizGitRepoName", "wizGitStoragePath", "wizGitTrueNASUrl", "wizGitTrueNASUser",
   "wizGitLxcHost", "wizGitLxcCtid", "wizGitLxcStorage", "wizGitLxcBridge", "wizGitLxcVlan",
   "wizGitLxcIp", "wizGitLxcGw", "wizGitLxcCores", "wizGitLxcMem", "wizGitLxcDisk",
-  "wizRepoExists", "wizRepoUrl", "wizLicense", "wizPbPath"
+  "wizRepoExists", "wizRepoUrl", "wizGiteaUrl", "wizLicense", "wizPbPath"
 ];
 
 function collectWizardState() {
@@ -2800,7 +3348,7 @@ function applyWizardStateToUi(st) {
   }
   if (st.wizRepoExists) {
     renderWizardOutputs();
-    for (const id of ["wizRepoUrl", "wizLicense", "wizPbPath"]) {
+    for (const id of ["wizRepoUrl", "wizGiteaUrl", "wizLicense", "wizPbPath"]) {
       const el = document.getElementById(id);
       if (el && id in st) el.value = st[id];
     }
@@ -2811,31 +3359,44 @@ function applyWizardStateToUi(st) {
 async function saveWizardConfig() {
   syncHostsFromWizard();
   if (!await persistSettings(true, false)) return;
+  clearWizardCredentialDrafts();
+  renderWizardOutputs();
   try {
     const wizardState = collectWizardState();
     await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ wizard_state: wizardState }) });
     cachedSettingsMeta.wizard_state = wizardState;
-    document.getElementById("editorPushGit").classList.toggle("hidden", wizardState.wizSemChoice === "skip");
+    document.getElementById("editorPushGit").classList.toggle("hidden", wizardState.wizGitChoice === "skip");
   } catch (e) { toast("Wizard save failed: " + e.message); return; }
-  toast("Wizard configuration (Sections 1–5) saved (passwords not stored).");
+  toast("Wizard configuration saved. API tokens are encrypted; deployment passwords are not stored.");
 }
 
 async function deployAndContinue(semMethod, gitMethod) {
   let ok = true;
-  if (semMethod && !(deployedStacks.semaphore && deployedStacks.semaphore.method === semMethod)) {
+  if (semMethod && !stackDeployed("semaphore", semMethod, document.getElementById("wizSemTarget")?.value.trim())) {
     ok = await executeStackDeploy("semaphore", semMethod, false) && ok;
   }
-  if (gitMethod && !(deployedStacks.gitea && deployedStacks.gitea.method === gitMethod)) {
+  if (gitMethod && !stackDeployed("gitea", gitMethod, document.getElementById("wizGitTarget")?.value.trim())) {
     ok = await executeStackDeploy("gitea", gitMethod, !!semMethod) && ok;
   }
   if (ok) {
+    if (semMethod === "truenas" || gitMethod === "truenas") {
+      toast("Complete the manual token and Gitea administrator setup shown in the deployment log, then continue.");
+      return;
+    }
     await saveWizardAndContinue();
   }
 }
 
+function stackDeployed(app, method, host) {
+  const dep = deployedStacks[app];
+  const path = document.getElementById(app === "semaphore" ? "wizSemStoragePath" : "wizGitStoragePath")?.value.trim();
+  return !!dep && dep.method === method && dep.host === host &&
+    (method === "lxc" || dep.dir === (path || `/opt/${app}`));
+}
+
 function renderPreviewOnly() {
   const sem = document.getElementById("wizSemChoice").value;
-  const git = sem === "skip" ? "skip" : document.getElementById("wizGitChoice").value;
+  const git = document.getElementById("wizGitChoice").value;
   const mode = document.getElementById("wizMode")?.value || "hold-hands";
   const semT = document.getElementById("wizSemTarget")?.value || "target-host";
   const gitT = document.getElementById("wizGitTarget")?.value || "target-host";
@@ -2847,13 +3408,14 @@ function renderPreviewOnly() {
     const id = app === "semaphore" ? "btnDeploySem" : "btnDeployGit";
     const cls = primary ? "btn btn-sm btn-primary" : "btn btn-sm";
     const dep = deployedStacks[app];
-    if (dep && dep.method === method && dep.host === target) {
+    if (stackDeployed(app, method, target)) {
       return `<button class="btn btn-sm btn-primary" id="${id}" disabled>Deployed ✓ (${esc(dep.url)})</button>`;
     }
     return `<button class="${cls}" id="${id}" onclick="executeStackDeploy('${app}','${method}')">${defaultLabel}</button>`;
   };
 
   const actions = [];
+  const truenasPaused = sem === "deploy-truenas" || git === "deploy-gitea-truenas";
   let semMethod = null;
   let gitMethod = null;
   if (sem === "deploy-docker") {
@@ -2865,9 +3427,7 @@ function renderPreviewOnly() {
     lines.push(`- Semaphore (Proxmox LXC via ${semT}): Provision Debian 12 LXC + native systemd install`);
     actions.push(renderDeployBtn("semaphore", "lxc", semT, `Provision &amp; Deploy Semaphore LXC on ${esc(semT)}`, true));
   } else if (sem === "deploy-truenas") {
-    semMethod = "truenas";
-    lines.push(`- Semaphore (TrueNAS SCALE on ${semT}): Custom App Compose + ZFS dataset`);
-    actions.push(renderDeployBtn("semaphore", "truenas", semT, `Deploy Semaphore to TrueNAS`, true));
+    lines.push("- Semaphore (TrueNAS): coming soon; choose another deployment method");
   } else if (sem === "existing") {
     lines.push(`- Semaphore (Existing): ${semT || "configured URL"}`);
   }
@@ -2881,9 +3441,7 @@ function renderPreviewOnly() {
     lines.push(`- Gitea (Proxmox LXC via ${gitT}): Provision Debian 12 LXC + native systemd install`);
     actions.push(renderDeployBtn("gitea", "lxc", gitT, `Provision &amp; Deploy Gitea LXC on ${esc(gitT)}`, false));
   } else if (git === "deploy-gitea-truenas") {
-    gitMethod = "truenas";
-    lines.push(`- Gitea (TrueNAS SCALE on ${gitT}): Custom App Compose + ZFS dataset`);
-    actions.push(renderDeployBtn("gitea", "truenas", gitT, `Deploy Gitea to TrueNAS`, false));
+    lines.push("- Gitea (TrueNAS): coming soon; choose another deployment method");
   } else if (git === "existing-git") {
     const exists = document.getElementById("wizRepoExists")?.value || "yes";
     lines.push(exists === "yes"
@@ -2891,8 +3449,8 @@ function renderPreviewOnly() {
       : `- Git (New Repo Setup): Assisted creation with license -> ${document.getElementById("wizLicense")?.value || "Private"}`);
   }
 
-  const semDone = semMethod && deployedStacks.semaphore && deployedStacks.semaphore.method === semMethod && deployedStacks.semaphore.host === semT;
-  const gitDone = gitMethod && deployedStacks.gitea && deployedStacks.gitea.method === gitMethod && deployedStacks.gitea.host === gitT;
+  const semDone = semMethod && stackDeployed("semaphore", semMethod, semT);
+  const gitDone = gitMethod && stackDeployed("gitea", gitMethod, gitT);
   if (semMethod && gitMethod) {
     if (semDone && gitDone) {
       actions.unshift(`<button class="btn btn-sm btn-primary" id="btnDeployBoth" disabled>Both Deployed ✓</button>`);
@@ -2904,7 +3462,9 @@ function renderPreviewOnly() {
   const nextArea = document.getElementById("wizNextStepArea");
   if (nextArea) {
     const pendingDeploy = (semMethod && !semDone) || (gitMethod && !gitDone);
-    if (mode === "do-it-all" && pendingDeploy) {
+    if (truenasPaused) {
+      nextArea.innerHTML = `<button class="btn btn-sm btn-primary" disabled>Select an available deployment method to continue</button>`;
+    } else if (mode === "do-it-all" && pendingDeploy) {
       nextArea.innerHTML = `<button class="btn btn-sm btn-primary" onclick="deployAndContinue(${semMethod ? `'${semMethod}'` : 'null'}, ${gitMethod ? `'${gitMethod}'` : 'null'})">Deploy &amp; Continue to Settings →</button>`;
     } else {
       nextArea.innerHTML = `<button class="btn btn-sm btn-primary" onclick="saveWizardAndContinue()">Continue to Settings →</button>`;
@@ -2913,6 +3473,16 @@ function renderPreviewOnly() {
 
   document.getElementById("deployActionArea").innerHTML = actions.join("");
   document.getElementById("wizPreview").textContent = lines.join("\n");
+}
+
+const sshProbeGeneration = { sem: 0, git: 0 };
+
+function clearTargetSshProbe(type) {
+  sshProbeGeneration[type]++;
+  const badge = document.getElementById(type === "sem" ? "semSshProbeBadge" : "gitSshProbeBadge");
+  const help = document.getElementById(type === "sem" ? "semSshHelpBox" : "gitSshHelpBox");
+  if (badge) badge.classList.add("hidden");
+  if (help) help.textContent = "";
 }
 
 async function testTargetSsh(type) {
@@ -2924,6 +3494,14 @@ async function testTargetSsh(type) {
   const badge = document.getElementById(isSem ? "semSshProbeBadge" : "gitSshProbeBadge");
   const help = document.getElementById(isSem ? "semSshHelpBox" : "gitSshHelpBox");
   const btn = document.getElementById(isSem ? "btnTestSemSsh" : "btnTestGitSsh");
+  const isDocker = document.getElementById(isSem ? "wizSemChoice" : "wizGitChoice").value ===
+    (isSem ? "deploy-docker" : "deploy-gitea-docker");
+  const payload = { host, port, user, password: pass };
+  if (isDocker) {
+    payload.storage_path = document.getElementById(isSem ? "wizSemStoragePath" : "wizGitStoragePath")?.value.trim() ||
+      (isSem ? "/opt/semaphore" : "/opt/gitea");
+  }
+  const generation = ++sshProbeGeneration[type];
 
   btn.disabled = true;
   btn.textContent = "Probing...";
@@ -2935,11 +3513,21 @@ async function testTargetSsh(type) {
   try {
     const res = await apiJson("/api/stack/check-ssh", {
       method: "POST",
-      body: JSON.stringify({ host, port, user, password: pass })
+      body: JSON.stringify(payload)
     });
+    if (generation !== sshProbeGeneration[type]) return;
     if (res.auth_ok) {
-      badge.className = "badge b-ok";
-      badge.textContent = "SSH Connected (Auth OK)";
+      if (isDocker) {
+        const status = res.folder?.status;
+        badge.className = "badge " + (status === "writable" ? "b-ok" : status === "parent_writable" ? "b-warn" : "b-err");
+        badge.textContent = status === "writable" ? "SSH OK · Folder Writable" :
+          status === "parent_writable" ? "SSH OK · Folder Missing" : "SSH OK · Folder Check Failed";
+        help.textContent = (res.folder?.message || "Folder access could not be verified.") +
+          " This checks the SSH user, not the service container's data permissions or Docker access.";
+      } else {
+        badge.className = "badge b-ok";
+        badge.textContent = "SSH Connected (Auth OK)";
+      }
     } else if (res.port_open) {
       badge.className = "badge b-warn";
       badge.textContent = "Port 22 Open (Auth Failed: " + res.message + ")";
@@ -2960,8 +3548,10 @@ If this is a fresh VM, bare metal, or minimal LXC, install OpenSSH from the host
 Once running, click 'Probe SSH on Host' again.</pre>`;
     }
   } catch (e) {
-    badge.className = "badge b-err";
-    badge.textContent = "Probe error: " + e.message;
+    if (generation === sshProbeGeneration[type]) {
+      badge.className = "badge b-err";
+      badge.textContent = "Probe error: " + e.message;
+    }
   } finally {
     btn.disabled = false;
     btn.textContent = "Probe SSH on Host";
@@ -2974,13 +3564,17 @@ async function executeBothDeploys(semMethod, gitMethod) {
   if (deployInProgress) { toast("A deployment is already running."); return; }
   const bothBtn = document.getElementById("btnDeployBoth");
   if (bothBtn) { bothBtn.disabled = true; bothBtn.textContent = "Deploying Both..."; }
-  const ok1 = await executeStackDeploy("semaphore", semMethod, false);
-  const ok2 = await executeStackDeploy("gitea", gitMethod, true);
+  const semHost = document.getElementById("wizSemTarget")?.value.trim();
+  const gitHost = document.getElementById("wizGitTarget")?.value.trim();
+  const semDone = stackDeployed("semaphore", semMethod, semHost);
+  const gitDone = stackDeployed("gitea", gitMethod, gitHost);
+  const ok1 = semDone || await executeStackDeploy("semaphore", semMethod, false);
+  const ok2 = gitDone || await executeStackDeploy("gitea", gitMethod, !semDone);
   const badge = document.getElementById("deployStreamBadge");
   if (bothBtn) {
     if (ok1 && ok2) {
       bothBtn.textContent = "Both Deployed ✓";
-      if (badge) { badge.className = "badge b-ok"; badge.textContent = "All Checks Passed ✓"; }
+      if (badge) { badge.className = "badge b-warn"; badge.textContent = "Deployments Complete · Review Setup"; }
     } else {
       bothBtn.textContent = "Retry Deploy Both";
       bothBtn.disabled = false;
@@ -2989,7 +3583,8 @@ async function executeBothDeploys(semMethod, gitMethod) {
   }
 }
 
-async function executeStackDeploy(app, method, appendLog = false) {
+async function executeStackDeploy(app, method, appendLog = false, useNamedVolume = false, retryToken = null, replaceExisting = false) {
+  if (method === "truenas") { toast("TrueNAS deployment is coming soon."); return false; }
   if (deployInProgress) { toast("Wait for the active deployment to finish."); return false; }
   const isSem = (app === "semaphore");
   const pfx = isSem ? "wizSem" : "wizGit";
@@ -2997,7 +3592,7 @@ async function executeStackDeploy(app, method, appendLog = false) {
   const ssh_port = Number(document.getElementById(isSem ? "wizSemSshPort" : "wizGitSshPort")?.value) || 22;
   const ssh_user = document.getElementById(isSem ? "wizSemSshUser" : "wizGitSshUser")?.value.trim() || "root";
   const ssh_password = document.getElementById(isSem ? "wizSemSshPass" : "wizGitSshPass")?.value || "";
-  const web_port = Number(document.getElementById(isSem ? "wizSemWebPort" : "wizGitWebPort")?.value) || (isSem ? 3000 : 3001);
+  const web_port = Number(document.getElementById(isSem ? "wizSemWebPort" : "wizGitWebPort")?.value) || (isSem ? 10000 : 10001);
   const btn = document.getElementById(isSem ? "btnDeploySem" : "btnDeployGit");
 
   if (!host) { alert("Enter a target host IP first."); return false; }
@@ -3032,6 +3627,16 @@ async function executeStackDeploy(app, method, appendLog = false) {
     payload.lxc_cores = Number(document.getElementById(pfx + "LxcCores")?.value) || 2;
     payload.lxc_memory = Number(document.getElementById(pfx + "LxcMem")?.value) || 1024;
     payload.lxc_disk_gb = Number(document.getElementById(pfx + "LxcDisk")?.value) || 8;
+  } else if (method === "truenas") {
+    payload.storage_path = document.getElementById(pfx + "StoragePath")?.value.trim() || "";
+    payload.truenas_url = document.getElementById(pfx + "TrueNASUrl")?.value.trim() || "";
+    payload.truenas_user = document.getElementById(pfx + "TrueNASUser")?.value.trim() || "";
+    payload.truenas_key = document.getElementById(pfx + "TrueNASKey")?.value || "";
+  } else {
+    payload.storage_path = document.getElementById(pfx + "StoragePath")?.value.trim() || `/opt/${app}`;
+    payload.docker_named_volume = useNamedVolume;
+    if (retryToken) payload.docker_retry_token = retryToken;
+    if (replaceExisting) payload.docker_replace_existing = true;
   }
 
   btn.disabled = true;
@@ -3099,10 +3704,11 @@ async function executeStackDeploy(app, method, appendLog = false) {
     }
 
     if (res && res.success) {
-      deployedStacks[app] = { method, host, url: res.url };
+      if (method === "truenas") clearTrueNASKeyDraft(app);
+      deployedStacks[app] = { method, host, dir: payload.storage_path, url: res.url };
       if (badge) {
-        badge.className = "badge b-ok";
-        badge.textContent = "All Checks Passed ✓";
+        badge.className = "badge " + (res.auto_configured ? "b-ok" : "b-warn");
+        badge.textContent = res.auto_configured ? "All Checks Passed ✓" : "Deployed · Manual Setup Required";
       }
       toast("Deployed " + app + " at " + res.url);
       btn.textContent = "Deployed ✓ (" + res.url + ")";
@@ -3119,11 +3725,31 @@ async function executeStackDeploy(app, method, appendLog = false) {
       }
       try {
         const freshSettings = await apiJson("/api/settings");
-        loadSettingsToUi(freshSettings);
+        loadSettingsToUi(freshSettings, false);
       } catch {}
       checkServicesHealth(false);
       return true;
     } else {
+      if (res?.offer_existing_retry && res.docker_retry_token && res.retry_details) {
+        const differentPort = payload.web_port !== res.retry_details.port;
+        const action = differentPort
+          ? `Your requested port is ${payload.web_port}; Studio will next offer a separate replacement for review.`
+          : "The file will be used unchanged. Studio will only restart a matching stopped container; active and unrelated containers will be left alone.";
+        if (await confirmAction(`Review the existing ${app} deployment?\n\nCompose file: ${res.retry_details.path}\nWeb port: ${res.retry_details.port}\nStorage: ${res.retry_details.storage}\n\n${action}`)) {
+          deployInProgress = false;
+          return await executeStackDeploy(app, method, true, false, res.docker_retry_token);
+        }
+      }
+      if (res?.offer_replacement && res.docker_retry_token && res.replacement_details &&
+          await confirmAction(`Create a separate replacement for ${app}?\n\nOriginal: ${res.replacement_details.original_path}\nReplacement: ${res.replacement_details.path}\nWeb port: ${res.replacement_details.port}\nStorage: ${res.replacement_details.reuse_volume ? "Existing Docker-managed volume" : "New empty Docker-managed volume; existing data is not copied"}\n\nThe original file and data will be preserved. Only a verified stopped container from that deployment will be removed.`)) {
+        deployInProgress = false;
+        return await executeStackDeploy(app, method, true, true, res.docker_retry_token, true);
+      }
+      if (res?.offer_named_volume && !useNamedVolume &&
+          await confirmAction("The data-folder check failed. Retry with a new Docker-managed volume? Service data will be stored in Docker's volume location, not the selected host folder. Existing data and permissions will not be changed.")) {
+        deployInProgress = false;
+        return await executeStackDeploy(app, method, true, true);
+      }
       if (badge) {
         badge.className = "badge b-err";
         badge.textContent = "Checks / Deploy Failed ✗";
@@ -3204,11 +3830,11 @@ function scanAndPickHost(appType) {
 }
 
 function pickScannedHost(appType, ip, isPve, isTruenas, isDocker) {
+  if (isTruenas && !isPve) { toast("TrueNAS deployment is coming soon."); return; }
   const isSem = (appType === "sem");
   const sel = document.getElementById(isSem ? "wizSemChoice" : "wizGitChoice");
   if (sel) {
     if (isPve) sel.value = isSem ? "deploy-lxc" : "deploy-gitea-lxc";
-    else if (isTruenas) sel.value = isSem ? "deploy-truenas" : "deploy-gitea-truenas";
     else if (isDocker) sel.value = isSem ? "deploy-docker" : "deploy-gitea-docker";
     renderWizardOutputs();
   }
@@ -3256,16 +3882,18 @@ function setDiscoveredAi(url, btnEl = null) {
 async function saveWizardAndContinue() {
   syncHostsFromWizard();
   if (!await persistSettings(false, true)) return;
+  clearWizardCredentialDrafts();
+  renderWizardOutputs();
   try {
     const wizardState = collectWizardState();
     await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ wizard_state: wizardState }) });
     cachedSettingsMeta.wizard_state = wizardState;
-    document.getElementById("editorPushGit").classList.toggle("hidden", wizardState.wizSemChoice === "skip");
+    document.getElementById("editorPushGit").classList.toggle("hidden", wizardState.wizGitChoice === "skip");
   } catch (e) { toast("Wizard save failed: " + e.message); return; }
   if (document.getElementById("wizMode")?.value === "do-it-all" && document.getElementById("wizSemChoice")?.value !== "skip") {
     await autoConfigureExisting(true);
   }
-  switchView("settings");
+  await switchView("settings");
 }
 
 async function syncMode(val, persist = false) {
@@ -3390,8 +4018,8 @@ function updateNotificationSetupAlert(settings) {
   document.getElementById("notificationSetupAlert").classList.toggle("hidden", !!configured[settings.notify_type]);
 }
 
-function openNotificationSettings() {
-  if (switchView("settings")) {
+async function openNotificationSettings() {
+  if (await switchView("settings")) {
     document.getElementById("notificationSettings").scrollIntoView({ behavior: "smooth", block: "start" });
     document.getElementById("setNotifyType").focus({ preventScroll: true });
   }
@@ -3417,12 +4045,139 @@ function notificationTypeChanged() {
   markUnsaved();
 }
 
-async function restartSetup() {
+let startOverAttempts = [];
+let startOverInterrupted = [];
+let startOverSuccessful = [];
+let startOverUnverified = [];
+let startOverBusy = false;
+let startOverMode = "hold-hands";
+
+function startOverDeploymentNotice(successful, unverified, hasFailures) {
+  const messages = [];
+  if (successful.length) {
+    const names = [...new Set(successful.map(item => item.app))].join(", ");
+    messages.push(`Studio previously reported successful deployments: ${names}. ` +
+      (hasFailures ? "Other attempts may have failed; check the current status." :
+        "If they are working, you should not need to start over.") +
+      " This records the deployment result, not current health or completion of any manual setup.");
+  }
+  if (unverified.length) {
+    const names = [...new Set(unverified.map(item => item.app))].join(", ");
+    messages.push(`Studio has deployment details for ${names}, but their successful completion was not recorded. Verify them before continuing.`);
+  }
+  if (successful.length || unverified.length) {
+    messages.push("Start Over is intended for failed installs and will not remove successful or unverified services or their folders. If you still reset and want them removed, back up data and remove them manually.");
+  }
+  return messages.join("\n\n");
+}
+
+function startOverDescription(attempt) {
+  const resource = attempt.resource;
+  if (attempt.method === "docker") {
+    return `${attempt.app} Docker on ${resource.host}, ${resource.dir}` +
+      (resource.volume ? `; managed volume ${resource.volume}` : "") +
+      (startOverMode === "do-it-all" && resource.folder_identity
+        ? "; Studio-created folder may be deleted with data approval" : "; host folder is preserved");
+  }
+  if (attempt.method === "lxc") return `${attempt.app} Proxmox LXC ${resource.ctid} on ${resource.host}; root disk will be deleted`;
+  return `${attempt.app} TrueNAS app ${resource.app_name} at ${resource.truenas_url}; host folder ${resource.dir} is preserved`;
+}
+
+async function openStartOver() {
+  if (deployInProgress || startOverBusy) { toast("Wait for the active deployment or cleanup to finish."); return; }
+  const modal = document.getElementById("restartSetupModal");
+  const status = document.getElementById("startOverStatus");
+  const confirm = document.getElementById("startOverConfirm");
+  modal.classList.remove("hidden");
+  document.getElementById("startOverDeleteData").checked = false;
+  document.getElementById("startOverAttempts").textContent = "Checking failed deployments...";
+  document.getElementById("startOverDeploymentStatus").textContent = "";
+  status.textContent = "";
+  confirm.disabled = true;
   try {
-    await apiJson("/api/settings/restart", { method: "POST" });
+    const result = await apiJson("/api/settings/start-over/attempts");
+    startOverAttempts = result.attempts;
+    startOverInterrupted = result.interrupted || [];
+    startOverSuccessful = result.successful || [];
+    startOverUnverified = result.unverified || [];
+    startOverMode = result.mode || "hold-hands";
+    document.getElementById("startOverDeploymentStatus").textContent =
+      startOverDeploymentNotice(startOverSuccessful, startOverUnverified,
+        startOverAttempts.length || startOverInterrupted.length);
+    document.getElementById("startOverFolderPolicy").textContent = startOverMode === "do-it-all"
+      ? "Do It All For Me can also remove verified Studio-created Docker folders and everything in them when data deletion is approved. Existing or unverified folders remain; inspect them manually."
+      : "Host folders remain. After reviewing their contents and backing up anything needed, remove unwanted deployment folders manually.";
+    if (result.active) {
+      status.textContent = "Wait for the active deployment or cleanup to finish.";
+      return;
+    }
+    const interruptedWarning = startOverInterrupted.length
+      ? `<p>Interrupted operations cannot be cleaned automatically. Inspect these resources and any remote jobs manually before proceeding:</p><ul>${startOverInterrupted.map(attempt => `<li>${esc(startOverDescription(attempt))}</li>`).join("")}</ul>`
+      : "";
+    document.getElementById("startOverAttempts").innerHTML = interruptedWarning + (startOverAttempts.length
+      ? `<p>Optionally remove these verified failed attempts:</p>${startOverAttempts.map(attempt => `
+          <div class="field">
+            <label class="check-row"><input type="checkbox" id="startOverAttempt-${esc(attempt.id)}" />
+              <span>${esc(startOverDescription(attempt))}</span></label>
+            ${attempt.method === "truenas" ? "" : `<input class="input" type="password" id="startOverPassword-${esc(attempt.id)}" autocomplete="off" placeholder="SSH password if required; otherwise use SSH key" />`}
+          </div>`).join("")}`
+      : "No verified failed deployments are available for automatic cleanup.");
+    confirm.disabled = false;
+  } catch (e) {
+    status.textContent = "Could not review failed deployments: " + e.message;
+  }
+}
+
+async function restartSetup() {
+  if (startOverBusy || deployInProgress) return;
+  const status = document.getElementById("startOverStatus");
+  const confirm = document.getElementById("startOverConfirm");
+  const cancel = document.getElementById("startOverCancel");
+  const selected = startOverAttempts.filter(attempt => document.getElementById(`startOverAttempt-${attempt.id}`)?.checked);
+  const deleteData = document.getElementById("startOverDeleteData").checked;
+  const passwords = Object.fromEntries(selected.filter(attempt => attempt.method !== "truenas").map(attempt =>
+    [attempt.id, document.getElementById(`startOverPassword-${attempt.id}`)?.value || ""]));
+  startOverBusy = true;
+  confirm.disabled = true;
+  cancel.disabled = true;
+  status.textContent = "Preparing review...";
+  try {
+    const selection = { attempt_ids: selected.map(attempt => attempt.id), delete_data: deleteData };
+    const review = await apiJson("/api/settings/start-over/review", { method: "POST", body: JSON.stringify(selection) });
+    startOverMode = review.mode || startOverMode;
+    startOverSuccessful = review.successful || [];
+    startOverUnverified = review.unverified || [];
+    const targets = selected.length ? selected.map(attempt => `- ${startOverDescription(attempt)}`).join("\n") : "No deployments selected.";
+    const interrupted = startOverInterrupted.length ? "\n\nInterrupted operations require manual inspection; their records will also be erased." : "";
+    const deploymentNotice = startOverDeploymentNotice(startOverSuccessful, startOverUnverified,
+      startOverAttempts.length || startOverInterrupted.length);
+    const folderWarning = startOverMode === "do-it-all"
+      ? "Existing or unverified host folders are preserved. Verified Studio-created Docker folders may be removed only if data deletion is approved."
+      : "Host folders are preserved. Inspect and manually remove unwanted deployment folders after backing up any data you need.";
+    if (!await confirmAction(`Start over and erase Studio setup settings and secrets?\n\n${deploymentNotice ? deploymentNotice + "\n\n" : ""}Failed deployments selected for cleanup:\n${targets}\n\nUnselected services are preserved. ${folderWarning} Cleanup records will be erased after reset.${interrupted}`)) {
+      status.textContent = "Start Over cancelled.";
+      return;
+    }
+    const dataWarning = startOverMode === "do-it-all"
+      ? "Verified Studio-created Docker folders and all their contents may also be permanently deleted. Existing or unverified host folders remain."
+      : "Host folders remain; inspect and remove unwanted folders manually.";
+    if (deleteData && selected.length && !await confirmAction(`Permanently delete verified deployment-managed data for these failed deployments?\n\n${targets}\n\nDocker volumes, TrueNAS-managed volumes and Proxmox root disks may be deleted. ${dataWarning}`)) {
+      status.textContent = "Data deletion cancelled; nothing was reset.";
+      return;
+    }
+    status.textContent = "Cleaning selected deployments and resetting setup...";
+    await apiJson("/api/settings/start-over", {
+      method: "POST", body: JSON.stringify({ ...selection, review_token: review.review_token, ssh_passwords: passwords }),
+    });
     settingsDirty = false;
     location.reload();
-  } catch (e) { toast("Restart failed: " + e.message); }
+  } catch (e) {
+    status.textContent = "Start Over failed; setup settings were preserved, but some selected resources may already have been removed. Inspect them manually and reopen Start Over to refresh: " + e.message;
+  } finally {
+    startOverBusy = false;
+    confirm.disabled = false;
+    cancel.disabled = false;
+  }
 }
 
 async function persistSettings(silent = false, completeOnboarding = false) {
@@ -3436,6 +4191,7 @@ async function persistSettings(silent = false, completeOnboarding = false) {
     title: document.getElementById("setTitle").value || "Playbook Studio",
     theme: document.getElementById("setTheme").value,
     density: document.getElementById("setDensity").value,
+    font_scale: Number(document.getElementById("setFontScale").value),
     accent: document.getElementById("setAccent").value,
     mode: document.getElementById("sideMode").value,
     ansible_user: document.getElementById("setAnsibleUser").value || "root",
@@ -3456,6 +4212,14 @@ async function persistSettings(silent = false, completeOnboarding = false) {
     apt_cache_host: document.getElementById("setAptCache").value,
     show_next_steps: document.getElementById("setShowNextSteps").checked,
   };
+  if (currentView === "wizard" && document.getElementById("wizGitChoice").value === "existing-git") {
+    if (document.getElementById("wizRepoExists")?.value === "no") {
+      payload.gitea_url = document.getElementById("wizGiteaUrl")?.value.trim() || "";
+      payload.git_repo_url = "";
+    } else if (payload.git_repo_url !== (cachedSettingsMeta.git_repo_url || "")) {
+      payload.gitea_url = "";
+    }
+  }
   if (completeOnboarding) payload.onboarding_completed = true;
   const aiK = document.getElementById("setAiKey").value; if (aiK) payload.ai_api_key = aiK;
   const gitT = document.getElementById("setGitToken").value; if (gitT) payload.git_token = gitT;
@@ -3503,7 +4267,7 @@ async function testAiConnection() {
 }
 
 async function testSemaphoreConnection() {
-  if (settingsDirty) { toast("Save or cancel your settings before testing."); return; }
+  if (settingsDirty) { toast(currentView === "wizard" ? "Save wizard configuration before testing." : "Save or cancel your settings before testing."); return; }
   try {
     const res = await apiJson("/api/semaphore/test", { method: "POST" });
     checkServicesHealth(false);
@@ -3515,14 +4279,17 @@ async function testSemaphoreConnection() {
 }
 
 async function testGiteaConnection() {
-  if (settingsDirty) { toast("Save or cancel your settings before testing."); return; }
+  if (settingsDirty) { toast(currentView === "wizard" ? "Save wizard configuration before testing." : "Save or cancel your settings before testing."); return; }
   try {
     const res = await apiJson("/api/git/test", { method: "POST" });
     checkServicesHealth(false);
-    toast(res.user ? `Gitea connected as ${res.user}` : `Gitea ${res.note || "OK"} (${res.url})`);
+    const provider = res.provider || "Git";
+    toast(res.repository
+      ? `${provider} ${res.repository} readable${res.user ? ` as ${res.user}` : " (no token)"}. Write access not tested.`
+      : res.user ? `${provider} connected as ${res.user}` : `${provider} ${res.note || "OK"} (${res.url})`);
   } catch (e) {
     checkServicesHealth(false);
-    toast("Gitea test failed: " + e.message);
+    toast("Git test failed: " + e.message);
   }
 }
 
@@ -3542,6 +4309,17 @@ async function ensureGiteaRepoFromUi() {
     toast(res.message || ("Repo ready: " + res.repo_url));
   } catch (e) {
     toast("Repo setup failed: " + e.message);
+  }
+}
+
+async function applyFontScale(autoSave = false) {
+  const scale = Number(document.getElementById("setFontScale").value);
+  document.documentElement.style.fontSize = `${13.5 * scale / 100}px`;
+  if (autoSave) {
+    try {
+      await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ font_scale: scale }) });
+      cachedSettingsMeta.font_scale = scale;
+    } catch (e) { toast("Font size save failed: " + e.message); }
   }
 }
 

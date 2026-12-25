@@ -1,54 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
+<svg xmlns="http://www.w3.org/2000/svg" class="playbook-logo" viewBox="0 0 512 512" width="100%" height="100%" aria-hidden="true">
   <defs>
     <style type="text/css">
       <![CDATA[
-      /* --- Default Theme (Dark / App Colors Fallback) --- */
-      :root {
-        --pb-bg: var(--color-bg, var(--bg-card, var(--slate-900, #0B1120)));
-        --pb-border-start: var(--color-primary, var(--primary, #00D2FF));
+      /* App themes supply --card, --accent, --border, and --muted. */
+      svg.playbook-logo {
+        --pb-bg: var(--color-bg, var(--bg-card, var(--card, #0B1120)));
+        --pb-border-start: var(--color-primary, var(--primary, var(--accent, #00D2FF)));
         --pb-border-end: var(--color-accent, var(--accent, #10B981));
-        --pb-primary: var(--color-primary, var(--primary, #00D2FF));
+        --pb-primary: var(--color-primary, var(--primary, var(--accent, #00D2FF)));
         --pb-accent: var(--color-accent, var(--accent, #10B981));
-        --pb-glow: var(--color-glow, rgba(0, 210, 255, 0.35));
-        --pb-grid: var(--color-border-subtle, rgba(255, 255, 255, 0.08));
-        --pb-route: var(--color-muted, rgba(255, 255, 255, 0.25));
-      }
-
-      /* --- Light Theme (System preference or active class) --- */
-      @media (prefers-color-scheme: light) {
-        :root:not([data-theme="dark"]):not(.dark) {
-          --pb-bg: var(--color-bg, var(--bg-card, #F8FAFC));
-          --pb-border-start: var(--color-primary, var(--primary, #0284C7));
-          --pb-border-end: var(--color-accent, var(--accent, #059669));
-          --pb-primary: var(--color-primary, var(--primary, #0284C7));
-          --pb-accent: var(--color-accent, var(--accent, #059669));
-          --pb-glow: var(--color-glow, rgba(2, 132, 199, 0.15));
-          --pb-grid: var(--color-border-subtle, rgba(0, 0, 0, 0.06));
-          --pb-route: var(--color-muted, rgba(0, 0, 0, 0.2));
-        }
-      }
-
-      /* --- Explicit theme overrides (Tailwind .dark, [data-theme]) --- */
-      .light, [data-theme="light"], [data-theme="light-mode"] {
-        --pb-bg: var(--color-bg, var(--bg-card, #F8FAFC));
-        --pb-border-start: var(--color-primary, var(--primary, #0284C7));
-        --pb-border-end: var(--color-accent, var(--accent, #059669));
-        --pb-primary: var(--color-primary, var(--primary, #0284C7));
-        --pb-accent: var(--color-accent, var(--accent, #059669));
-        --pb-glow: var(--color-glow, rgba(2, 132, 199, 0.15));
-        --pb-grid: var(--color-border-subtle, rgba(0, 0, 0, 0.06));
-        --pb-route: var(--color-muted, rgba(0, 0, 0, 0.2));
-      }
-
-      .dark, [data-theme="dark"], [data-theme="dark-mode"] {
-        --pb-bg: var(--color-bg, var(--bg-card, #0B1120));
-        --pb-border-start: var(--color-primary, var(--primary, #00D2FF));
-        --pb-border-end: var(--color-accent, var(--accent, #10B981));
-        --pb-primary: var(--color-primary, var(--primary, #00D2FF));
-        --pb-accent: var(--color-accent, var(--accent, #10B981));
-        --pb-glow: var(--color-glow, rgba(0, 210, 255, 0.35));
-        --pb-grid: var(--color-border-subtle, rgba(255, 255, 255, 0.08));
-        --pb-route: var(--color-muted, rgba(255, 255, 255, 0.25));
+        --pb-grid: var(--color-border-subtle, var(--border, rgba(255, 255, 255, 0.08)));
+        --pb-route: var(--color-muted, var(--muted, rgba(255, 255, 255, 0.25)));
       }
 
       /* --- CSS Styling rules --- */

@@ -17,7 +17,7 @@ services:
       PORT: "8420"
       PS_DATA_DIR: /data
       PS_ADMIN_PASSWORD: ${PS_ADMIN_PASSWORD:-}
-      PS_ADMIN_PASSWORD_FILE: /data/.bootstrap-password
+      # PS_ADMIN_PASSWORD_FILE: /data/.bootstrap-password
       PS_ADMIN_USERNAME: ${PS_ADMIN_USERNAME:-admin}
       PS_SECURE_COOKIES: ${PS_SECURE_COOKIES:-false}
       # ------------------------------------------------------------------
