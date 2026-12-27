@@ -50,11 +50,11 @@ Playbook Studio maps your configured notification provider into Semaphore Extra 
 | `initial-setup-LXC.yaml` | Provisioning | *(None)* | `ANSIBLE_PUB_KEY` (`""`), `ANSIBLE_USERNAME` (`ansible`), `ANSIBLE_CONTROLLER_IPS` (`""`), `target_hosts` (`all`), `exclude_hosts` (`[]`) |
 | `initial-setup-VM.yaml` | Provisioning | *(None)* | `ANSIBLE_PUB_KEY` (`""`), `ANSIBLE_USERNAME` (`ansible`), `ANSIBLE_CONTROLLER_IPS` (`""`), `NTP_SERVER` (`""`), `SECONDARY_NTP_SERVER` (`""`), `exclusive_local_ntp` (`true`), `target_hosts` (`all`), `exclude_hosts` (`[]`) |
 | `initial-setup-PVE.yaml` | Provisioning | *(None)* | `APT_CACHE_HOST` (`""`), `APT_CACHE_PORT` (`3142`), `TARGET_TIMEZONE` (`""`), `NTP_SERVER` (`""`), `SECONDARY_NTP_SERVER` (`""`), `exclusive_local_ntp` (`true`), `target_hosts` (`all`), `exclude_hosts` (`[]`) |
-| `harden-hosts.yml` | Security | *(None)* | `DOCKER_PROXY_ALLOWED_IP` (`""`), `dry_run` (`false`), `target_hosts` (`all`), `exclude_hosts` (`[]`) |
+| `harden-hosts.yaml` | Security | *(None)* | `DOCKER_PROXY_ALLOWED_IP` (`""`), `dry_run` (`false`), `target_hosts` (`all`), `exclude_hosts` (`[]`) |
 | `deploy-docker.yaml` | Containers | *(None)* | `DOCKER_USER` (`""`), `target_hosts` (`all`), `exclude_hosts` (`[]`) |
 | `deploy-crowdsec.yaml` | Security | `CROWDSEC_BRAIN_IP` | `CROWDSEC_LAPI_URL` (`""`), `update_brain` (`true`), `update_existing` (`false`), `force_reregister` (`false`), `deploy_new_vms_lxcs` (`false`), `install_bouncer_on_lxc` (`false`), `target_hosts` (`all`), `exclude_hosts` (`[]`) |
 | `deploy-wazuh-agent.yaml` | Security | `WAZUH_MANAGER_IP` | `WAZUH_REGISTRATION_PASSWORD`, `WAZUH_ENROLLMENT_TOKEN`, `WAZUH_AGENT_VERSION`, `WAZUH_MAJOR_VERSION`, `WAZUH_TOKEN_ADDRESS`, `WAZUH_SSL_VERIFICATION` (`full`), `WAZUH_EXTRA_GROUPS`, `WAZUH_DISABLE_REPO` (`true`), `force_reconcile` (`false`), `sync_exact_groups` (`true`), `target_hosts` (`all`), `exclude_hosts` (`[]`) |
-| `deploy-patchmon-agent.yml` | Patching | `PATCHMON_URL`, `PATCHMON_API_KEY`, `PATCHMON_API_SECRET` | `target_hosts` (`all`), `exclude_hosts` (`[]`) |
+| `deploy-patchmon-agent.yaml` | Patching | `PATCHMON_URL`, `PATCHMON_API_KEY`, `PATCHMON_API_SECRET` | `target_hosts` (`all`), `exclude_hosts` (`[]`) |
 | `patchmon-update.yaml` | Patching | `PATCHMON_URL`, `PATCHMON_API_KEY`, `PATCHMON_API_SECRET` | `DOCKER_EXCLUDE_HOSTS` (`""`), `include_phased_updates` (`true`), `reboot_pve` (`false`), `notify_when_up_to_date` (`true`), `exclude_hosts` (`[]`) |
 | `update-apt-packages.yaml` | Patching | *(None)* | `auto_reboot` (`true`), `target_hosts` (`all`), `exclude_hosts` (`[]`) |
 | `dockhand-update.yaml` | Containers | `DOCKHAND_URL`, `DOCKHAND_TOKEN` | `PLEX_URL`, `PLEX_TOKEN`, `target_envs` (`all`), `dry_run` (`false`), `allow_multi_batch_fallback` (`false`), `no_batch_fallback_stacks` (`[]`), `excluded_prefixes`, `target_hosts` (`all`) |
@@ -108,7 +108,7 @@ Configures fresh Proxmox VE 8 (`bookworm`) and PVE 9 (`trixie`) nodes: disables 
 
 ### 2. Security & Agents
 
-#### `harden-hosts.yml`
+#### `harden-hosts.yaml`
 Applies safe baseline hardening across Debian/Ubuntu hosts:
 1. Enforces `PermitRootLogin prohibit-password` on Proxmox VE/PDM nodes (preserving cluster/migration safety) and `PermitRootLogin no` on other hosts via `/etc/ssh/sshd_config.d/00-ansible-hardening.conf` (validated with `sshd -t`).
 2. On non-Proxmox hosts where UFW is currently `inactive`, scans active listening TCP/UDP ports (`ss`) + SSH ports (`sshd -T`), allows them, and enables UFW with incoming `deny`.
@@ -153,7 +153,7 @@ Installs and enrolls `wazuh-agent` on **newly added / unenrolled hosts** (skippi
 
 ### 3. Patching & Container Updates
 
-#### `deploy-patchmon-agent.yml`
+#### `deploy-patchmon-agent.yaml`
 Installs and enrolls the PatchMon reporting agent across Linux hosts.
 - **Required:**
   - `PATCHMON_URL` *(Extra Var)* — Base URL of your PatchMon instance (e.g. `https://patchmon.example.com`).
@@ -212,7 +212,7 @@ Updates `:latest` `dockhand` and `docker-socket-proxy` / `dockerproxy` container
 All playbooks are designed to be configured and run directly from **Semaphore UI** (or pushed automatically via Playbook Studio's **Configure in Semaphore** handoff):
 
 1. **Dry Run Before Applying Changes:**
-   When launching any template from Semaphore's **Run** dialog, toggle **Dry Run** on to execute reachability probes, package/update discovery, CrowdSec Engine cross-checks, and UFW port scans without modifying hosts. *(For `harden-hosts.yml` and `dockhand-update.yaml`, you can also set `dry_run: true` in Extra Variables.)*
+   When launching any template from Semaphore's **Run** dialog, toggle **Dry Run** on to execute reachability probes, package/update discovery, CrowdSec Engine cross-checks, and UFW port scans without modifying hosts. *(For `harden-hosts.yaml` and `dockhand-update.yaml`, you can also set `dry_run: true` in Extra Variables.)*
 
 2. **Variable Group Layout (Extra Variables vs. Secrets):**
    Attach one shared **Variable Group** per project/environment (or let Playbook Studio create/update it):
