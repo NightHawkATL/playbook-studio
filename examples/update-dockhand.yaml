@@ -3,7 +3,7 @@
 # Purpose: Safely update :latest Dockhand and Docker Socket Proxy containers over SSH via native Compose v2.
 # Required Semaphore Variables: (None)
 # Optional Semaphore Variables:
-#   - NOTIFY_URL, NOTIFY_TOKEN (Gotify URL & token; skipped if unset)
+#   - NOTIFY_URL, NOTIFY_TOKEN, NOTIFY_USER, NOTIFY_PROVIDER (Gotify/ntfy/Pushover/Pushbullet/Apprise; skipped if unset)
 #   - docker_wait_timeout (default: 120), target_hosts (default: all), exclude_hosts (default: [])
 
 - name: Check Docker host reachability
@@ -45,25 +45,12 @@
         path: "{{ item }}"
       register: mstat
       check_mode: false
-      loop:
-        - /usr/bin/midclt
-        - /usr/bin/docker
-        - /usr/local/bin/docker
+      loop: [/usr/bin/midclt, /usr/bin/docker, /usr/local/bin/docker]
 
     - name: Store host label and eligibility
       ansible.builtin.set_fact:
         host_label: "{{ ansible_facts['hostname'] | default(inventory_hostname) }}"
-        is_excluded_host: >-
-          {{
-            (inventory_hostname in exclude_hosts)
-            or (mstat.results[0].stat.exists | default(false))
-            or ((ansible_facts['hostname'] | default('') | lower) is search('truenas'))
-            or (
-              not (mstat.results[1].stat.exists | default(false))
-              and not (mstat.results[2].stat.exists | default(false))
-              and ('docker.service' not in ansible_facts['services'])
-            )
-          }}
+        is_excluded_host: "{{ (inventory_hostname in exclude_hosts) or (mstat.results[0].stat.exists | default(false)) or ((ansible_facts['hostname'] | default('') | lower) is search('truenas')) or (not (mstat.results[1].stat.exists | default(false)) and not (mstat.results[2].stat.exists | default(false)) and ('docker.service' not in ansible_facts['services'])) }}"
 
     - name: Skip TrueNAS, excluded, or non-Docker hosts
       ansible.builtin.set_fact:
@@ -81,9 +68,7 @@
             force_apt_get: true
           environment:
             DEBIAN_FRONTEND: noninteractive
-          when:
-            - not ansible_check_mode
-            - ansible_facts['os_family'] == 'Debian'
+          when: not ansible_check_mode and ansible_facts['os_family'] == 'Debian'
 
         - name: Inspect running containers via docker_host_info
           community.docker.docker_host_info:
@@ -137,27 +122,13 @@
                       {%- if wd not in by_dir -%}
                         {%- set _ = by_dir.update({wd: {'project': r.item.project, 'working_dir': wd, 'files': cfg_list, 'services': ([r.item.service] if r.item.service else []), 'names': [r.item.name]}}) -%}
                       {%- else -%}
-                        {%- if r.item.service and r.item.service not in by_dir[wd]['services'] -%}
-                          {%- set _ = by_dir[wd]['services'].append(r.item.service) -%}
-                        {%- endif -%}
-                        {%- if r.item.name not in by_dir[wd]['names'] -%}
-                          {%- set _ = by_dir[wd]['names'].append(r.item.name) -%}
-                        {%- endif -%}
+                        {%- if r.item.service and r.item.service not in by_dir[wd]['services'] -%}{%- set _ = by_dir[wd]['services'].append(r.item.service) -%}{%- endif -%}
+                        {%- if r.item.name not in by_dir[wd]['names'] -%}{%- set _ = by_dir[wd]['names'].append(r.item.name) -%}{%- endif -%}
                       {%- endif -%}
                     {%- endif -%}
                   {%- endfor -%}
                   {{ by_dir.values() | list }}
-                dh_nonlocal: >-
-                  {%- set bad = [] -%}
-                  {%- for c in infra_containers | selectattr('working_dir', 'equalto', '') -%}
-                    {%- set _ = bad.append(c.name ~ ' (standalone)') -%}
-                  {%- endfor -%}
-                  {%- for r in dh_dir_stats.results | default([]) -%}
-                    {%- if not (r.stat.exists | default(false)) -%}
-                      {%- set _ = bad.append(r.item.name ~ ' (missing compose dir)') -%}
-                    {%- endif -%}
-                  {%- endfor -%}
-                  {{ bad }}
+                dh_nonlocal: "{% set bad = [] %}{% for c in infra_containers | selectattr('working_dir', 'equalto', '') %}{% set _ = bad.append(c.name ~ ' (standalone)') %}{% endfor %}{% for r in dh_dir_stats.results | default([]) %}{% if not (r.stat.exists | default(false)) %}{% set _ = bad.append(r.item.name ~ ' (missing compose dir)') %}{% endif %}{% endfor %}{{ bad }}"
 
             - name: Pull and update dockhand/docker-socket services via docker_compose_v2
               community.docker.docker_compose_v2:
@@ -181,28 +152,12 @@
 
             - name: Check for unhealthy infra containers
               ansible.builtin.set_fact:
-                dh_unhealthy: >-
-                  {%- set bad = [] -%}
-                  {%- for h in dh_health_res.results | default([]) -%}
-                    {%- set state = (h.container.State | default({})) -%}
-                    {%- set status = state.get('Status', 'missing') -%}
-                    {%- set health = (state.get('Health', {})).get('Status', 'none') -%}
-                    {%- if (not h.exists) or (status != 'running') or (health in ['unhealthy', 'starting']) -%}
-                      {%- set _ = bad.append(h.item ~ ' (' ~ status ~ '/' ~ health ~ ')') -%}
-                    {%- endif -%}
-                  {%- endfor -%}
-                  {{ bad }}
+                dh_unhealthy: "{% set bad = [] %}{% for h in dh_health_res.results | default([]) %}{% set st = (h.container.State | default({})) %}{% set s = st.get('Status', 'missing') %}{% set hl = (st.get('Health', {})).get('Status', 'none') %}{% if (not h.exists) or (s != 'running') or (hl in ['unhealthy', 'starting']) %}{% set _ = bad.append(h.item ~ ' (' ~ s ~ '/' ~ hl ~ ')') %}{% endif %}{% endfor %}{{ bad }}"
 
             - name: Record infra update outcome
               ansible.builtin.set_fact:
                 dh_updated_names: "{{ dh_compose_res.results | default([]) | selectattr('changed', 'equalto', true) | map(attribute='item.names') | flatten | list }}"
-                dh_self_outcome: >-
-                  {{
-                    'unhealthy' if (dh_unhealthy | length > 0)
-                    else ('nonlocal' if ((dh_compose_targets | length == 0) and (dh_nonlocal | length > 0))
-                    else ('updated' if ((dh_compose_res.results | default([]) | selectattr('changed', 'equalto', true) | list | length) > 0)
-                    else 'up_to_date'))
-                  }}
+                dh_self_outcome: "{{ 'unhealthy' if (dh_unhealthy | length > 0) else ('nonlocal' if ((dh_compose_targets | length == 0) and (dh_nonlocal | length > 0)) else ('updated' if ((dh_compose_res.results | default([]) | selectattr('changed', 'equalto', true) | list | length) > 0) else 'up_to_date')) }}"
       rescue:
         - name: Record failed infra update
           ansible.builtin.set_fact:
@@ -215,53 +170,75 @@
   gather_facts: false
   become: false
   vars:
-    notify_url: "{{ NOTIFY_URL | default('', true) | trim | regex_replace('/+$', '') }}"
+    notify_url: "{{ NOTIFY_URL | default('', true) | trim }}"
     notify_token: "{{ NOTIFY_TOKEN | default('', true) | trim }}"
+    notify_user: "{{ NOTIFY_USER | default('', true) | trim }}"
+    notify_provider: "{{ NOTIFY_PROVIDER | default('', true) | trim | lower }}"
     rv: "{{ groups['reachable_docker_hosts'] | default([]) | map('extract', hostvars) | list }}"
-    updated_hosts: >-
-      {%- set out = [] -%}
-      {%- for hv in rv -%}
-        {%- if hv.get('dh_self_outcome') == 'updated' -%}
-          {%- set _ = out.append(hv.get('host_label', hv.get('inventory_hostname')) ~ ' (' ~ (hv.get('dh_updated_names', []) | join(', ')) ~ ')') -%}
-        {%- endif -%}
-      {%- endfor -%}
-      {{ out }}
+    updated_hosts: "{% set o = [] %}{% for hv in rv %}{% if hv.get('dh_self_outcome') == 'updated' %}{% set _ = o.append(hv.get('host_label', hv.get('inventory_hostname')) ~ ' (' ~ (hv.get('dh_updated_names', []) | join(', ')) ~ ')') %}{% endif %}{% endfor %}{{ o }}"
     up_to_date_hosts: "{{ rv | selectattr('dh_self_outcome', 'defined') | selectattr('dh_self_outcome', 'equalto', 'up_to_date') | map(attribute='host_label') | sort | list }}"
     unhealthy_hosts: "{{ rv | selectattr('dh_self_outcome', 'defined') | selectattr('dh_self_outcome', 'equalto', 'unhealthy') | map(attribute='host_label') | sort | list }}"
     nonlocal_hosts: "{{ rv | selectattr('dh_self_outcome', 'defined') | selectattr('dh_self_outcome', 'equalto', 'nonlocal') | map(attribute='host_label') | sort | list }}"
-    failed_hosts: >-
-      {{
-        ((rv | selectattr('dh_self_outcome', 'defined') | selectattr('dh_self_outcome', 'equalto', 'failed') | list)
-        + (rv | selectattr('dh_self_outcome', 'undefined') | list))
-        | selectattr('host_label', 'defined') | map(attribute='host_label') | unique | sort | list
-      }}
+    failed_hosts: "{{ ((rv | selectattr('dh_self_outcome', 'defined') | selectattr('dh_self_outcome', 'equalto', 'failed') | list) + (rv | selectattr('dh_self_outcome', 'undefined') | list)) | selectattr('host_label', 'defined') | map(attribute='host_label') | unique | sort | list }}"
     unreach_list: "{{ groups['unreachable_docker_hosts'] | default([]) }}"
 
   tasks:
-    - name: Post summary notification
-      ansible.builtin.uri:
-        url: "{{ notify_url }}/message"
-        method: POST
-        headers:
-          X-Gotify-Key: "{{ notify_token }}"
-          User-Agent: "ansible-playbook-studio/1.0"
-          Content-Type: "application/json"
-        body_format: json
-        body:
-          title: "Dockhand/Socket Updates - Updated: {{ updated_hosts | length }}, Up-to-date: {{ up_to_date_hosts | length }}, Failed/Unhealthy: {{ failed_hosts | length + unhealthy_hosts | length }}"
-          priority: "{{ (9 if ((failed_hosts | length > 0) or (unhealthy_hosts | length > 0)) else (7 if (unreach_list | length > 0) else 5)) | int }}"
-          message: |-
-            Dockhand & Docker Socket Proxy Updates Complete:
-            - Updated & Healthy ({{ updated_hosts | length }}): {{ updated_hosts | join(', ') or 'None' }}
-            - Already Latest ({{ up_to_date_hosts | length }}): {{ up_to_date_hosts | join(', ') or 'None' }}
-            - Unhealthy ({{ unhealthy_hosts | length }}): {{ unhealthy_hosts | join(', ') or 'None' }}
-            - Standalone / Missing Compose Dir ({{ nonlocal_hosts | length }}): {{ nonlocal_hosts | join(', ') or 'None' }}
-            - Failed ({{ failed_hosts | length }}): {{ failed_hosts | join(', ') or 'None' }}
-            - Unreachable ({{ unreach_list | length }}): {{ unreach_list | join(', ') or 'None' }}
-        status_code: [200, 201, 204]
-      when:
-        - notify_url | length > 0
-        - notify_token | length > 0
+    - name: Dispatch combined notification (Gotify / ntfy / Pushover / Pushbullet / Apprise)
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - |
+            import json, os, shutil, subprocess, sys, urllib.parse, urllib.request
+            u, t, r, p = os.environ.get("N_URL", "").strip(), os.environ.get("N_TOK", "").strip(), os.environ.get("N_USR", "").strip(), os.environ.get("N_PRV", "").strip().lower()
+            ttl, msg, pri = " ".join(os.environ.get("N_TTL", "").split()), os.environ.get("N_MSG", ""), int(os.environ.get("N_PRI", "5"))
+            if not p:
+                if u:
+                    if not u.lower().startswith(("http://", "https://")): p = "apprise"
+                    else:
+                        pt = urllib.parse.urlsplit(u).path.strip("/").lower()
+                        p = "apprise" if (pt.endswith("notify") or "apprise" in u.lower()) else ("ntfy" if (pt and pt != "message") else ("gotify" if t else ""))
+                elif t and r: p = "pushover"
+                elif t: p = "pushbullet"
+            if not p: sys.exit(0)
+            def post(ep, b, h):
+                urllib.request.urlopen(urllib.request.Request(ep, data=b, headers={"User-Agent": "ansible-playbook-studio/1.0", **h}, method="POST"), timeout=30)
+            if p == "gotify" and u and t:
+                ep = u.rstrip("/") if u.rstrip("/").endswith("/message") else f"{u.rstrip('/')}/message"
+                post(ep, json.dumps({"title": ttl, "message": msg, "priority": pri}).encode(), {"X-Gotify-Key": t, "Content-Type": "application/json"})
+            elif p == "ntfy" and u:
+                h = {"Title": ttl, "Priority": ("5" if pri >= 9 else ("4" if pri >= 8 else "3"))}
+                if t: h["Authorization"] = f"Bearer {t}"
+                post(u, msg.encode("utf-8"), h)
+            elif p == "pushover" and t and r:
+                post("https://api.pushover.net/1/messages.json", json.dumps({"token": t, "user": r, "title": ttl, "message": msg, "priority": (1 if pri >= 8 else 0)}).encode(), {"Content-Type": "application/json"})
+            elif p == "pushbullet" and t:
+                post("https://api.pushbullet.com/v2/pushes", json.dumps({"type": "note", "title": ttl, "body": msg}).encode(), {"Access-Token": t, "Content-Type": "application/json"})
+            elif p == "apprise" and u:
+                if u.lower().startswith(("http://", "https://")):
+                    h = {"Content-Type": "application/json"}
+                    if t: h["Authorization"] = f"Bearer {t}"
+                    post(u, json.dumps({"title": ttl, "body": msg, "type": ("failure" if pri >= 9 else ("warning" if pri >= 7 else "info"))}).encode(), h)
+                elif shutil.which("apprise"): subprocess.run(["apprise", "-t", ttl, "-b", msg, u], check=True)
+                else: sys.stderr.write("Apprise CLI not installed; skipping non-HTTP Apprise URL.\n")
+      environment:
+        N_URL: "{{ notify_url }}"
+        N_TOK: "{{ notify_token }}"
+        N_USR: "{{ notify_user }}"
+        N_PRV: "{{ notify_provider }}"
+        N_TTL: "Dockhand/Socket Updates - Updated: {{ updated_hosts | length }}, Up-to-date: {{ up_to_date_hosts | length }}, Failed/Unhealthy: {{ failed_hosts | length + unhealthy_hosts | length }}"
+        N_PRI: "{{ 9 if ((failed_hosts | length > 0) or (unhealthy_hosts | length > 0)) else (7 if (unreach_list | length > 0) else 5) }}"
+        N_MSG: |-
+          Dockhand & Docker Socket Proxy Updates Complete:
+          - Updated & Healthy ({{ updated_hosts | length }}): {{ updated_hosts | join(', ') or 'None' }}
+          - Already Latest ({{ up_to_date_hosts | length }}): {{ up_to_date_hosts | join(', ') or 'None' }}
+          - Unhealthy ({{ unhealthy_hosts | length }}): {{ unhealthy_hosts | join(', ') or 'None' }}
+          - Standalone / Missing Compose Dir ({{ nonlocal_hosts | length }}): {{ nonlocal_hosts | join(', ') or 'None' }}
+          - Failed ({{ failed_hosts | length }}): {{ failed_hosts | join(', ') or 'None' }}
+          - Unreachable ({{ unreach_list | length }}): {{ unreach_list | join(', ') or 'None' }}
+      no_log: true
+      changed_when: false
+      when: (notify_url | length > 0) or (notify_token | length > 0)
 
     - name: Fail job if any update failed or is unhealthy
       ansible.builtin.fail:
