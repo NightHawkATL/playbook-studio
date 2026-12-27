@@ -7,7 +7,7 @@ Every playbook in this folder:
 - Includes `check_mode: false` on SSH reachability probes (`wait_for_connection`) and read-only discovery tasks so Semaphore **Dry Run (`--check`)** works cleanly.
 - Uses non-interactive APT flags (`force_apt_get: true`, `force-confdef,force-confold`, `NEEDRESTART_MODE: "a"`, `async: 900`) and safe `ignore_unreachable: true` reboot handling.
 - Automatically skips **TrueNAS SCALE** appliances (`/usr/bin/midclt` / `truenas` hostname) and any hosts listed in `exclude_hosts`.
-- Sends **one combined summary notification** per run from `localhost` (instead of per-host spam) via `NOTIFY_URL` + `NOTIFY_TOKEN` (`body_format: json`, `User-Agent: "ansible-playbook-studio/1.0"`).
+- Sends **one combined summary notification** per run from `localhost` (instead of per-host spam), skipped cleanly when notification variables are unset.
 - Fits within Playbook Studio's **16 KiB** per-example size limit so any file can be imported directly or selected as an AI style reference.
 
 ---
@@ -27,13 +27,18 @@ Add these to your Semaphore **Environment** variable group for cleaner logs and 
 | `ANSIBLE_PIPELINING` | `true` | Reduces SSH round-trips per task |
 | `PYTHONWARNINGS` | `ignore:DSA is deprecated:UserWarning` | Silences Python `cryptography` DSA deprecation noise |
 
-### Optional Combined Notifications (`NOTIFY_URL` & `NOTIFY_TOKEN`)
-All 13 playbooks support optional **Gotify** summary notifications. Add these to a Semaphore Variable Group if you want alerts; **leave them unset to skip notifications cleanly**:
+### Optional Combined Notifications (Gotify, ntfy, Pushover, Pushbullet, Apprise)
+Playbook Studio maps your configured notification provider into Semaphore Extra Variables and Secrets. Leave notification variables unset to skip notifications cleanly:
 
-| Variable | Placement | Example / Notes |
-| :--- | :--- | :--- |
-| `NOTIFY_URL` | Extra Variables | `https://gotify.example.com` or `http://192.168.1.50:8080` (playbook posts to `{{ NOTIFY_URL }}/message`) |
-| `NOTIFY_TOKEN` | Secrets | Gotify application token (`X-Gotify-Key`) |
+| Provider | Extra Variables | Secrets | Notes |
+| :--- | :--- | :--- | :--- |
+| **Gotify** | `NOTIFY_URL` | `NOTIFY_TOKEN` | Base URL (e.g. `https://gotify.example.com`) + Application Token |
+| **ntfy** | `NOTIFY_URL` | `NOTIFY_TOKEN` *(optional)* | Full topic URL (e.g. `https://ntfy.sh/my-topic`) + optional Access Token |
+| **Pushover** | *(none)* | `NOTIFY_TOKEN`, `NOTIFY_USER` | Application API Token + Pushover User Key |
+| **Pushbullet** | *(none)* | `NOTIFY_TOKEN` | Access Token |
+| **Apprise** | `NOTIFY_URL` | *(none)* | Apprise API HTTP URL (e.g. `https://apprise.example.com/notify`) or service URL (e.g. `discord://...`, requires `apprise` CLI on controller) |
+
+*(Optional: `NOTIFY_PROVIDER` can also be set to `gotify`, `ntfy`, `pushover`, `pushbullet`, or `apprise` to force a specific backend.)*
 
 ---
 
@@ -55,7 +60,7 @@ All 13 playbooks support optional **Gotify** summary notifications. Add these to
 | `dockhand-update.yaml` | Containers | `DOCKHAND_URL`, `DOCKHAND_TOKEN` | `PLEX_URL`, `PLEX_TOKEN`, `target_envs` (`all`), `dry_run` (`false`), `allow_multi_batch_fallback` (`false`), `no_batch_fallback_stacks` (`[]`), `excluded_prefixes`, `target_hosts` (`all`) |
 | `update-dockhand.yaml` | Containers | *(None)* | `docker_wait_timeout` (`120`), `target_hosts` (`all`), `exclude_hosts` (`[]`) |
 
-*(All 13 playbooks also accept optional `NOTIFY_URL` and `NOTIFY_TOKEN`.)*
+*(All 13 playbooks also accept optional notification variables: `NOTIFY_URL`, `NOTIFY_TOKEN`, `NOTIFY_USER`, and `NOTIFY_PROVIDER`.)*
 
 ---
 
