@@ -1,0 +1,499 @@
+---
+# Playbook Studio Qualified Example
+# Purpose: Install and enroll Wazuh 4.x/5.x agents on new hosts with auto-computed group tags.
+# Required Semaphore Variables:
+#   - WAZUH_MANAGER_IP (Extra Var: IP of Wazuh Manager server)
+# Optional Semaphore Variables:
+#   - WAZUH_REGISTRATION_PASSWORD, WAZUH_ENROLLMENT_TOKEN (Secrets: if required by Manager)
+#   - WAZUH_AGENT_VERSION, WAZUH_MAJOR_VERSION, WAZUH_TOKEN_ADDRESS, WAZUH_EXTRA_GROUPS
+#   - NOTIFY_URL, NOTIFY_TOKEN (Gotify URL & token; skipped if unset)
+#   - force_reconcile (default: false), target_hosts (default: all), exclude_hosts (default: [])
+
+- name: Check host reachability
+  hosts: "{{ target_hosts | default('all') }}"
+  gather_facts: false
+  tasks:
+    - name: Probe SSH reachability on target hosts
+      block:
+        - name: Wait up to 10s for SSH connection
+          ansible.builtin.wait_for_connection:
+            connect_timeout: 5
+            sleep: 2
+            timeout: 10
+          check_mode: false
+
+        - name: Add host to reachable_hosts
+          ansible.builtin.group_by:
+            key: reachable_hosts
+      rescue:
+        - name: Add host to unreachable_hosts
+          ansible.builtin.group_by:
+            key: unreachable_hosts
+
+- name: Discover host capabilities and compute Wazuh groups
+  hosts: reachable_hosts
+  gather_facts: true
+  become: true
+  vars:
+    wazuh_server_ip: "{{ WAZUH_MANAGER_IP | default('', true) | trim }}"
+    wazuh_extra_groups: "{{ WAZUH_EXTRA_GROUPS | default('', true) | trim }}"
+    force_reconcile: false
+    exclude_hosts: []
+  tasks:
+    - name: Verify WAZUH_MANAGER_IP is configured
+      ansible.builtin.assert:
+        that:
+          - wazuh_server_ip | length > 0
+        fail_msg: "Set WAZUH_MANAGER_IP in Semaphore Variable Group."
+      run_once: true
+
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+      check_mode: false
+
+    - name: Check platform and existing Wazuh markers
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: mstat
+      check_mode: false
+      loop:
+        - /etc/pve
+        - /usr/bin/midclt
+        - /usr/bin/docker
+        - /usr/local/bin/docker
+        - /var/wazuh-manager/bin/agent_groups
+        - /var/ossec/bin/wazuh-agentd
+        - /var/ossec/etc/client.keys
+
+    - name: Store host role and existing enrollment flags
+      ansible.builtin.set_fact:
+        host_label: "{{ ansible_facts['hostname'] | default(inventory_hostname) }}"
+        is_pve_marker: "{{ mstat.results[0].stat.exists | default(false) }}"
+        has_docker_bin: "{{ (mstat.results[2].stat.exists | default(false)) or (mstat.results[3].stat.exists | default(false)) }}"
+        is_wazuh_manager: "{{ inventory_hostname == wazuh_server_ip or (ansible_host | default('')) == wazuh_server_ip or ('wazuh-manager.service' in ansible_facts['services']) or (mstat.results[4].stat.exists | default(false)) or ((ansible_facts['hostname'] | default('') | lower) == 'wazuh') }}"
+        is_excluded_host: "{{ (inventory_hostname in exclude_hosts) or (mstat.results[1].stat.exists | default(false)) or ((ansible_facts['hostname'] | default('') | lower) is search('truenas')) }}"
+        agent_already_enrolled: "{{ (('wazuh-agent.service' in ansible_facts['services']) or (mstat.results[5].stat.exists | default(false))) and (mstat.results[6].stat.exists | default(false)) and ((mstat.results[6].stat.size | default(0) | int) > 0) }}"
+
+    - name: Compute automatic Wazuh groups from hostname, facts, and inventory
+      ansible.builtin.set_fact:
+        computed_groups_list: >-
+          {%- set g = [] -%}
+          {%- set arch = (ansible_facts['architecture'] | default('') | lower) -%}
+          {%- set distro = (ansible_facts['distribution'] | default('') | lower) -%}
+          {%- set vtype = (ansible_facts['virtualization_type'] | default('') | lower) -%}
+          {%- set vrole = (ansible_facts['virtualization_role'] | default('') | lower) -%}
+          {%- set hl = (host_label | lower) -%}
+          {%- if arch in ['x86_64', 'amd64'] -%}{%- set _ = g.append('amd64') -%}
+          {%- elif arch in ['aarch64', 'arm64'] -%}{%- set _ = g.append('arm64') -%}{%- endif -%}
+          {%- if distro == 'ubuntu' -%}{%- set _ = g.append('ubuntu') -%}{%- endif -%}
+          {%- set is_pve = ('proxmox_hosts' in group_names) or (is_pve_marker | bool) or (hl is match('^pve[0-9]*$')) -%}
+          {%- set is_ct = vtype in ['lxc', 'lxc-libvirt'] -%}
+          {%- set is_vm = (not is_ct) and ((vrole == 'guest') or ('vms_lxcs' in group_names)) -%}
+          {%- if is_pve -%}{%- set _ = g.append('proxmox') -%}{%- endif -%}
+          {%- if is_ct -%}{%- set _ = g.append('ct') -%}
+          {%- elif is_vm -%}{%- set _ = g.append('vm') -%}
+          {%- else -%}{%- set _ = g.append('host') -%}{%- endif -%}
+          {%- if ('docker_hosts' in group_names) or ((not is_pve) and (('dock' in hl) or (has_docker_bin | bool) or ('docker.service' in ansible_facts['services']))) -%}{%- set _ = g.append('docker') -%}{%- endif -%}
+          {%- for x in (wazuh_extra_groups.split(',') if wazuh_extra_groups else []) -%}
+            {%- if x | trim | length > 0 -%}{%- set _ = g.append(x | trim) -%}{%- endif -%}
+          {%- endfor -%}
+          {%- if g | length == 0 -%}{%- set _ = g.append('default') -%}{%- endif -%}
+          {{ g | unique | sort | list }}
+
+    - name: Store comma-separated group string and skip non-target hosts
+      ansible.builtin.set_fact:
+        host_wazuh_groups: "{{ computed_groups_list | join(',') }}"
+
+    - name: Skip Manager, excluded/TrueNAS, unsupported OS, and already-enrolled hosts
+      ansible.builtin.set_fact:
+        wazuh_outcome: "{{ 'already_installed' if (not (is_wazuh_manager | bool) and not (is_excluded_host | bool) and (ansible_facts['os_family'] in ['Debian', 'RedHat']) and (agent_already_enrolled | bool) and not (force_reconcile | bool)) else 'skipped' }}"
+        wazuh_skip_reason: "{{ 'Wazuh Manager' if (is_wazuh_manager | bool) else ('Excluded/TrueNAS' if (is_excluded_host | bool) else ('Unsupported OS' if (ansible_facts['os_family'] not in ['Debian', 'RedHat']) else 'Already enrolled')) }}"
+      when: (is_wazuh_manager | bool) or (is_excluded_host | bool) or (ansible_facts['os_family'] not in ['Debian', 'RedHat']) or ((agent_already_enrolled | bool) and not (force_reconcile | bool))
+
+- name: Prepare Wazuh Manager groups and 5.x token if needed
+  hosts: reachable_hosts
+  gather_facts: false
+  become: true
+  vars:
+    wazuh_server_ip: "{{ WAZUH_MANAGER_IP | default('', true) | trim }}"
+    wazuh_major_override: "{{ WAZUH_MAJOR_VERSION | default('', true) | trim }}"
+    wazuh_token_input: "{{ WAZUH_ENROLLMENT_TOKEN | default('', true) | trim }}"
+    wazuh_token_addr: "{{ WAZUH_TOKEN_ADDRESS | default(wazuh_server_ip, true) | trim }}"
+  tasks:
+    - name: Collect required groups across new target hosts
+      ansible.builtin.set_fact:
+        req_groups: "{{ groups['reachable_hosts'] | default([]) | map('extract', hostvars) | selectattr('wazuh_outcome', 'undefined') | map(attribute='computed_groups_list', default=[]) | flatten | unique | sort | list }}"
+      when: is_wazuh_manager | bool
+
+    - name: Detect Manager version, create missing groups, and mint 5.x token
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import json, os, subprocess
+            desired = json.loads(os.environ["GRPS"])
+            has_new = os.environ["NEW"].lower() == "true"
+            dry = os.environ["DRY"].lower() == "true"
+            tok = os.environ.get("TOK", "").strip()
+            addr = os.environ.get("ADDR", "").strip()
+            ov = os.environ.get("OV", "").strip()
+            major = 5 if os.path.exists("/var/wazuh-manager/bin/agent_groups") else 4
+            if ov in ("4", "5"): major = int(ov)
+            bdir = "/var/wazuh-manager/bin" if major >= 5 else "/var/ossec/bin"
+            vpath = "/var/wazuh-manager/VERSION.json" if major >= 5 else "/var/ossec/VERSION.json"
+            ver = f"{major}.x"
+            if os.path.exists(vpath):
+                try: ver = json.load(open(vpath, encoding="utf-8")).get("version", ver)
+                except Exception: pass
+            ag = os.path.join(bdir, "agent_groups")
+            created = []
+            if has_new and os.path.exists(ag):
+                ex = {ln.split()[0].rstrip(",") for ln in subprocess.run([ag, "-l"], capture_output=True, text=True).stdout.splitlines() if ln.strip() and not ln.strip().lower().startswith(("available", "groups", "---"))}
+                for g in desired:
+                    if g not in ex:
+                        if not dry: subprocess.run([ag, "-a", "-g", g, "-q"], capture_output=True, text=True, check=True)
+                        created.append(g)
+            err = ""
+            if has_new and major >= 5 and not tok and not dry:
+                ab = "/var/wazuh-manager/bin/wazuh-manager-authd"
+                if os.path.exists(ab):
+                    tp = subprocess.run([ab, "--create-enrollment-token", "--address", addr, "--ttl", "2h", "--description", "ansible-deploy"], capture_output=True, text=True)
+                    if tp.returncode == 0 and tp.stdout.strip(): tok = tp.stdout.strip().splitlines()[-1].strip()
+                    else: err = (tp.stderr or tp.stdout or "Token mint failed").strip()
+            print(json.dumps({"major": major, "version": ver, "created": created, "token": tok, "token_error": err}))
+      environment:
+        GRPS: "{{ req_groups | to_json }}"
+        NEW: "{{ (req_groups | length) > 0 }}"
+        DRY: "{{ ansible_check_mode | default(false) | bool }}"
+        TOK: "{{ wazuh_token_input }}"
+        ADDR: "{{ wazuh_token_addr }}"
+        OV: "{{ wazuh_major_override }}"
+      register: mgr_prep_raw
+      check_mode: false
+      changed_when: ((mgr_prep_raw.stdout_lines | default(['{}'])) | last | from_json).created | default([]) | length > 0
+      when: is_wazuh_manager | bool
+
+    - name: Store Manager version and token facts
+      ansible.builtin.set_fact:
+        detected_wazuh_major: "{{ ((mgr_prep_raw.stdout_lines | last) | from_json).major | default(4) | int }}"
+        detected_wazuh_version: "{{ ((mgr_prep_raw.stdout_lines | last) | from_json).version | default('unknown') }}"
+        active_enrollment_token: "{{ ((mgr_prep_raw.stdout_lines | last) | from_json).token | default('') }}"
+        token_err: "{{ ((mgr_prep_raw.stdout_lines | last) | from_json).token_error | default('') }}"
+      no_log: true
+      when: is_wazuh_manager | bool and ((mgr_prep_raw.stdout_lines | default([]) | length) > 0)
+
+    - name: Fail if 5.x Manager failed to mint enrollment token
+      ansible.builtin.fail:
+        msg: "Wazuh 5.x token mint failed: {{ token_err }}"
+      when: is_wazuh_manager | bool and not ansible_check_mode and ((req_groups | default([]) | length) > 0) and ((detected_wazuh_major | default(4) | int) >= 5) and ((active_enrollment_token | default('') | length) == 0)
+
+- name: Install and enroll Wazuh agent on new hosts
+  hosts: reachable_hosts
+  gather_facts: false
+  become: true
+  vars:
+    wazuh_server_ip: "{{ WAZUH_MANAGER_IP | default('', true) | trim }}"
+    wazuh_agent_version: "{{ WAZUH_AGENT_VERSION | default('', true) | trim }}"
+    wazuh_reg_pass: "{{ WAZUH_REGISTRATION_PASSWORD | default('', true) | trim }}"
+    wazuh_ssl_verification: "{{ WAZUH_SSL_VERIFICATION | default('full', true) | trim }}"
+    wazuh_major_override: "{{ WAZUH_MAJOR_VERSION | default('', true) | trim }}"
+    wazuh_token_input: "{{ WAZUH_ENROLLMENT_TOKEN | default('', true) | trim }}"
+    disable_wazuh_repo: "{{ WAZUH_DISABLE_REPO | default(true) | bool }}"
+  tasks:
+    - name: Resolve Manager host and version/token
+      ansible.builtin.set_fact:
+        mgr_host: "{{ (groups['reachable_hosts'] | default([]) | map('extract', hostvars) | selectattr('is_wazuh_manager', 'defined') | selectattr('is_wazuh_manager', 'equalto', true) | map(attribute='inventory_hostname') | first) | default('') }}"
+      when: wazuh_outcome is not defined
+
+    - name: Set effective Wazuh major version and token
+      ansible.builtin.set_fact:
+        wazuh_major: "{{ (hostvars[mgr_host].detected_wazuh_major | int) if ((mgr_host | length > 0) and (hostvars[mgr_host].detected_wazuh_major is defined)) else (5 if (wazuh_major_override == '5' or (wazuh_token_input | length > 0)) else 4) }}"
+        wazuh_token: "{{ hostvars[mgr_host].active_enrollment_token if ((mgr_host | length > 0) and (hostvars[mgr_host].active_enrollment_token is defined)) else wazuh_token_input }}"
+      no_log: true
+      when: wazuh_outcome is not defined
+
+    - name: Install and enroll Wazuh agent
+      when: wazuh_outcome is not defined
+      block:
+        - name: Install APT prerequisites (Debian)
+          ansible.builtin.apt:
+            name: [gnupg, curl, ca-certificates]
+            state: present
+            update_cache: true
+            force_apt_get: true
+            dpkg_options: "force-confdef,force-confold"
+          environment:
+            DEBIAN_FRONTEND: noninteractive
+            APT_LISTCHANGES_FRONTEND: none
+            UCF_FORCE_CONFFOLD: "1"
+            NEEDRESTART_MODE: "a"
+          when: ansible_facts['os_family'] == 'Debian'
+
+        - name: Check Wazuh GPG keyring (Debian)
+          ansible.builtin.stat:
+            path: /usr/share/keyrings/wazuh.gpg
+          register: gpg_stat
+          check_mode: false
+          when: ansible_facts['os_family'] == 'Debian'
+
+        - name: Download and dearmor Wazuh GPG key (Debian)
+          when: ansible_facts['os_family'] == 'Debian' and not (gpg_stat.stat.exists | default(false))
+          block:
+            - name: Download GPG key
+              ansible.builtin.get_url:
+                url: https://packages.wazuh.com/key/GPG-KEY-WAZUH
+                dest: /tmp/GPG-KEY-WAZUH.asc
+                mode: "0644"
+
+            - name: Dearmor GPG key
+              ansible.builtin.command: gpg --dearmor --yes -o /usr/share/keyrings/wazuh.gpg /tmp/GPG-KEY-WAZUH.asc
+              changed_when: true
+
+            - name: Cleanup temp GPG key
+              ansible.builtin.file:
+                path: /tmp/GPG-KEY-WAZUH.asc
+                state: absent
+
+        - name: Configure Wazuh APT repository (Debian)
+          ansible.builtin.copy:
+            dest: /etc/apt/sources.list.d/wazuh.list
+            mode: "0644"
+            content: |
+              deb [signed-by=/usr/share/keyrings/wazuh.gpg] {{ 'https://packages.wazuh.com/production/5.x/apt/' if ((wazuh_major | int) >= 5) else 'https://packages.wazuh.com/4.x/apt/' }} stable main
+          when: ansible_facts['os_family'] == 'Debian'
+
+        - name: Install wazuh-agent (Debian)
+          ansible.builtin.apt:
+            name: "{{ ('wazuh-agent=' ~ wazuh_agent_version) if (wazuh_agent_version | length > 0) else 'wazuh-agent' }}"
+            state: present
+            update_cache: true
+            force_apt_get: true
+            dpkg_options: "force-confdef,force-confold"
+          environment: "{{ {'DEBIAN_FRONTEND': 'noninteractive', 'APT_LISTCHANGES_FRONTEND': 'none', 'UCF_FORCE_CONFFOLD': '1', 'NEEDRESTART_MODE': 'a', 'WAZUH_AGENT_GROUP': host_wazuh_groups, 'WAZUH_AGENT_NAME': host_label} | combine({'WAZUH_ENROLLMENT_TOKEN': wazuh_token, 'WAZUH_SSL_VERIFICATION': wazuh_ssl_verification} if ((wazuh_major | int) >= 5 and (wazuh_token | length > 0)) else {'WAZUH_MANAGER': wazuh_server_ip}) | combine({'WAZUH_REGISTRATION_PASSWORD': wazuh_reg_pass} if ((wazuh_major | int) < 5 and (wazuh_reg_pass | length > 0)) else {}) }}"
+          no_log: true
+          when: ansible_facts['os_family'] == 'Debian'
+
+        - name: Import Wazuh GPG key (RedHat)
+          ansible.builtin.rpm_key:
+            key: https://packages.wazuh.com/key/GPG-KEY-WAZUH
+            state: present
+          when: ansible_facts['os_family'] == 'RedHat'
+
+        - name: Configure Wazuh YUM/DNF repo (RedHat)
+          ansible.builtin.yum_repository:
+            name: wazuh
+            description: "EL-$releasever - Wazuh"
+            baseurl: "{{ 'https://packages.wazuh.com/production/5.x/yum/' if ((wazuh_major | int) >= 5) else 'https://packages.wazuh.com/4.x/yum/' }}"
+            gpgcheck: true
+            gpgkey: https://packages.wazuh.com/key/GPG-KEY-WAZUH
+            enabled: true
+            protect: true
+          when: ansible_facts['os_family'] == 'RedHat'
+
+        - name: Install wazuh-agent (RedHat)
+          ansible.builtin.package:
+            name: "{{ ('wazuh-agent-' ~ wazuh_agent_version) if (wazuh_agent_version | length > 0) else 'wazuh-agent' }}"
+            state: present
+          environment: "{{ {'WAZUH_AGENT_GROUP': host_wazuh_groups, 'WAZUH_AGENT_NAME': host_label} | combine({'WAZUH_ENROLLMENT_TOKEN': wazuh_token, 'WAZUH_SSL_VERIFICATION': wazuh_ssl_verification} if ((wazuh_major | int) >= 5 and (wazuh_token | length > 0)) else {'WAZUH_MANAGER': wazuh_server_ip}) | combine({'WAZUH_REGISTRATION_PASSWORD': wazuh_reg_pass} if ((wazuh_major | int) < 5 and (wazuh_reg_pass | length > 0)) else {}) }}"
+          no_log: true
+          when: ansible_facts['os_family'] == 'RedHat'
+
+        - name: Check ossec.conf, client.keys, and 5.x auth binary
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          register: pstats
+          check_mode: false
+          loop:
+            - /var/ossec/etc/ossec.conf
+            - /var/ossec/etc/client.keys
+            - /var/ossec/bin/wazuh-agent-auth
+
+        - name: Ensure ossec.conf manager address matches (4.x)
+          ansible.builtin.replace:
+            path: /var/ossec/etc/ossec.conf
+            regexp: '(<server>[\s\S]*?<address>)[^<]*(</address>)'
+            replace: '\g<1>{{ wazuh_server_ip }}\g<2>'
+          register: conf_upd
+          when: (wazuh_major | int) < 5 and (pstats.results[0].stat.exists | default(false))
+
+        - name: Enroll 5.x agent if client.keys missing
+          when: not ansible_check_mode and ((wazuh_major | int) >= 5) and (wazuh_token | length > 0) and (pstats.results[2].stat.exists | default(false)) and not ((pstats.results[1].stat.exists | default(false)) and ((pstats.results[1].stat.size | default(0) | int) > 0))
+          block:
+            - name: Write temp token file
+              ansible.builtin.copy:
+                dest: /tmp/wazuh-enrollment.token
+                content: "{{ wazuh_token }}\n"
+                mode: "0600"
+              no_log: true
+
+            - name: Run wazuh-agent-auth
+              ansible.builtin.command: /var/ossec/bin/wazuh-agent-auth --token-file /tmp/wazuh-enrollment.token
+              changed_when: true
+          always:
+            - name: Remove temp token file
+              ansible.builtin.file:
+                path: /tmp/wazuh-enrollment.token
+                state: absent
+
+        - name: Enable and start wazuh-agent
+          ansible.builtin.systemd:
+            name: wazuh-agent
+            enabled: true
+            state: "{{ 'restarted' if (conf_upd.changed | default(false)) else 'started' }}"
+            daemon_reload: true
+          when: not ansible_check_mode
+
+        - name: Disable Wazuh APT repo (Debian)
+          ansible.builtin.file:
+            path: /etc/apt/sources.list.d/wazuh.list
+            state: absent
+          register: repo_rm
+          when: ansible_facts['os_family'] == 'Debian' and (disable_wazuh_repo | bool)
+
+        - name: Refresh APT cache after removing Wazuh repo
+          ansible.builtin.apt:
+            update_cache: true
+            force_apt_get: true
+          when: ansible_facts['os_family'] == 'Debian' and (disable_wazuh_repo | bool) and (repo_rm.changed | default(false))
+
+        - name: Disable Wazuh YUM repo (RedHat)
+          ansible.builtin.yum_repository:
+            name: wazuh
+            description: "EL-$releasever - Wazuh"
+            baseurl: "{{ 'https://packages.wazuh.com/production/5.x/yum/' if ((wazuh_major | int) >= 5) else 'https://packages.wazuh.com/4.x/yum/' }}"
+            enabled: false
+          when: ansible_facts['os_family'] == 'RedHat' and (disable_wazuh_repo | bool)
+
+        - name: Record successful deployment
+          ansible.builtin.set_fact:
+            wazuh_outcome: ok
+      rescue:
+        - name: Record failed deployment
+          ansible.builtin.set_fact:
+            wazuh_outcome: failed
+            wazuh_error: "{{ ansible_failed_result.msg | default('Wazuh deployment failed') }}"
+
+- name: Sync newly enrolled agent groups on Wazuh Manager
+  hosts: reachable_hosts
+  gather_facts: false
+  become: true
+  vars:
+    sync_exact_groups: true
+  tasks:
+    - name: Build agent-to-groups map
+      ansible.builtin.set_fact:
+        desired_groups: >-
+          {%- set out = {} -%}
+          {%- for h in (groups['reachable_hosts'] | default([])) -%}
+            {%- if (hostvars[h].wazuh_outcome | default('')) == 'ok' and (hostvars[h].host_label is defined) -%}
+              {%- set _ = out.update({hostvars[h].host_label: hostvars[h].computed_groups_list | default([])}) -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ out }}
+      when: is_wazuh_manager | bool
+
+    - name: Sync agent groups via Manager CLI
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import json, os, re, sqlite3, subprocess, time
+            TMAP = json.loads(os.environ["TMAP"])
+            EXACT = os.environ["EXACT"].lower() == "true"
+            DRY = os.environ["DRY"].lower() == "true"
+            MAJ = int(os.environ.get("MAJ", "4"))
+            BDIR = "/var/wazuh-manager/bin" if MAJ >= 5 else "/var/ossec/bin"
+            AG = os.path.join(BDIR, "agent_groups")
+            def agents_map():
+                res = {}
+                mb = os.path.join(BDIR, "manage_agents")
+                if os.path.exists(mb):
+                    for ln in subprocess.run([mb, "-l"], capture_output=True, text=True).stdout.splitlines():
+                        m = re.search(r"ID:\s*([^,]+),\s*Name:\s*([^,]+),", ln)
+                        if m: res[m.group(2).strip().lower()] = m.group(1).strip()
+                    return res
+                for db in ("/var/wazuh-manager/queue/db/global.db", "/var/wazuh-manager/var/db/global.db", "/var/ossec/queue/db/global.db"):
+                    if os.path.exists(db):
+                        try:
+                            c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+                            for aid, nm in c.execute("SELECT id, name FROM agent WHERE id > 0"):
+                                if nm: res[str(nm).strip().lower()] = f"{int(aid):03d}" if str(aid).isdigit() else str(aid)
+                            c.close()
+                            if res: return res
+                        except Exception: pass
+                return res
+            if not os.path.exists(AG): print(json.dumps({"synced": []})); raise SystemExit(0)
+            dl = time.time() + (0 if DRY else 30)
+            am = {}
+            while True:
+                am = agents_map()
+                if all(k.lower() in am for k in TMAP) or time.time() >= dl: break
+                time.sleep(3)
+            synced = []
+            for nm, want in TMAP.items():
+                aid = am.get(nm.lower())
+                if not aid: continue
+                m = re.search(r"belongs to groups:\s*(.+?)\.?\s*$", subprocess.run([AG, "-s", "-i", aid], capture_output=True, text=True).stdout.strip(), re.I)
+                cur = {x.strip() for x in m.group(1).split(",") if x.strip()} if m else set()
+                add, rem = sorted(set(want) - cur), (sorted(cur - set(want)) if EXACT else [])
+                if not DRY:
+                    for g in add: subprocess.run([AG, "-a", "-i", aid, "-g", g, "-q"], capture_output=True, text=True)
+                    for g in rem: subprocess.run([AG, "-r", "-i", aid, "-g", g, "-q"], capture_output=True, text=True)
+                if add or rem: synced.append(nm)
+            print(json.dumps({"synced": synced}))
+      environment:
+        TMAP: "{{ desired_groups | to_json }}"
+        EXACT: "{{ sync_exact_groups | bool }}"
+        DRY: "{{ ansible_check_mode | default(false) | bool }}"
+        MAJ: "{{ detected_wazuh_major | default(4) | int }}"
+      register: mgr_sync
+      check_mode: false
+      changed_when: ((mgr_sync.stdout_lines | default(['{}'])) | last | from_json).synced | default([]) | length > 0
+      when: is_wazuh_manager | bool and ((desired_groups | default({}) | length) > 0)
+
+- name: Send combined summary notification
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    notify_url: "{{ NOTIFY_URL | default('', true) | trim | regex_replace('/+$', '') }}"
+    notify_token: "{{ NOTIFY_TOKEN | default('', true) | trim }}"
+    wazuh_server_ip: "{{ WAZUH_MANAGER_IP | default('', true) | trim }}"
+    rv: "{{ groups['reachable_hosts'] | default([]) | map('extract', hostvars) | list }}"
+    ok_sum: "{% set o = [] %}{% for h in rv %}{% if (h.wazuh_outcome | default('')) == 'ok' %}{% set _ = o.append(h.host_label ~ ' [' ~ h.host_wazuh_groups ~ ']') %}{% endif %}{% endfor %}{{ o | sort | list }}"
+    already_list: "{{ rv | selectattr('wazuh_outcome', 'defined') | selectattr('wazuh_outcome', 'equalto', 'already_installed') | map(attribute='host_label') | sort | list }}"
+    skip_list: "{{ rv | selectattr('wazuh_outcome', 'defined') | selectattr('wazuh_outcome', 'equalto', 'skipped') | map(attribute='host_label') | sort | list }}"
+    fail_list: "{{ rv | selectattr('wazuh_outcome', 'defined') | selectattr('wazuh_outcome', 'equalto', 'failed') | map(attribute='host_label') | sort | list }}"
+    unreach_list: "{{ groups['unreachable_hosts'] | default([]) }}"
+  tasks:
+    - name: Post summary notification
+      ansible.builtin.uri:
+        url: "{{ notify_url }}/message"
+        method: POST
+        headers:
+          X-Gotify-Key: "{{ notify_token }}"
+          User-Agent: "ansible-playbook-studio/1.0"
+          Content-Type: "application/json"
+        body_format: json
+        body:
+          title: "Wazuh Deploy - New: {{ ok_sum | length }}, Existing: {{ already_list | length }}, Failed: {{ fail_list | length }}"
+          priority: "{{ (9 if (fail_list | length > 0) else (7 if (unreach_list | length > 0) else 5)) | int }}"
+          message: |-
+            Wazuh Agent Deployment Complete (Manager: {{ wazuh_server_ip }}):
+            - Newly Deployed ({{ ok_sum | length }}): {{ ok_sum | join(', ') or 'None' }}
+            - Already Enrolled ({{ already_list | length }}): {{ already_list | join(', ') or 'None' }}
+            - Skipped ({{ skip_list | length }}): {{ skip_list | join(', ') or 'None' }}
+            - Failed ({{ fail_list | length }}): {{ fail_list | join(', ') or 'None' }}
+            - Unreachable ({{ unreach_list | length }}): {{ unreach_list | join(', ') or 'None' }}
+        status_code: [200, 201, 204]
+      when:
+        - notify_url | length > 0
+        - notify_token | length > 0
+
+    - name: Fail job if any host failed
+      ansible.builtin.fail:
+        msg: "Wazuh deployment failed on: {{ fail_list | join(', ') }}"
+      when: fail_list | length > 0
