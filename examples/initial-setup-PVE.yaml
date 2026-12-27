@@ -6,7 +6,7 @@
 #   - APT_CACHE_HOST (apt-cacher-ng host; skipped if unset), APT_CACHE_PORT (default: 3142)
 #   - TARGET_TIMEZONE (e.g. America/New_York; skipped if unset)
 #   - NTP_SERVER (primary NTP host; Chrony sources skipped if unset), SECONDARY_NTP_SERVER, exclusive_local_ntp (default: true)
-#   - NOTIFY_URL, NOTIFY_TOKEN (Gotify URL & token; skipped if unset)
+#   - NOTIFY_URL, NOTIFY_TOKEN, NOTIFY_USER, NOTIFY_PROVIDER (Gotify/ntfy/Pushover/Pushbullet/Apprise; skipped if unset)
 #   - target_hosts (default: all), exclude_hosts (default: [])
 
 - name: Check host reachability
@@ -49,9 +49,7 @@
         path: "{{ item }}"
       register: marker_stats
       check_mode: false
-      loop:
-        - /etc/pve
-        - /usr/bin/midclt
+      loop: [/etc/pve, /usr/bin/midclt]
 
     - name: Store host label and eligibility
       ansible.builtin.set_fact:
@@ -203,17 +201,7 @@
         - name: Install baseline PVE packages
           tags: [packages]
           ansible.builtin.apt:
-            name:
-              - sudo
-              - curl
-              - htop
-              - btop
-              - git
-              - apt-transport-https
-              - ca-certificates
-              - gnupg
-              - chrony
-              - tzdata
+            name: [sudo, curl, htop, btop, git, apt-transport-https, ca-certificates, gnupg, chrony, tzdata]
             state: present
             update_cache: true
             force_apt_get: true
@@ -243,13 +231,8 @@
               ansible.builtin.systemd:
                 name: "{{ item }}"
                 state: restarted
-              loop:
-                - rsyslog.service
-                - cron.service
-              when:
-                - tz_res.changed
-                - item in (ansible_facts['services'] | default({}))
-                - ansible_facts['services'][item]['state'] == 'running'
+              loop: [rsyslog.service, cron.service]
+              when: tz_res.changed and (item in (ansible_facts['services'] | default({}))) and (ansible_facts['services'][item]['state'] == 'running')
 
         - name: Configure optional Chrony NTP client
           tags: [chrony]
@@ -290,9 +273,7 @@
             - name: Reload chrony sources if only sources.d changed
               ansible.builtin.command: chronyc reload sources
               changed_when: false
-              when:
-                - not (chrony_pools.changed | default(false))
-                - local_sources.changed | default(false)
+              when: not (chrony_pools.changed | default(false)) and (local_sources.changed | default(false))
 
         - name: Run PVE dist-upgrade and check reboot status
           tags: [updates]
@@ -365,7 +346,6 @@
               ansible.builtin.set_fact:
                 reboot_req: "{{ (reboot_flag.stat.exists | default(false)) or (krn_upd | bool) or (fw_upd | bool) }}"
                 pve_init_outcome: "{{ 'reboot_needed' if ((reboot_flag.stat.exists | default(false)) or (krn_upd | bool) or (fw_upd | bool)) else 'ok' }}"
-                cache_mode_tag: "{{ 'DIRECT' if ((proxy_detect_res.stdout | default('') | trim) == 'DIRECT') else 'Cache' }}"
                 reboot_tag: "{{ host_label ~ (' [FW+KRN]' if ((fw_upd | bool) and (krn_upd | bool)) else (' [FW]' if (fw_upd | bool) else (' [KRN]' if (krn_upd | bool) else ''))) }}"
 
             - name: Refresh PatchMon agent if installed
@@ -384,46 +364,75 @@
   gather_facts: false
   become: false
   vars:
-    notify_url: "{{ NOTIFY_URL | default('', true) | trim | regex_replace('/+$', '') }}"
+    notify_url: "{{ NOTIFY_URL | default('', true) | trim }}"
     notify_token: "{{ NOTIFY_TOKEN | default('', true) | trim }}"
+    notify_user: "{{ NOTIFY_USER | default('', true) | trim }}"
+    notify_provider: "{{ NOTIFY_PROVIDER | default('', true) | trim | lower }}"
     rv: "{{ groups['reachable_hosts'] | default([]) | map('extract', hostvars) | list }}"
     reboot_hosts: "{{ rv | selectattr('pve_init_outcome', 'defined') | selectattr('pve_init_outcome', 'equalto', 'reboot_needed') | map(attribute='reboot_tag') | sort | list }}"
     ok_hosts: "{{ rv | selectattr('pve_init_outcome', 'defined') | selectattr('pve_init_outcome', 'equalto', 'ok') | map(attribute='host_label') | sort | list }}"
     skip_hosts: "{{ rv | selectattr('pve_init_outcome', 'defined') | selectattr('pve_init_outcome', 'equalto', 'skipped') | map(attribute='host_label') | sort | list }}"
-    fail_hosts: >-
-      {{
-        ((rv | selectattr('pve_init_outcome', 'defined') | selectattr('pve_init_outcome', 'equalto', 'failed') | list)
-        + (rv | selectattr('pve_init_outcome', 'undefined') | list))
-        | selectattr('host_label', 'defined') | map(attribute='host_label') | unique | sort | list
-      }}
+    fail_hosts: "{{ ((rv | selectattr('pve_init_outcome', 'defined') | selectattr('pve_init_outcome', 'equalto', 'failed') | list) + (rv | selectattr('pve_init_outcome', 'undefined') | list)) | selectattr('host_label', 'defined') | map(attribute='host_label') | unique | sort | list }}"
     unique_pkgs: "{{ rv | selectattr('host_updated_pkgs', 'defined') | map(attribute='host_updated_pkgs') | flatten | unique | sort | list }}"
     unreach_list: "{{ groups['unreachable_hosts'] | default([]) }}"
 
   tasks:
-    - name: Post summary notification
-      ansible.builtin.uri:
-        url: "{{ notify_url }}/message"
-        method: POST
-        headers:
-          X-Gotify-Key: "{{ notify_token }}"
-          User-Agent: "ansible-playbook-studio/1.0"
-          Content-Type: "application/json"
-        body_format: json
-        body:
-          title: "Init-PVE Complete - Reboot Needed: {{ reboot_hosts | length }}, OK: {{ ok_hosts | length }}, Failed: {{ fail_hosts | length }}"
-          priority: "{{ (9 if (fail_hosts | length > 0) else (8 if ((reboot_hosts | length > 0) or (unreach_list | length > 0)) else 5)) | int }}"
-          message: |-
-            Proxmox VE Initial Setup Complete:
-            - Reboot Required ({{ reboot_hosts | length }}): {{ reboot_hosts | join(', ') or 'None' }}
-            - Up-to-date ({{ ok_hosts | length }}): {{ ok_hosts | join(', ') or 'None' }}
-            - Skipped ({{ skip_hosts | length }}): {{ skip_hosts | join(', ') or 'None' }}
-            - Failed ({{ fail_hosts | length }}): {{ fail_hosts | join(', ') or 'None' }}
-            - Unreachable ({{ unreach_list | length }}): {{ unreach_list | join(', ') or 'None' }}
-            Packages Updated ({{ unique_pkgs | length }}): {{ unique_pkgs | join(', ') or 'None' }}
-        status_code: [200, 201, 204]
-      when:
-        - notify_url | length > 0
-        - notify_token | length > 0
+    - name: Dispatch combined notification (Gotify / ntfy / Pushover / Pushbullet / Apprise)
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - |
+            import json, os, shutil, subprocess, sys, urllib.parse, urllib.request
+            u, t, r, p = os.environ.get("N_URL", "").strip(), os.environ.get("N_TOK", "").strip(), os.environ.get("N_USR", "").strip(), os.environ.get("N_PRV", "").strip().lower()
+            ttl, msg, pri = " ".join(os.environ.get("N_TTL", "").split()), os.environ.get("N_MSG", ""), int(os.environ.get("N_PRI", "5"))
+            if not p:
+                if u:
+                    if not u.lower().startswith(("http://", "https://")): p = "apprise"
+                    else:
+                        pt = urllib.parse.urlsplit(u).path.strip("/").lower()
+                        p = "apprise" if (pt.endswith("notify") or "apprise" in u.lower()) else ("ntfy" if (pt and pt != "message") else ("gotify" if t else ""))
+                elif t and r: p = "pushover"
+                elif t: p = "pushbullet"
+            if not p: sys.exit(0)
+            def post(ep, b, h):
+                urllib.request.urlopen(urllib.request.Request(ep, data=b, headers={"User-Agent": "ansible-playbook-studio/1.0", **h}, method="POST"), timeout=30)
+            if p == "gotify" and u and t:
+                ep = u.rstrip("/") if u.rstrip("/").endswith("/message") else f"{u.rstrip('/')}/message"
+                post(ep, json.dumps({"title": ttl, "message": msg, "priority": pri}).encode(), {"X-Gotify-Key": t, "Content-Type": "application/json"})
+            elif p == "ntfy" and u:
+                h = {"Title": ttl, "Priority": ("5" if pri >= 9 else ("4" if pri >= 8 else "3"))}
+                if t: h["Authorization"] = f"Bearer {t}"
+                post(u, msg.encode("utf-8"), h)
+            elif p == "pushover" and t and r:
+                post("https://api.pushover.net/1/messages.json", json.dumps({"token": t, "user": r, "title": ttl, "message": msg, "priority": (1 if pri >= 8 else 0)}).encode(), {"Content-Type": "application/json"})
+            elif p == "pushbullet" and t:
+                post("https://api.pushbullet.com/v2/pushes", json.dumps({"type": "note", "title": ttl, "body": msg}).encode(), {"Access-Token": t, "Content-Type": "application/json"})
+            elif p == "apprise" and u:
+                if u.lower().startswith(("http://", "https://")):
+                    h = {"Content-Type": "application/json"}
+                    if t: h["Authorization"] = f"Bearer {t}"
+                    post(u, json.dumps({"title": ttl, "body": msg, "type": ("failure" if pri >= 9 else ("warning" if pri >= 7 else "info"))}).encode(), h)
+                elif shutil.which("apprise"): subprocess.run(["apprise", "-t", ttl, "-b", msg, u], check=True)
+                else: sys.stderr.write("Apprise CLI not installed; skipping non-HTTP Apprise URL.\n")
+      environment:
+        N_URL: "{{ notify_url }}"
+        N_TOK: "{{ notify_token }}"
+        N_USR: "{{ notify_user }}"
+        N_PRV: "{{ notify_provider }}"
+        N_TTL: "Init-PVE Complete - Reboot Needed: {{ reboot_hosts | length }}, OK: {{ ok_hosts | length }}, Failed: {{ fail_hosts | length }}"
+        N_PRI: "{{ 9 if (fail_hosts | length > 0) else (8 if ((reboot_hosts | length > 0) or (unreach_list | length > 0)) else 5) }}"
+        N_MSG: |-
+          Proxmox VE Initial Setup Complete:
+          - Reboot Required ({{ reboot_hosts | length }}): {{ reboot_hosts | join(', ') or 'None' }}
+          - Up-to-date ({{ ok_hosts | length }}): {{ ok_hosts | join(', ') or 'None' }}
+          - Skipped ({{ skip_hosts | length }}): {{ skip_hosts | join(', ') or 'None' }}
+          - Failed ({{ fail_hosts | length }}): {{ fail_hosts | join(', ') or 'None' }}
+          - Unreachable ({{ unreach_list | length }}): {{ unreach_list | join(', ') or 'None' }}
+          Packages Updated ({{ unique_pkgs | length }}): {{ unique_pkgs | join(', ') or 'None' }}
+      no_log: true
+      changed_when: false
+      when: (notify_url | length > 0) or (notify_token | length > 0)
 
     - name: Fail job if any host failed
       ansible.builtin.fail:
