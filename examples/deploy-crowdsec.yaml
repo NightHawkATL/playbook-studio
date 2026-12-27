@@ -5,10 +5,9 @@
 #   - CROWDSEC_BRAIN_IP (Extra Var: IP of central CrowdSec LAPI host)
 # Optional Semaphore Variables:
 #   - CROWDSEC_LAPI_URL (override detected http://<brain_ip>:<port>)
-#   - NOTIFY_URL, NOTIFY_TOKEN (Gotify URL & token; skipped if unset)
+#   - NOTIFY_URL, NOTIFY_TOKEN, NOTIFY_USER, NOTIFY_PROVIDER (Gotify/ntfy/Pushover/Pushbullet/Apprise; skipped if unset)
 #   - update_brain (default: true), update_existing (default: false), force_reregister (default: false)
-#   - deploy_new_vms_lxcs (default: false), install_bouncer_on_lxc (default: false)
-#   - target_hosts (default: all), exclude_hosts (default: [])
+#   - deploy_new_vms_lxcs (default: false), install_bouncer_on_lxc (default: false), target_hosts (default: all), exclude_hosts (default: [])
 
 - name: Ensure CrowdSec Brain is included in target scope
   hosts: localhost
@@ -29,9 +28,7 @@
         brain_in_inventory: >-
           {%- set ns = namespace(found=false) -%}
           {%- for h in (groups['all'] | default([])) -%}
-            {%- if h == crowdsec_brain_ip or (hostvars[h].ansible_host | default('')) == crowdsec_brain_ip or (h | lower) == 'crowdsec' -%}
-              {%- set ns.found = true -%}
-            {%- endif -%}
+            {%- if h == crowdsec_brain_ip or (hostvars[h].ansible_host | default('')) == crowdsec_brain_ip or (h | lower) == 'crowdsec' -%}{%- set ns.found = true -%}{%- endif -%}
           {%- endfor -%}
           {{ ns.found }}
 
@@ -82,13 +79,7 @@
         path: "{{ item }}"
       register: mstat
       check_mode: false
-      loop:
-        - /usr/bin/midclt
-        - /usr/bin/docker
-        - /usr/local/bin/docker
-        - /var/log/auth.log
-        - /etc/crowdsec/local_api_credentials.yaml
-        - /usr/bin/cscli
+      loop: [/usr/bin/midclt, /usr/bin/docker, /usr/local/bin/docker, /var/log/auth.log, /etc/crowdsec/local_api_credentials.yaml, /usr/bin/cscli]
 
     - name: Classify host role and CrowdSec eligibility
       ansible.builtin.set_fact:
@@ -107,17 +98,8 @@
     - name: Set CrowdSec role and service-matched collections
       ansible.builtin.set_fact:
         cs_wants_bouncer: "{{ (not (is_lxc_guest | bool)) or (install_bouncer_on_lxc | bool) }}"
-        cs_role: >-
-          {{
-            'skipped' if ((is_truenas_host | bool) or (ansible_facts['os_family'] != 'Debian') or (not (is_crowdsec_brain | bool) and not ((is_pve_node | bool) or (is_docker_host | bool) or (cs_installed | bool) or (deploy_new_vms_lxcs | bool))))
-            else ('brain' if (is_crowdsec_brain | bool) else ('pve' if (is_pve_node | bool) else ('lxc' if (is_lxc_guest | bool) else ('docker' if (is_docker_host | bool) else 'vm'))))
-          }}
-        cs_skip_reason: >-
-          {{
-            'Excluded or TrueNAS' if (is_truenas_host | bool)
-            else ('Unsupported OS' if (ansible_facts['os_family'] != 'Debian')
-            else 'VM/LXC without existing CrowdSec')
-          }}
+        cs_role: "{{ 'skipped' if ((is_truenas_host | bool) or (ansible_facts['os_family'] != 'Debian') or (not (is_crowdsec_brain | bool) and not ((is_pve_node | bool) or (is_docker_host | bool) or (cs_installed | bool) or (deploy_new_vms_lxcs | bool)))) else ('brain' if (is_crowdsec_brain | bool) else ('pve' if (is_pve_node | bool) else ('lxc' if (is_lxc_guest | bool) else ('docker' if (is_docker_host | bool) else 'vm')))) }}"
+        cs_skip_reason: "{{ 'Excluded or TrueNAS' if (is_truenas_host | bool) else ('Unsupported OS' if (ansible_facts['os_family'] != 'Debian') else 'VM/LXC without existing CrowdSec') }}"
         cs_wanted_collections: >-
           {%- set c = ['crowdsecurity/linux', 'crowdsecurity/sshd'] -%}
           {%- if is_pve_node | bool -%}{%- set _ = c.append('fulljackz/proxmox') -%}{%- endif -%}
@@ -137,26 +119,19 @@
             def kv(path, keys):
                 out = {k: "" for k in keys}
                 if os.path.exists(path):
-                    with open(path, encoding="utf-8") as f:
-                        for ln in f:
-                            s = ln.strip()
-                            for k in keys:
-                                if s.startswith(k + ":"):
-                                    out[k] = s.split(":", 1)[1].strip().strip("'\"").rstrip("/")
+                    for ln in open(path, encoding="utf-8"):
+                        s = ln.strip()
+                        for k in keys:
+                            if s.startswith(k + ":"): out[k] = s.split(":", 1)[1].strip().strip("'\"").rstrip("/")
                 return out
-            c = kv("/etc/crowdsec/local_api_credentials.yaml", ("url", "login", "password"))
-            b = kv("/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml", ("api_url", "api_key"))
+            c, b = kv("/etc/crowdsec/local_api_credentials.yaml", ("url", "login", "password")), kv("/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml", ("api_url", "api_key"))
             pw_ok = bool(c["password"]) and "CHANGE" not in c["password"].upper()
             bk_ok = bool(b["api_key"]) and "{" not in b["api_key"] and "CHANGE" not in b["api_key"].upper()
             lapi_ok, cols = False, []
             if os.path.exists("/usr/bin/cscli"):
-                if pw_ok:
-                    lapi_ok = subprocess.run(["cscli", "lapi", "status"], capture_output=True).returncode == 0
-                cp = subprocess.run(["cscli", "collections", "list", "-o", "json"], capture_output=True, text=True)
-                try:
-                    cols = [x["name"].strip() for x in (json.loads(cp.stdout or "{}").get("collections") or []) if isinstance(x, dict) and x.get("name")]
-                except Exception:
-                    pass
+                if pw_ok: lapi_ok = subprocess.run(["cscli", "lapi", "status"], capture_output=True).returncode == 0
+                try: cols = [x["name"].strip() for x in (json.loads(subprocess.run(["cscli", "collections", "list", "-o", "json"], capture_output=True, text=True).stdout or "{}").get("collections") or []) if isinstance(x, dict) and x.get("name")]
+                except Exception: pass
             print(json.dumps({"creds_url": c["url"], "creds_login": c["login"], "creds_pw_ok": pw_ok, "bouncer_url": b["api_url"], "bouncer_key_ok": bk_ok, "lapi_ok": lapi_ok, "missing_cols": sorted(wanted - set(cols))}))
       environment:
         WANTED: "{{ cs_wanted_collections | to_json }}"
@@ -283,7 +258,7 @@
           check_mode: false
           changed_when: false
 
-        - name: Build target snapshots and reconcile Engine attachments
+        - name: Build target snapshots for Engine cross-check
           ansible.builtin.set_fact:
             effective_lapi_url: "{{ (brain_info_raw.stdout | from_json).url }}"
             brain_cs_version: "{{ (brain_info_raw.stdout | from_json).ver }}"
@@ -306,11 +281,8 @@
               - -c
               - |
                 import json, os, secrets, subprocess
-                TARGETS = json.loads(os.environ["TARGETS"])
-                URL = os.environ["URL"].rstrip("/")
-                UPD = os.environ["UPD"].lower() == "true"
-                FORCE = os.environ["FORCE"].lower() == "true"
-                DRY = os.environ["DRY"].lower() == "true"
+                TARGETS, URL = json.loads(os.environ["TARGETS"]), os.environ["URL"].rstrip("/")
+                UPD, FORCE, DRY = os.environ["UPD"].lower() == "true", os.environ["FORCE"].lower() == "true", os.environ["DRY"].lower() == "true"
                 def load(cmd):
                     try: return json.loads(subprocess.run(cmd, capture_output=True, text=True).stdout or "[]") or []
                     except Exception: return []
@@ -324,15 +296,12 @@
                 plan, creds = {}, {}
                 for t in TARGETS:
                     n, lk = t["name"], (t["c_login"] or t["name"]).strip().lower()
-                    me = bm.get(n.lower()) or bm.get(lk)
-                    bn = f"{n}-bouncer"
+                    me, bn = bm.get(n.lower()) or bm.get(lk), f"{n}-bouncer"
                     be = bb.get(bn.lower()) or bb.get(f"bouncer-{n.lower()}") or bb_ip.get(t["ip"])
                     m_ok = bool(me and me["ok"] and t["c_pw"] and (lk == n.lower() or me["id"].lower() == lk) and t["c_url"].rstrip("/") == URL and t["lapi_ok"] and t["cs_run"])
                     b_ok = (not t["wants_b"]) or bool(be and be["ok"] and t["b_key"] and t["b_url"].rstrip("/") == URL and t["b_run"])
-                    if m_ok and b_ok and not t["mcols"] and not UPD and not FORCE:
-                        plan[n] = "skip"; continue
-                    plan[n] = "run"
-                    rec = {}
+                    if m_ok and b_ok and not t["mcols"] and not UPD and not FORCE: plan[n] = "skip"; continue
+                    plan[n] = "run"; rec = {}
                     if FORCE or not m_ok:
                         if DRY: rec["pw"] = "__DRY__"
                         else:
@@ -343,8 +312,7 @@
                         if DRY: rec["bk"] = "__DRY__"
                         else:
                             if bn.lower() in bb: subprocess.run(["cscli", "bouncers", "delete", bn], capture_output=True)
-                            ap = subprocess.run(["cscli", "bouncers", "add", bn, "-o", "raw"], capture_output=True, text=True, check=True)
-                            rec["bk"] = ap.stdout.strip().splitlines()[-1].strip()
+                            rec["bk"] = subprocess.run(["cscli", "bouncers", "add", bn, "-o", "raw"], capture_output=True, text=True, check=True).stdout.strip().splitlines()[-1].strip()
                     if rec: creds[n] = rec
                 print(json.dumps({"plan": plan, "creds": creds}))
           environment:
@@ -397,14 +365,10 @@
       ansible.builtin.set_fact:
         cs_outcome: "{{ 'failed' if (brain_failed | default(false) | bool) else ('skipped' if ((target_lapi_url | default('') | length) == 0) else 'already_attached') }}"
         cs_skip_reason: "{{ 'Brain failed' if (brain_failed | default(false) | bool) else ('No LAPI URL' if ((target_lapi_url | default('') | length) == 0) else 'Already attached') }}"
-      when:
-        - cs_role not in ['skipped', 'brain']
-        - (brain_failed | default(false) | bool) or ((target_lapi_url | default('') | length) == 0) or (my_action == 'skip')
+      when: cs_role not in ['skipped', 'brain'] and ((brain_failed | default(false) | bool) or ((target_lapi_url | default('') | length) == 0) or (my_action == 'skip'))
 
     - name: Install, repair, or update CrowdSec on target host
-      when:
-        - cs_role not in ['skipped', 'brain']
-        - cs_outcome is not defined
+      when: cs_role not in ['skipped', 'brain'] and (cs_outcome is not defined)
       block:
         - name: Check CrowdSec APT repo file
           ansible.builtin.stat:
@@ -456,9 +420,7 @@
             path: "{{ item }}"
           register: cfg_stats
           check_mode: false
-          loop:
-            - /etc/crowdsec/config.yaml
-            - /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
+          loop: [/etc/crowdsec/config.yaml, /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml]
 
         - name: Disable Local API on agent
           ansible.builtin.replace:
@@ -482,9 +444,7 @@
             path: /etc/crowdsec/local_api_credentials.yaml
             regexp: "^{{ item.k }}:"
             line: "{{ item.k }}: {{ item.v }}"
-          loop:
-            - { k: "login", v: "{{ host_label }}" }
-            - { k: "password", v: "{{ host_machine_pw }}" }
+          loop: [{ k: "login", v: "{{ host_label }}" }, { k: "password", v: "{{ host_machine_pw }}" }]
           no_log: true
           register: r_creds
           when: not ansible_check_mode and (cfg_stats.results[0].stat.exists | default(false)) and ((host_machine_pw | length) > 0)
@@ -546,10 +506,7 @@
               - -c
               - |
                 import json, os, subprocess, sys
-                WANTED = json.loads(os.environ["COLS"])
-                UPD = os.environ["UPD"].lower() == "true"
-                changed = False
-                hr = "/var/lib/crowdsec/hub"
+                WANTED, UPD, changed, hr = json.loads(os.environ["COLS"]), os.environ["UPD"].lower() == "true", False, "/var/lib/crowdsec/hub"
                 if (os.path.islink(hr) or os.path.isfile(hr)) and not os.path.isdir(hr): os.unlink(hr); changed = True
                 if os.path.isdir(hr):
                     for s in ("parsers", "scenarios", "collections", "contexts", "postoverflows", "appsec-configs", "appsec-rules"):
@@ -562,8 +519,7 @@
                             for fn in fs:
                                 fp = os.path.join(r, fn)
                                 if os.path.islink(fp) and not os.path.exists(fp): os.unlink(fp); changed = True
-                lp = subprocess.run(["cscli", "collections", "list", "-o", "json"], capture_output=True, text=True)
-                try: inst = {c["name"].strip() for c in (json.loads(lp.stdout or "{}").get("collections") or []) if isinstance(c, dict) and c.get("name")}
+                try: inst = {c["name"].strip() for c in (json.loads(subprocess.run(["cscli", "collections", "list", "-o", "json"], capture_output=True, text=True).stdout or "{}").get("collections") or []) if isinstance(c, dict) and c.get("name")}
                 except Exception: inst = set()
                 missing = [c for c in WANTED if c not in inst]
                 if missing or UPD:
@@ -619,56 +575,74 @@
   gather_facts: false
   become: false
   vars:
-    notify_url: "{{ NOTIFY_URL | default('', true) | trim | regex_replace('/+$', '') }}"
+    notify_url: "{{ NOTIFY_URL | default('', true) | trim }}"
     notify_token: "{{ NOTIFY_TOKEN | default('', true) | trim }}"
+    notify_user: "{{ NOTIFY_USER | default('', true) | trim }}"
+    notify_provider: "{{ NOTIFY_PROVIDER | default('', true) | trim | lower }}"
     rv: "{{ groups['reachable_hosts'] | default([]) | map('extract', hostvars) | list }}"
-    brain_info: >-
-      {%- set ns = namespace(line='Not reachable', failed=false) -%}
-      {%- for hv in rv -%}
-        {%- if (hv.cs_role | default('')) == 'brain' -%}
-          {%- set oc = hv.brain_outcome | default('unknown') -%}
-          {%- set ns.failed = (oc == 'failed') -%}
-          {%- set ns.line = (hv.host_label | default('crowdsec')) ~ ': ' ~ oc ~ ' (ver=' ~ (hv.brain_cs_version | default('?')) ~ ', lapi=' ~ (hv.effective_lapi_url | default('?')) ~ ')' -%}
-        {%- endif -%}
-      {%- endfor -%}
-      {{ {'line': ns.line, 'failed': ns.failed} }}
-    ok_list: >-
-      {%- set out = [] -%}
-      {%- for hv in rv -%}
-        {%- if (hv.cs_role | default('')) not in ['skipped', 'brain'] and (hv.cs_outcome | default('')) in ['ok', 'dry_run'] -%}
-          {%- set _ = out.append((hv.host_label | default(hv.inventory_hostname)) ~ ' [' ~ (hv.cs_role | default('?')) ~ ', ' ~ ('bouncer' if (hv.cs_wants_bouncer | default(true) | bool) else 'agent-only') ~ ']') -%}
-        {%- endif -%}
-      {%- endfor -%}
-      {{ out | sort | list }}
+    brain_info: "{% set ns = namespace(line='Not reachable', failed=false) %}{% for hv in rv %}{% if (hv.cs_role | default('')) == 'brain' %}{% set oc = hv.brain_outcome | default('unknown') %}{% set ns.failed = (oc == 'failed') %}{% set ns.line = (hv.host_label | default('crowdsec')) ~ ': ' ~ oc ~ ' (ver=' ~ (hv.brain_cs_version | default('?')) ~ ', lapi=' ~ (hv.effective_lapi_url | default('?')) ~ ')' %}{% endif %}{% endfor %}{{ {'line': ns.line, 'failed': ns.failed} }}"
+    ok_list: "{% set o = [] %}{% for hv in rv %}{% if (hv.cs_role | default('')) not in ['skipped', 'brain'] and (hv.cs_outcome | default('')) in ['ok', 'dry_run'] %}{% set _ = o.append((hv.host_label | default(hv.inventory_hostname)) ~ ' [' ~ (hv.cs_role | default('?')) ~ ', ' ~ ('bouncer' if (hv.cs_wants_bouncer | default(true) | bool) else 'agent-only') ~ ']') %}{% endif %}{% endfor %}{{ o | sort | list }}"
     already_list: "{{ rv | selectattr('cs_outcome', 'defined') | selectattr('cs_outcome', 'equalto', 'already_attached') | map(attribute='host_label') | sort | list }}"
     skipped_list: "{{ rv | selectattr('cs_role', 'defined') | selectattr('cs_role', 'equalto', 'skipped') | map(attribute='host_label') | sort | list }}"
     failed_list: "{{ rv | selectattr('cs_outcome', 'defined') | selectattr('cs_outcome', 'equalto', 'failed') | map(attribute='host_label') | sort | list }}"
     unreach_list: "{{ groups['unreachable_hosts'] | default([]) }}"
   tasks:
-    - name: Post summary notification
-      ansible.builtin.uri:
-        url: "{{ notify_url }}/message"
-        method: POST
-        headers:
-          X-Gotify-Key: "{{ notify_token }}"
-          User-Agent: "ansible-playbook-studio/1.0"
-          Content-Type: "application/json"
-        body_format: json
-        body:
-          title: "CrowdSec Fleet - Brain: {{ 'FAILED' if brain_info.failed else 'OK' }}, Configured: {{ ok_list | length }}, Attached: {{ already_list | length }}, Failed: {{ failed_list | length }}"
-          priority: "{{ (9 if (brain_info.failed or (failed_list | length > 0)) else (7 if (unreach_list | length > 0) else 5)) | int }}"
-          message: |-
-            CrowdSec Unified Summary:
-            - Brain: {{ brain_info.line }}
-            - Configured ({{ ok_list | length }}): {{ ok_list | join(', ') or 'None' }}
-            - Already Attached ({{ already_list | length }}): {{ already_list | join(', ') or 'None' }}
-            - Skipped ({{ skipped_list | length }}): {{ skipped_list | join(', ') or 'None' }}
-            - Failed ({{ failed_list | length }}): {{ failed_list | join(', ') or 'None' }}
-            - Unreachable ({{ unreach_list | length }}): {{ unreach_list | join(', ') or 'None' }}
-        status_code: [200, 201, 204]
-      when:
-        - notify_url | length > 0
-        - notify_token | length > 0
+    - name: Dispatch combined notification (Gotify / ntfy / Pushover / Pushbullet / Apprise)
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - |
+            import json, os, shutil, subprocess, sys, urllib.parse, urllib.request
+            u, t, r, p = os.environ.get("N_URL", "").strip(), os.environ.get("N_TOK", "").strip(), os.environ.get("N_USR", "").strip(), os.environ.get("N_PRV", "").strip().lower()
+            ttl, msg, pri = " ".join(os.environ.get("N_TTL", "").split()), os.environ.get("N_MSG", ""), int(os.environ.get("N_PRI", "5"))
+            if not p:
+                if u:
+                    if not u.lower().startswith(("http://", "https://")): p = "apprise"
+                    else:
+                        pt = urllib.parse.urlsplit(u).path.strip("/").lower()
+                        p = "apprise" if (pt.endswith("notify") or "apprise" in u.lower()) else ("ntfy" if (pt and pt != "message") else ("gotify" if t else ""))
+                elif t and r: p = "pushover"
+                elif t: p = "pushbullet"
+            if not p: sys.exit(0)
+            def post(ep, b, h):
+                urllib.request.urlopen(urllib.request.Request(ep, data=b, headers={"User-Agent": "ansible-playbook-studio/1.0", **h}, method="POST"), timeout=30)
+            if p == "gotify" and u and t:
+                ep = u.rstrip("/") if u.rstrip("/").endswith("/message") else f"{u.rstrip('/')}/message"
+                post(ep, json.dumps({"title": ttl, "message": msg, "priority": pri}).encode(), {"X-Gotify-Key": t, "Content-Type": "application/json"})
+            elif p == "ntfy" and u:
+                h = {"Title": ttl, "Priority": ("5" if pri >= 9 else ("4" if pri >= 8 else "3"))}
+                if t: h["Authorization"] = f"Bearer {t}"
+                post(u, msg.encode("utf-8"), h)
+            elif p == "pushover" and t and r:
+                post("https://api.pushover.net/1/messages.json", json.dumps({"token": t, "user": r, "title": ttl, "message": msg, "priority": (1 if pri >= 8 else 0)}).encode(), {"Content-Type": "application/json"})
+            elif p == "pushbullet" and t:
+                post("https://api.pushbullet.com/v2/pushes", json.dumps({"type": "note", "title": ttl, "body": msg}).encode(), {"Access-Token": t, "Content-Type": "application/json"})
+            elif p == "apprise" and u:
+                if u.lower().startswith(("http://", "https://")):
+                    h = {"Content-Type": "application/json"}
+                    if t: h["Authorization"] = f"Bearer {t}"
+                    post(u, json.dumps({"title": ttl, "body": msg, "type": ("failure" if pri >= 9 else ("warning" if pri >= 7 else "info"))}).encode(), h)
+                elif shutil.which("apprise"): subprocess.run(["apprise", "-t", ttl, "-b", msg, u], check=True)
+                else: sys.stderr.write("Apprise CLI not installed; skipping non-HTTP Apprise URL.\n")
+      environment:
+        N_URL: "{{ notify_url }}"
+        N_TOK: "{{ notify_token }}"
+        N_USR: "{{ notify_user }}"
+        N_PRV: "{{ notify_provider }}"
+        N_TTL: "CrowdSec Fleet - Brain: {{ 'FAILED' if brain_info.failed else 'OK' }}, Configured: {{ ok_list | length }}, Attached: {{ already_list | length }}, Failed: {{ failed_list | length }}"
+        N_PRI: "{{ 9 if (brain_info.failed or (failed_list | length > 0)) else (7 if (unreach_list | length > 0) else 5) }}"
+        N_MSG: |-
+          CrowdSec Unified Summary:
+          - Brain: {{ brain_info.line }}
+          - Configured ({{ ok_list | length }}): {{ ok_list | join(', ') or 'None' }}
+          - Already Attached ({{ already_list | length }}): {{ already_list | join(', ') or 'None' }}
+          - Skipped ({{ skipped_list | length }}): {{ skipped_list | join(', ') or 'None' }}
+          - Failed ({{ failed_list | length }}): {{ failed_list | join(', ') or 'None' }}
+          - Unreachable ({{ unreach_list | length }}): {{ unreach_list | join(', ') or 'None' }}
+      no_log: true
+      changed_when: false
+      when: (notify_url | length > 0) or (notify_token | length > 0)
 
     - name: Fail job if Brain or any Agent failed
       ansible.builtin.fail:
