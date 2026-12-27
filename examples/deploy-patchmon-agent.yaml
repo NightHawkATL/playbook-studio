@@ -1,0 +1,146 @@
+---
+# Playbook Studio Qualified Example
+# Purpose: Install and enroll the PatchMon agent across reachable Linux hosts.
+# Required Semaphore Variables:
+#   - PATCHMON_URL (Extra Var: e.g. https://patchmon.example.com)
+#   - PATCHMON_API_KEY, PATCHMON_API_SECRET (Secrets: PatchMon scoped API credentials)
+# Optional Semaphore Variables:
+#   - NOTIFY_URL, NOTIFY_TOKEN (Gotify URL & token; skipped if unset)
+#   - target_hosts (default: all), exclude_hosts (default: [])
+
+- name: Check host reachability
+  hosts: "{{ target_hosts | default('all') }}"
+  gather_facts: false
+  tasks:
+    - name: Probe SSH reachability on target hosts
+      block:
+        - name: Wait up to 10s for SSH connection
+          ansible.builtin.wait_for_connection:
+            connect_timeout: 5
+            sleep: 2
+            timeout: 10
+          check_mode: false
+
+        - name: Add host to reachable_hosts
+          ansible.builtin.group_by:
+            key: reachable_hosts
+      rescue:
+        - name: Add host to unreachable_hosts
+          ansible.builtin.group_by:
+            key: unreachable_hosts
+
+- name: Deploy PatchMon agent to Linux hosts
+  hosts: reachable_hosts
+  gather_facts: true
+  become: true
+  vars:
+    patchmon_url: "{{ PATCHMON_URL | default('', true) | trim | regex_replace('/+$', '') }}"
+    patchmon_api_key: "{{ PATCHMON_API_KEY | default('', true) | trim }}"
+    patchmon_api_secret: "{{ PATCHMON_API_SECRET | default('', true) | trim }}"
+    exclude_hosts: []
+
+  tasks:
+    - name: Validate PatchMon API configuration is provided
+      ansible.builtin.assert:
+        that:
+          - patchmon_url | length > 0
+          - patchmon_api_key | length > 0
+          - patchmon_api_secret | length > 0
+        fail_msg: "PATCHMON_URL, PATCHMON_API_KEY, and PATCHMON_API_SECRET must be set in Semaphore."
+        quiet: true
+      run_once: true
+
+    - name: Check for TrueNAS appliance marker
+      ansible.builtin.stat:
+        path: /usr/bin/midclt
+      register: midclt_stat
+      check_mode: false
+
+    - name: Store host label and eligibility
+      ansible.builtin.set_fact:
+        host_label: "{{ ansible_facts['hostname'] | default(inventory_hostname) }}"
+        is_excluded_host: >-
+          {{
+            (inventory_hostname in exclude_hosts)
+            or (midclt_stat.stat.exists | default(false))
+            or ((ansible_facts['hostname'] | default('') | lower) is search('truenas'))
+            or (ansible_facts['system'] | default('') != 'Linux')
+          }}
+
+    - name: Skip TrueNAS, excluded, or non-Linux hosts
+      ansible.builtin.set_fact:
+        pm_outcome: skipped
+      when: is_excluded_host | bool
+
+    - name: Install PatchMon agent
+      when: pm_outcome is not defined
+      block:
+        - name: Ensure curl is installed
+          ansible.builtin.package:
+            name: curl
+            state: present
+
+        - name: Run PatchMon server install script
+          ansible.builtin.shell:
+            executable: /bin/bash
+            cmd: |
+              set -euo pipefail
+              curl -fsSL "{{ patchmon_url }}/api/v1/hosts/install" \
+                -H "X-API-ID: {{ patchmon_api_key }}" \
+                -H "X-API-KEY: {{ patchmon_api_secret }}" | sh
+          changed_when: true
+          no_log: true
+          when: not ansible_check_mode
+
+        - name: Record successful PatchMon deployment
+          ansible.builtin.set_fact:
+            pm_outcome: ok
+      rescue:
+        - name: Record failed PatchMon deployment
+          ansible.builtin.set_fact:
+            pm_outcome: failed
+            pm_error: "{{ ansible_failed_result.msg | default('PatchMon agent deployment failed') }}"
+
+- name: Send combined summary notification
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    notify_url: "{{ NOTIFY_URL | default('', true) | trim | regex_replace('/+$', '') }}"
+    notify_token: "{{ NOTIFY_TOKEN | default('', true) | trim }}"
+    patchmon_url: "{{ PATCHMON_URL | default('', true) | trim | regex_replace('/+$', '') }}"
+    rv: "{{ groups['reachable_hosts'] | default([]) | map('extract', hostvars) | list }}"
+    ok_hosts: "{{ rv | selectattr('pm_outcome', 'defined') | selectattr('pm_outcome', 'equalto', 'ok') | map(attribute='host_label') | sort | list }}"
+    skipped_hosts: "{{ rv | selectattr('pm_outcome', 'defined') | selectattr('pm_outcome', 'equalto', 'skipped') | map(attribute='host_label') | sort | list }}"
+    failed_hosts: "{{ rv | selectattr('pm_outcome', 'defined') | selectattr('pm_outcome', 'equalto', 'failed') | map(attribute='host_label') | sort | list }}"
+    unreach_list: "{{ groups['unreachable_hosts'] | default([]) }}"
+
+  tasks:
+    - name: Post summary notification
+      ansible.builtin.uri:
+        url: "{{ notify_url }}/message"
+        method: POST
+        headers:
+          X-Gotify-Key: "{{ notify_token }}"
+          User-Agent: "ansible-playbook-studio/1.0"
+          Content-Type: "application/json"
+        body_format: json
+        body:
+          title: "PatchMon Agent Deploy - OK: {{ ok_hosts | length }}, Skipped: {{ skipped_hosts | length }}, Failed: {{ failed_hosts | length }}"
+          priority: "{{ (9 if (failed_hosts | length > 0) else (7 if (unreach_list | length > 0) else 5)) | int }}"
+          message: |-
+            PatchMon Agent Deployment Complete ({{ patchmon_url }}):
+            - Deployed ({{ ok_hosts | length }}): {{ ok_hosts | join(', ') or 'None' }}
+            - Skipped ({{ skipped_hosts | length }}): {{ skipped_hosts | join(', ') or 'None' }}
+            - Failed ({{ failed_hosts | length }}): {{ failed_hosts | join(', ') or 'None' }}
+            - Unreachable ({{ unreach_list | length }}): {{ unreach_list | join(', ') or 'None' }}
+        status_code: [200, 201, 204]
+      when:
+        - notify_url | length > 0
+        - notify_token | length > 0
+
+    - name: Fail job if any host failed
+      ansible.builtin.fail:
+        msg: "PatchMon deployment failed on: {{ failed_hosts | join(', ') }}"
+      when: failed_hosts | length > 0
