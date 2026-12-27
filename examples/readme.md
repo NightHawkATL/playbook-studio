@@ -4,7 +4,7 @@ A curated library of sanitized, lint-clean, production-tested Ansible playbooks 
 
 Every playbook in this folder:
 - Uses `ansible_facts['...']` syntax, strict lowercase booleans (`true`/`false`), named `block:` sections, and FQCN module names (`ansible.builtin.*`, `community.docker.*`, `community.general.*`, `ansible.posix.*`).
-- Includes `check_mode: false` on SSH reachability probes (`wait_for_connection`) and read-only discovery tasks so Semaphore **Dry Run (`--check`)** works cleanly.
+- Includes `check_mode: false` on SSH reachability probes (`wait_for_connection`) and read-only discovery tasks so Semaphore **Dry Run** works cleanly.
 - Uses non-interactive APT flags (`force_apt_get: true`, `force-confdef,force-confold`, `NEEDRESTART_MODE: "a"`, `async: 900`) and safe `ignore_unreachable: true` reboot handling.
 - Automatically skips **TrueNAS SCALE** appliances (`/usr/bin/midclt` / `truenas` hostname) and any hosts listed in `exclude_hosts`.
 - Sends **one combined summary notification** per run from `localhost` (instead of per-host spam), skipped cleanly when notification variables are unset.
@@ -123,7 +123,7 @@ Applies safe baseline hardening across Debian/Ubuntu hosts:
 Manages a distributed CrowdSec fleet centered on a **LAPI Brain** host:
 - Automatically includes `CROWDSEC_BRAIN_IP` even when run against a subset inventory (via `add_host`).
 - Updates the Brain via `https://install.crowdsec.net` (Debian 13 safe) and `cscli hub upgrade`, detects its `listen_uri`, cross-checks `cscli machines` & `cscli bouncers`, and auto-provisions missing machine passwords and `crowdsec-firewall-bouncer-iptables` API keys over SSH.
-- Targets Proxmox VE nodes (`fulljackz/proxmox` + `journalctl` acquisition), Docker hosts, and any VMs/LXCs that already have CrowdSec installed; skips already-healthy hosts (`already_attached`) unless `update_existing=true`.
+- Targets Proxmox VE nodes (`fulljackz/proxmox` + `journalctl` acquisition), Docker hosts, and any VMs/LXCs that already have CrowdSec installed; skips already-healthy hosts (`already_attached`) unless `update_existing: true`.
 - **Required:**
   - `CROWDSEC_BRAIN_IP` *(Extra Var)* — IP of your central CrowdSec LAPI Brain VM/host.
 - **Optional:**
@@ -136,7 +136,7 @@ Manages a distributed CrowdSec fleet centered on a **LAPI Brain** host:
   - `target_hosts` *(default: `all`)*, `exclude_hosts` *(default: `[]`)*.
 
 #### `deploy-wazuh-agent.yaml`
-Installs and enrolls `wazuh-agent` on **newly added / unenrolled hosts** (skipping hosts that already have `wazuh-agentd` and a non-empty `client.keys`, unless `force_reconcile=true`).
+Installs and enrolls `wazuh-agent` on **newly added / unenrolled hosts** (skipping hosts that already have `wazuh-agentd` and a non-empty `client.keys`, unless `force_reconcile: true`).
 - Auto-detects whether the Wazuh Manager is **4.x** or **5.x** (using `production/5.x` repos and auto-minting a 2-hour `WAZUH_ENROLLMENT_TOKEN` on 5.x).
 - Automatically computes Wazuh agent groups from architecture, OS, virtualization type, and role (`amd64`, `arm64`, `ubuntu`, `proxmox`, `ct`, `vm`, `host`, `docker`, `default`), pre-creates missing groups on the Manager, and syncs group membership via `agent_groups`.
 - Disables the Wazuh APT/YUM repo afterward (`WAZUH_DISABLE_REPO: true`) so routine OS patching never upgrades agents ahead of the Manager.
@@ -168,7 +168,7 @@ Queries the PatchMon API (`/api/v1/api/hosts?include=stats`), filters out `stale
 - **Optional:**
   - `DOCKER_EXCLUDE_HOSTS` *(default: `""`)* — Comma-separated hostnames (or list) where Docker Engine packages should be held during upgrades.
   - `include_phased_updates` *(default: `true`)* — Temporarily enables Ubuntu phased updates during `dist-upgrade`.
-  - `reboot_pve` *(default: `false`)* — Pass `-e reboot_pve=true` to enable `serial: 1` rolling PVE reboots with graceful `qm`/`pct` guest shutdown.
+  - `reboot_pve` *(default: `false`)* — Enable via a Semaphore Survey variable or Task Override to run `serial: 1` rolling PVE reboots with graceful `qm`/`pct` guest shutdown.
   - `notify_when_up_to_date` *(default: `true`)*, `exclude_hosts` *(default: `[]`)*.
 
 #### `update-apt-packages.yaml`
@@ -207,18 +207,33 @@ Updates `:latest` `dockhand` and `docker-socket-proxy` / `dockerproxy` container
 
 ---
 
-## Usage Examples (Semaphore Extra Vars / CLI)
+## Usage in Semaphore UI (Templates, Variable Groups & Surveys)
 
-```bash
-# Dry Run (check mode) against a specific host or group
-ansible-playbook -i inventory.ini deploy-crowdsec.yaml --check -e "CROWDSEC_BRAIN_IP=192.168.1.10"
+All playbooks are designed to be configured and run directly from **Semaphore UI** (or pushed automatically via Playbook Studio's **Configure in Semaphore** handoff):
 
-# Override target scope or disable auto-reboot on a run
-ansible-playbook -i inventory.ini update-apt-packages.yaml -e "target_hosts=vms auto_reboot=false"
+1. **Dry Run Before Applying Changes:**
+   When launching any template from Semaphore's **Run** dialog, toggle **Dry Run** on to execute reachability probes, package/update discovery, CrowdSec Engine cross-checks, and UFW port scans without modifying hosts. *(For `harden-hosts.yml` and `dockhand-update.yaml`, you can also set `dry_run: true` in Extra Variables.)*
 
-# Trigger rolling PVE reboots during PatchMon updates
-ansible-playbook -i localhost, patchmon-update.yaml -e "reboot_pve=true"
+2. **Variable Group Layout (Extra Variables vs. Secrets):**
+   Attach one shared **Variable Group** per project/environment (or let Playbook Studio create/update it):
+   - **Extra Variables** (non-sensitive endpoints & settings):
+     - `NOTIFY_URL` (e.g., `https://gotify.example.com` or `https://ntfy.sh/my-topic`)
+     - `CROWDSEC_BRAIN_IP` (e.g., `192.168.1.10`)
+     - `WAZUH_MANAGER_IP` (e.g., `192.168.1.30`)
+     - `PATCHMON_URL`, `DOCKHAND_URL`, `PLEX_URL`, `APT_CACHE_HOST`, `NTP_SERVER`, `DOCKER_PROXY_ALLOWED_IP`
+   - **Secrets** (encrypted in Semaphore):
+     - `NOTIFY_TOKEN` *(and `NOTIFY_USER` for Pushover)*
+     - `ANSIBLE_PUB_KEY`
+     - `PATCHMON_API_KEY`, `PATCHMON_API_SECRET`
+     - `DOCKHAND_TOKEN`, `PLEX_TOKEN`
+     - `WAZUH_REGISTRATION_PASSWORD` / `WAZUH_ENROLLMENT_TOKEN`
 
-# Force CrowdSec hub/package upgrades on already-attached hosts
-ansible-playbook -i inventory.ini deploy-crowdsec.yaml -e "update_existing=true"
-```
+3. **Scoping Targets Without Editing YAML:**
+   - Use Semaphore's **Limit** field in the **Run** dialog to target a single host or group (e.g., `pve1` or `docker_hosts`), **or** set `target_hosts` in a template's Extra Variables / Survey.
+   - Use `exclude_hosts` in Extra Variables (e.g., `exclude_hosts: ["appliance-1"]`) to skip specific hosts globally.
+
+4. **Helpful Semaphore Survey Toggles (per Template):**
+   - **`patchmon-update.yaml`**: Add a Survey variable `reboot_pve` (`false` / `true`) so scheduled runs stay manual-reboot for Proxmox while manual runs can trigger rolling `serial: 1` PVE reboots from the UI.
+   - **`update-apt-packages.yaml`**: Add a Survey variable `auto_reboot` (`true` / `false`) to patch without rebooting during daytime windows.
+   - **`deploy-crowdsec.yaml`**: Add a Survey variable `update_existing` (`false` / `true`) to choose between adding/repairing missing hosts vs. upgrading packages and hub collections across attached agents.
+   - **`deploy-wazuh-agent.yaml`**: Add a Survey variable `force_reconcile` (`false` / `true`) when you want to re-sync groups on already-enrolled agents.
