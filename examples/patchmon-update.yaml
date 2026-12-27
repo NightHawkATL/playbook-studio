@@ -6,7 +6,7 @@
 #   - PATCHMON_API_KEY, PATCHMON_API_SECRET (Secrets: PatchMon scoped API credentials)
 # Optional Semaphore Variables:
 #   - DOCKER_EXCLUDE_HOSTS (comma-separated hostnames to hold Docker packages during upgrades)
-#   - NOTIFY_URL, NOTIFY_TOKEN (Gotify URL & token; skipped if unset)
+#   - NOTIFY_URL, NOTIFY_TOKEN, NOTIFY_USER, NOTIFY_PROVIDER (Gotify/ntfy/Pushover/Pushbullet/Apprise; skipped if unset)
 #   - include_phased_updates (default: true), reboot_pve (default: false), exclude_hosts (default: [])
 
 - name: Query PatchMon API for hosts needing updates or reboots
@@ -19,12 +19,7 @@
     patchmon_api_key: "{{ PATCHMON_API_KEY | default('', true) | trim }}"
     patchmon_api_secret: "{{ PATCHMON_API_SECRET | default('', true) | trim }}"
     exclude_hosts: []
-    docker_exclude_list: >-
-      {{
-        (DOCKER_EXCLUDE_HOSTS.split(',') | map('trim') | map('lower') | reject('equalto', '') | list)
-        if (DOCKER_EXCLUDE_HOSTS is defined and DOCKER_EXCLUDE_HOSTS is string)
-        else ((DOCKER_EXCLUDE_HOSTS | default([])) | map('lower') | list)
-      }}
+    docker_exclude_list: "{{ (DOCKER_EXCLUDE_HOSTS.split(',') | map('trim') | map('lower') | reject('equalto', '') | list) if (DOCKER_EXCLUDE_HOSTS is defined and DOCKER_EXCLUDE_HOSTS is string) else ((DOCKER_EXCLUDE_HOSTS | default([])) | map('lower') | list) }}"
 
   tasks:
     - name: Verify PatchMon URL and credentials are configured
@@ -50,22 +45,8 @@
 
     - name: Record stale and already up-to-date counts
       ansible.builtin.set_fact:
-        patchmon_stale_hosts: >-
-          {{
-            patchmon_resp.json.hosts | default([])
-            | selectattr('reporting_state', 'defined')
-            | selectattr('reporting_state', 'equalto', 'stale')
-            | map(attribute='friendly_name')
-            | sort | list
-          }}
-        patchmon_clean_count: >-
-          {{
-            patchmon_resp.json.hosts | default([])
-            | rejectattr('reporting_state', 'equalto', 'stale')
-            | selectattr('updates_count', 'equalto', 0)
-            | selectattr('needs_reboot', 'equalto', false)
-            | list | length
-          }}
+        patchmon_stale_hosts: "{{ patchmon_resp.json.hosts | default([]) | selectattr('reporting_state', 'defined') | selectattr('reporting_state', 'equalto', 'stale') | map(attribute='friendly_name') | sort | list }}"
+        patchmon_clean_count: "{{ patchmon_resp.json.hosts | default([]) | rejectattr('reporting_state', 'equalto', 'stale') | selectattr('updates_count', 'equalto', 0) | selectattr('needs_reboot', 'equalto', false) | list | length }}"
 
     - name: Add active hosts needing updates or reboot to patchmon_targets
       ansible.builtin.add_host:
@@ -75,11 +56,7 @@
         patchmon_friendly_name: "{{ item.friendly_name | default(item.hostname) }}"
         patchmon_updates_before: "{{ item.updates_count | default(0) | int }}"
         patchmon_needs_reboot: "{{ item.needs_reboot | default(false) | bool }}"
-        patchmon_is_pve: >-
-          {{
-            ('Proxmox Hosts' in (item.host_groups | default([]) | map(attribute='name') | list))
-            or ((item.hostname | lower) is match('^(pve[0-9]+|pbs|pdm)$'))
-          }}
+        patchmon_is_pve: "{{ ('Proxmox Hosts' in (item.host_groups | default([]) | map(attribute='name') | list)) or ((item.hostname | lower) is match('^(pve[0-9]+|pbs|pdm)$')) }}"
         patchmon_exclude_docker: "{{ (item.hostname | lower) in docker_exclude_list }}"
       loop: "{{ patchmon_resp.json.hosts | default([]) }}"
       loop_control:
@@ -98,12 +75,7 @@
   vars:
     include_phased_updates: true
     reboot_pve: false
-    docker_exclude_packages:
-      - docker-ce
-      - docker-ce-cli
-      - containerd.io
-      - docker-buildx-plugin
-      - docker-compose-plugin
+    docker_exclude_packages: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin]
 
   tasks:
     - name: Check SSH reachability before running updates
@@ -170,14 +142,10 @@
             - name: Hold installed Docker packages (if Docker excluded)
               ansible.builtin.shell: |
                 for pkg in {{ docker_exclude_packages | join(' ') }}; do
-                  if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed"; then
-                    apt-mark hold "$pkg"
-                  fi
+                  dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed" && apt-mark hold "$pkg"
                 done
               changed_when: false
-              when:
-                - not ansible_check_mode
-                - patchmon_exclude_docker | bool
+              when: not ansible_check_mode and (patchmon_exclude_docker | bool)
 
             - name: Run APT dist-upgrade with phased update and hold safety
               block:
@@ -187,10 +155,7 @@
                     mode: "0644"
                     content: |
                       APT::Get::Always-Include-Phased-Updates "true";
-                  when:
-                    - not ansible_check_mode
-                    - include_phased_updates | bool
-                    - ansible_facts['distribution'] == 'Ubuntu'
+                  when: not ansible_check_mode and (include_phased_updates | bool) and (ansible_facts['distribution'] == 'Ubuntu')
 
                 - name: Update APT cache and upgrade packages
                   ansible.builtin.apt:
@@ -218,17 +183,13 @@
                   ansible.builtin.shell: |
                     for pkg in {{ docker_exclude_packages | join(' ') }}; do
                       if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed"; then
-                        if ! echo "{{ existing_holds.stdout | default('') }}" | grep -qx "$pkg"; then
-                          apt-mark unhold "$pkg" || true
-                        fi
+                        echo "{{ existing_holds.stdout | default('') }}" | grep -qx "$pkg" || apt-mark unhold "$pkg" || true
                       fi
                     done
                   changed_when: false
-                  when:
-                    - not ansible_check_mode
-                    - patchmon_exclude_docker | bool
+                  when: not ansible_check_mode and (patchmon_exclude_docker | bool)
 
-            - name: Remove dependencies that are no longer required
+            - name: Remove unused dependencies
               ansible.builtin.apt:
                 autoremove: true
                 force_apt_get: true
@@ -279,39 +240,22 @@
             test_command: uptime
           register: reboot_result
           ignore_unreachable: true
-          when:
-            - not ansible_check_mode
-            - reboot_required | bool
-            - not (patchmon_is_pve | bool)
+          when: not ansible_check_mode and (reboot_required | bool) and not (patchmon_is_pve | bool)
 
         - name: Queue PVE host for rolling reboot when reboot_pve=true
           ansible.builtin.add_host:
             name: "{{ inventory_hostname }}"
             groups: patchmon_pve_reboots
-          when:
-            - not ansible_check_mode
-            - reboot_pve | bool
-            - patchmon_is_pve | bool
-            - reboot_required | bool
+          when: not ansible_check_mode and (reboot_pve | bool) and (patchmon_is_pve | bool) and (reboot_required | bool)
 
         - name: Refresh PatchMon agent immediately (non-queued hosts)
           ansible.builtin.shell: command -v patchmon-agent >/dev/null 2>&1 && patchmon-agent report || true
           changed_when: false
-          when:
-            - not ansible_check_mode
-            - not (reboot_result is defined and reboot_result is unreachable)
-            - not ((reboot_pve | bool) and (patchmon_is_pve | bool) and (reboot_required | bool))
+          when: not ansible_check_mode and not (reboot_result is defined and reboot_result is unreachable) and not ((reboot_pve | bool) and (patchmon_is_pve | bool) and (reboot_required | bool))
 
         - name: Record host outcome
           ansible.builtin.set_fact:
-            update_outcome: >-
-              {{
-                'pve_reboot_queued' if (not ansible_check_mode and (reboot_pve | bool) and (patchmon_is_pve | bool) and (reboot_required | bool))
-                else ('pve_reboot_needed' if ((reboot_required | bool) and (patchmon_is_pve | bool))
-                else ('ok' if not (reboot_required | bool)
-                else ('reboot_failed' if (reboot_result is unreachable or (reboot_result.failed | default(false)))
-                else 'rebooted')))
-              }}
+            update_outcome: "{{ 'pve_reboot_queued' if (not ansible_check_mode and (reboot_pve | bool) and (patchmon_is_pve | bool) and (reboot_required | bool)) else ('pve_reboot_needed' if ((reboot_required | bool) and (patchmon_is_pve | bool)) else ('ok' if not (reboot_required | bool) else ('reboot_failed' if (reboot_result is unreachable or (reboot_result.failed | default(false))) else 'rebooted'))) }}"
       rescue:
         - name: Record failed update outcome
           ansible.builtin.set_fact:
@@ -369,8 +313,10 @@
   gather_facts: false
   become: false
   vars:
-    notify_url: "{{ NOTIFY_URL | default('', true) | trim | regex_replace('/+$', '') }}"
+    notify_url: "{{ NOTIFY_URL | default('', true) | trim }}"
     notify_token: "{{ NOTIFY_TOKEN | default('', true) | trim }}"
+    notify_user: "{{ NOTIFY_USER | default('', true) | trim }}"
+    notify_provider: "{{ NOTIFY_PROVIDER | default('', true) | trim | lower }}"
     notify_when_up_to_date: true
     tv: "{{ groups['patchmon_targets'] | default([]) | map('extract', hostvars) | list }}"
     rebooted_hosts: "{{ tv | selectattr('update_outcome', 'defined') | selectattr('update_outcome', 'equalto', 'rebooted') | map(attribute='reboot_tag') | sort | list }}"
@@ -383,37 +329,68 @@
     stale_hosts: "{{ hostvars['localhost']['patchmon_stale_hosts'] | default([]) }}"
 
   tasks:
-    - name: Post summary notification
-      ansible.builtin.uri:
-        url: "{{ notify_url }}/message"
-        method: POST
-        headers:
-          X-Gotify-Key: "{{ notify_token }}"
-          User-Agent: "ansible-playbook-studio/1.0"
-          Content-Type: "application/json"
-        body_format: json
-        body:
-          title: "PatchMon Sync - Targeted: {{ tv | length }}, Rebooted: {{ rebooted_hosts | length }}, PVE Manual: {{ pve_reboot_hosts | length }}, Failed: {{ failed_hosts | length + reboot_failed_hosts | length }}"
-          priority: "{{ (9 if ((failed_hosts | length > 0) or (reboot_failed_hosts | length > 0)) else (8 if ((pve_reboot_hosts | length > 0) or (ssh_unreach | length > 0)) else 5)) | int }}"
-          message: |-
-            PatchMon-Driven Updates Complete (Already Clean: {{ hostvars['localhost']['patchmon_clean_count'] | default(0) }}):
-            - Rebooted ({{ rebooted_hosts | length }}): {{ rebooted_hosts | join(', ') or 'None' }}
-            - PVE Manual Reboot Needed ({{ pve_reboot_hosts | length }}): {{ pve_reboot_hosts | join(', ') or 'None' }}
-            - Up-to-date / No Reboot ({{ ok_hosts | length }}): {{ ok_hosts | join(', ') or 'None' }}
-            - Reboot Failed ({{ reboot_failed_hosts | length }}): {{ reboot_failed_hosts | join(', ') or 'None' }}
-            - Update Failed ({{ failed_hosts | length }}): {{ failed_hosts | join(', ') or 'None' }}
-            - SSH Unreachable ({{ ssh_unreach | length }}): {{ ssh_unreach | join(', ') or 'None' }}
-            - Ignored Stale ({{ stale_hosts | length }}): {{ stale_hosts | join(', ') or 'None' }}
-            Packages Updated ({{ unique_pkgs | length }}): {{ unique_pkgs | join(', ') or 'None' }}
-        status_code: [200, 201, 204]
-      register: gotify_post
-      retries: 4
-      delay: 15
-      until: (gotify_post.status | default(0)) in [200, 201, 204]
-      when:
-        - notify_url | length > 0
-        - notify_token | length > 0
-        - (tv | length > 0) or (notify_when_up_to_date | bool)
+    - name: Dispatch combined notification (Gotify / ntfy / Pushover / Pushbullet / Apprise)
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - |
+            import json, os, shutil, subprocess, sys, time, urllib.parse, urllib.request
+            u, t, r, p = os.environ.get("N_URL", "").strip(), os.environ.get("N_TOK", "").strip(), os.environ.get("N_USR", "").strip(), os.environ.get("N_PRV", "").strip().lower()
+            ttl, msg, pri = " ".join(os.environ.get("N_TTL", "").split()), os.environ.get("N_MSG", ""), int(os.environ.get("N_PRI", "5"))
+            if not p:
+                if u:
+                    if not u.lower().startswith(("http://", "https://")): p = "apprise"
+                    else:
+                        pt = urllib.parse.urlsplit(u).path.strip("/").lower()
+                        p = "apprise" if (pt.endswith("notify") or "apprise" in u.lower()) else ("ntfy" if (pt and pt != "message") else ("gotify" if t else ""))
+                elif t and r: p = "pushover"
+                elif t: p = "pushbullet"
+            if not p: sys.exit(0)
+            def post(ep, b, h):
+                for i in range(3):
+                    try: urllib.request.urlopen(urllib.request.Request(ep, data=b, headers={"User-Agent": "ansible-playbook-studio/1.0", **h}, method="POST"), timeout=30); return
+                    except Exception:
+                        if i == 2: raise
+                        time.sleep(10)
+            if p == "gotify" and u and t:
+                ep = u.rstrip("/") if u.rstrip("/").endswith("/message") else f"{u.rstrip('/')}/message"
+                post(ep, json.dumps({"title": ttl, "message": msg, "priority": pri}).encode(), {"X-Gotify-Key": t, "Content-Type": "application/json"})
+            elif p == "ntfy" and u:
+                h = {"Title": ttl, "Priority": ("5" if pri >= 9 else ("4" if pri >= 8 else "3"))}
+                if t: h["Authorization"] = f"Bearer {t}"
+                post(u, msg.encode("utf-8"), h)
+            elif p == "pushover" and t and r:
+                post("https://api.pushover.net/1/messages.json", json.dumps({"token": t, "user": r, "title": ttl, "message": msg, "priority": (1 if pri >= 8 else 0)}).encode(), {"Content-Type": "application/json"})
+            elif p == "pushbullet" and t:
+                post("https://api.pushbullet.com/v2/pushes", json.dumps({"type": "note", "title": ttl, "body": msg}).encode(), {"Access-Token": t, "Content-Type": "application/json"})
+            elif p == "apprise" and u:
+                if u.lower().startswith(("http://", "https://")):
+                    h = {"Content-Type": "application/json"}
+                    if t: h["Authorization"] = f"Bearer {t}"
+                    post(u, json.dumps({"title": ttl, "body": msg, "type": ("failure" if pri >= 9 else ("warning" if pri >= 7 else "info"))}).encode(), h)
+                elif shutil.which("apprise"): subprocess.run(["apprise", "-t", ttl, "-b", msg, u], check=True)
+                else: sys.stderr.write("Apprise CLI not installed; skipping non-HTTP Apprise URL.\n")
+      environment:
+        N_URL: "{{ notify_url }}"
+        N_TOK: "{{ notify_token }}"
+        N_USR: "{{ notify_user }}"
+        N_PRV: "{{ notify_provider }}"
+        N_TTL: "PatchMon Sync - Targeted: {{ tv | length }}, Rebooted: {{ rebooted_hosts | length }}, PVE Manual: {{ pve_reboot_hosts | length }}, Failed: {{ failed_hosts | length + reboot_failed_hosts | length }}"
+        N_PRI: "{{ 9 if ((failed_hosts | length > 0) or (reboot_failed_hosts | length > 0)) else (8 if ((pve_reboot_hosts | length > 0) or (ssh_unreach | length > 0)) else 5) }}"
+        N_MSG: |-
+          PatchMon-Driven Updates Complete (Already Clean: {{ hostvars['localhost']['patchmon_clean_count'] | default(0) }}):
+          - Rebooted ({{ rebooted_hosts | length }}): {{ rebooted_hosts | join(', ') or 'None' }}
+          - PVE Manual Reboot Needed ({{ pve_reboot_hosts | length }}): {{ pve_reboot_hosts | join(', ') or 'None' }}
+          - Up-to-date / No Reboot ({{ ok_hosts | length }}): {{ ok_hosts | join(', ') or 'None' }}
+          - Reboot Failed ({{ reboot_failed_hosts | length }}): {{ reboot_failed_hosts | join(', ') or 'None' }}
+          - Update Failed ({{ failed_hosts | length }}): {{ failed_hosts | join(', ') or 'None' }}
+          - SSH Unreachable ({{ ssh_unreach | length }}): {{ ssh_unreach | join(', ') or 'None' }}
+          - Ignored Stale ({{ stale_hosts | length }}): {{ stale_hosts | join(', ') or 'None' }}
+          Packages Updated ({{ unique_pkgs | length }}): {{ unique_pkgs | join(', ') or 'None' }}
+      no_log: true
+      changed_when: false
+      when: ((notify_url | length > 0) or (notify_token | length > 0)) and ((tv | length > 0) or (notify_when_up_to_date | bool))
 
     - name: Fail job if any host failed update or reboot
       ansible.builtin.fail:
