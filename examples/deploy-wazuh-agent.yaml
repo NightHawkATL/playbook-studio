@@ -6,7 +6,7 @@
 # Optional Semaphore Variables:
 #   - WAZUH_REGISTRATION_PASSWORD, WAZUH_ENROLLMENT_TOKEN (Secrets: if required by Manager)
 #   - WAZUH_AGENT_VERSION, WAZUH_MAJOR_VERSION, WAZUH_TOKEN_ADDRESS, WAZUH_EXTRA_GROUPS
-#   - NOTIFY_URL, NOTIFY_TOKEN (Gotify URL & token; skipped if unset)
+#   - NOTIFY_URL, NOTIFY_TOKEN, NOTIFY_USER, NOTIFY_PROVIDER (Gotify/ntfy/Pushover/Pushbullet/Apprise; skipped if unset)
 #   - force_reconcile (default: false), target_hosts (default: all), exclude_hosts (default: [])
 
 - name: Check host reachability
@@ -56,14 +56,7 @@
         path: "{{ item }}"
       register: mstat
       check_mode: false
-      loop:
-        - /etc/pve
-        - /usr/bin/midclt
-        - /usr/bin/docker
-        - /usr/local/bin/docker
-        - /var/wazuh-manager/bin/agent_groups
-        - /var/ossec/bin/wazuh-agentd
-        - /var/ossec/etc/client.keys
+      loop: [/etc/pve, /usr/bin/midclt, /usr/bin/docker, /usr/local/bin/docker, /var/wazuh-manager/bin/agent_groups, /var/ossec/bin/wazuh-agentd, /var/ossec/etc/client.keys]
 
     - name: Store host role and existing enrollment flags
       ansible.builtin.set_fact:
@@ -100,7 +93,7 @@
           {%- if g | length == 0 -%}{%- set _ = g.append('default') -%}{%- endif -%}
           {{ g | unique | sort | list }}
 
-    - name: Store comma-separated group string and skip non-target hosts
+    - name: Store comma-separated group string
       ansible.builtin.set_fact:
         host_wazuh_groups: "{{ computed_groups_list | join(',') }}"
 
@@ -132,12 +125,8 @@
           - -c
           - |
             import json, os, subprocess
-            desired = json.loads(os.environ["GRPS"])
-            has_new = os.environ["NEW"].lower() == "true"
-            dry = os.environ["DRY"].lower() == "true"
-            tok = os.environ.get("TOK", "").strip()
-            addr = os.environ.get("ADDR", "").strip()
-            ov = os.environ.get("OV", "").strip()
+            desired, has_new, dry = json.loads(os.environ["GRPS"]), os.environ["NEW"].lower() == "true", os.environ["DRY"].lower() == "true"
+            tok, addr, ov = os.environ.get("TOK", "").strip(), os.environ.get("ADDR", "").strip(), os.environ.get("OV", "").strip()
             major = 5 if os.path.exists("/var/wazuh-manager/bin/agent_groups") else 4
             if ov in ("4", "5"): major = int(ov)
             bdir = "/var/wazuh-manager/bin" if major >= 5 else "/var/ossec/bin"
@@ -146,8 +135,7 @@
             if os.path.exists(vpath):
                 try: ver = json.load(open(vpath, encoding="utf-8")).get("version", ver)
                 except Exception: pass
-            ag = os.path.join(bdir, "agent_groups")
-            created = []
+            ag, created = os.path.join(bdir, "agent_groups"), []
             if has_new and os.path.exists(ag):
                 ex = {ln.split()[0].rstrip(",") for ln in subprocess.run([ag, "-l"], capture_output=True, text=True).stdout.splitlines() if ln.strip() and not ln.strip().lower().startswith(("available", "groups", "---"))}
                 for g in desired:
@@ -304,10 +292,7 @@
             path: "{{ item }}"
           register: pstats
           check_mode: false
-          loop:
-            - /var/ossec/etc/ossec.conf
-            - /var/ossec/etc/client.keys
-            - /var/ossec/bin/wazuh-agent-auth
+          loop: [/var/ossec/etc/ossec.conf, /var/ossec/etc/client.keys, /var/ossec/bin/wazuh-agent-auth]
 
         - name: Ensure ossec.conf manager address matches (4.x)
           ansible.builtin.replace:
@@ -383,14 +368,7 @@
   tasks:
     - name: Build agent-to-groups map
       ansible.builtin.set_fact:
-        desired_groups: >-
-          {%- set out = {} -%}
-          {%- for h in (groups['reachable_hosts'] | default([])) -%}
-            {%- if (hostvars[h].wazuh_outcome | default('')) == 'ok' and (hostvars[h].host_label is defined) -%}
-              {%- set _ = out.update({hostvars[h].host_label: hostvars[h].computed_groups_list | default([])}) -%}
-            {%- endif -%}
-          {%- endfor -%}
-          {{ out }}
+        desired_groups: "{% set o = {} %}{% for h in (groups['reachable_hosts'] | default([])) %}{% if (hostvars[h].wazuh_outcome | default('')) == 'ok' and (hostvars[h].host_label is defined) %}{% set _ = o.update({hostvars[h].host_label: hostvars[h].computed_groups_list | default([])}) %}{% endif %}{% endfor %}{{ o }}"
       when: is_wazuh_manager | bool
 
     - name: Sync agent groups via Manager CLI
@@ -400,15 +378,12 @@
           - -c
           - |
             import json, os, re, sqlite3, subprocess, time
-            TMAP = json.loads(os.environ["TMAP"])
-            EXACT = os.environ["EXACT"].lower() == "true"
-            DRY = os.environ["DRY"].lower() == "true"
+            TMAP, EXACT, DRY = json.loads(os.environ["TMAP"]), os.environ["EXACT"].lower() == "true", os.environ["DRY"].lower() == "true"
             MAJ = int(os.environ.get("MAJ", "4"))
             BDIR = "/var/wazuh-manager/bin" if MAJ >= 5 else "/var/ossec/bin"
             AG = os.path.join(BDIR, "agent_groups")
             def agents_map():
-                res = {}
-                mb = os.path.join(BDIR, "manage_agents")
+                res, mb = {}, os.path.join(BDIR, "manage_agents")
                 if os.path.exists(mb):
                     for ln in subprocess.run([mb, "-l"], capture_output=True, text=True).stdout.splitlines():
                         m = re.search(r"ID:\s*([^,]+),\s*Name:\s*([^,]+),", ln)
@@ -425,8 +400,7 @@
                         except Exception: pass
                 return res
             if not os.path.exists(AG): print(json.dumps({"synced": []})); raise SystemExit(0)
-            dl = time.time() + (0 if DRY else 30)
-            am = {}
+            dl, am = time.time() + (0 if DRY else 30), {}
             while True:
                 am = agents_map()
                 if all(k.lower() in am for k in TMAP) or time.time() >= dl: break
@@ -459,8 +433,10 @@
   gather_facts: false
   become: false
   vars:
-    notify_url: "{{ NOTIFY_URL | default('', true) | trim | regex_replace('/+$', '') }}"
+    notify_url: "{{ NOTIFY_URL | default('', true) | trim }}"
     notify_token: "{{ NOTIFY_TOKEN | default('', true) | trim }}"
+    notify_user: "{{ NOTIFY_USER | default('', true) | trim }}"
+    notify_provider: "{{ NOTIFY_PROVIDER | default('', true) | trim | lower }}"
     wazuh_server_ip: "{{ WAZUH_MANAGER_IP | default('', true) | trim }}"
     rv: "{{ groups['reachable_hosts'] | default([]) | map('extract', hostvars) | list }}"
     ok_sum: "{% set o = [] %}{% for h in rv %}{% if (h.wazuh_outcome | default('')) == 'ok' %}{% set _ = o.append(h.host_label ~ ' [' ~ h.host_wazuh_groups ~ ']') %}{% endif %}{% endfor %}{{ o | sort | list }}"
@@ -469,29 +445,61 @@
     fail_list: "{{ rv | selectattr('wazuh_outcome', 'defined') | selectattr('wazuh_outcome', 'equalto', 'failed') | map(attribute='host_label') | sort | list }}"
     unreach_list: "{{ groups['unreachable_hosts'] | default([]) }}"
   tasks:
-    - name: Post summary notification
-      ansible.builtin.uri:
-        url: "{{ notify_url }}/message"
-        method: POST
-        headers:
-          X-Gotify-Key: "{{ notify_token }}"
-          User-Agent: "ansible-playbook-studio/1.0"
-          Content-Type: "application/json"
-        body_format: json
-        body:
-          title: "Wazuh Deploy - New: {{ ok_sum | length }}, Existing: {{ already_list | length }}, Failed: {{ fail_list | length }}"
-          priority: "{{ (9 if (fail_list | length > 0) else (7 if (unreach_list | length > 0) else 5)) | int }}"
-          message: |-
-            Wazuh Agent Deployment Complete (Manager: {{ wazuh_server_ip }}):
-            - Newly Deployed ({{ ok_sum | length }}): {{ ok_sum | join(', ') or 'None' }}
-            - Already Enrolled ({{ already_list | length }}): {{ already_list | join(', ') or 'None' }}
-            - Skipped ({{ skip_list | length }}): {{ skip_list | join(', ') or 'None' }}
-            - Failed ({{ fail_list | length }}): {{ fail_list | join(', ') or 'None' }}
-            - Unreachable ({{ unreach_list | length }}): {{ unreach_list | join(', ') or 'None' }}
-        status_code: [200, 201, 204]
-      when:
-        - notify_url | length > 0
-        - notify_token | length > 0
+    - name: Dispatch combined notification (Gotify / ntfy / Pushover / Pushbullet / Apprise)
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - |
+            import json, os, shutil, subprocess, sys, urllib.parse, urllib.request
+            u, t, r, p = os.environ.get("N_URL", "").strip(), os.environ.get("N_TOK", "").strip(), os.environ.get("N_USR", "").strip(), os.environ.get("N_PRV", "").strip().lower()
+            ttl, msg, pri = " ".join(os.environ.get("N_TTL", "").split()), os.environ.get("N_MSG", ""), int(os.environ.get("N_PRI", "5"))
+            if not p:
+                if u:
+                    if not u.lower().startswith(("http://", "https://")): p = "apprise"
+                    else:
+                        pt = urllib.parse.urlsplit(u).path.strip("/").lower()
+                        p = "apprise" if (pt.endswith("notify") or "apprise" in u.lower()) else ("ntfy" if (pt and pt != "message") else ("gotify" if t else ""))
+                elif t and r: p = "pushover"
+                elif t: p = "pushbullet"
+            if not p: sys.exit(0)
+            def post(ep, b, h):
+                urllib.request.urlopen(urllib.request.Request(ep, data=b, headers={"User-Agent": "ansible-playbook-studio/1.0", **h}, method="POST"), timeout=30)
+            if p == "gotify" and u and t:
+                ep = u.rstrip("/") if u.rstrip("/").endswith("/message") else f"{u.rstrip('/')}/message"
+                post(ep, json.dumps({"title": ttl, "message": msg, "priority": pri}).encode(), {"X-Gotify-Key": t, "Content-Type": "application/json"})
+            elif p == "ntfy" and u:
+                h = {"Title": ttl, "Priority": ("5" if pri >= 9 else ("4" if pri >= 8 else "3"))}
+                if t: h["Authorization"] = f"Bearer {t}"
+                post(u, msg.encode("utf-8"), h)
+            elif p == "pushover" and t and r:
+                post("https://api.pushover.net/1/messages.json", json.dumps({"token": t, "user": r, "title": ttl, "message": msg, "priority": (1 if pri >= 8 else 0)}).encode(), {"Content-Type": "application/json"})
+            elif p == "pushbullet" and t:
+                post("https://api.pushbullet.com/v2/pushes", json.dumps({"type": "note", "title": ttl, "body": msg}).encode(), {"Access-Token": t, "Content-Type": "application/json"})
+            elif p == "apprise" and u:
+                if u.lower().startswith(("http://", "https://")):
+                    h = {"Content-Type": "application/json"}
+                    if t: h["Authorization"] = f"Bearer {t}"
+                    post(u, json.dumps({"title": ttl, "body": msg, "type": ("failure" if pri >= 9 else ("warning" if pri >= 7 else "info"))}).encode(), h)
+                elif shutil.which("apprise"): subprocess.run(["apprise", "-t", ttl, "-b", msg, u], check=True)
+                else: sys.stderr.write("Apprise CLI not installed; skipping non-HTTP Apprise URL.\n")
+      environment:
+        N_URL: "{{ notify_url }}"
+        N_TOK: "{{ notify_token }}"
+        N_USR: "{{ notify_user }}"
+        N_PRV: "{{ notify_provider }}"
+        N_TTL: "Wazuh Deploy - New: {{ ok_sum | length }}, Existing: {{ already_list | length }}, Failed: {{ fail_list | length }}"
+        N_PRI: "{{ 9 if (fail_list | length > 0) else (7 if (unreach_list | length > 0) else 5) }}"
+        N_MSG: |-
+          Wazuh Agent Deployment Complete (Manager: {{ wazuh_server_ip }}):
+          - Newly Deployed ({{ ok_sum | length }}): {{ ok_sum | join(', ') or 'None' }}
+          - Already Enrolled ({{ already_list | length }}): {{ already_list | join(', ') or 'None' }}
+          - Skipped ({{ skip_list | length }}): {{ skip_list | join(', ') or 'None' }}
+          - Failed ({{ fail_list | length }}): {{ fail_list | join(', ') or 'None' }}
+          - Unreachable ({{ unreach_list | length }}): {{ unreach_list | join(', ') or 'None' }}
+      no_log: true
+      changed_when: false
+      when: (notify_url | length > 0) or (notify_token | length > 0)
 
     - name: Fail job if any host failed
       ansible.builtin.fail:
