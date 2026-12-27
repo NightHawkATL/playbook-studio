@@ -1,0 +1,176 @@
+---
+# Playbook Studio Qualified Example
+# Purpose: Bootstrap an automation user with passwordless sudo and SSH key auth.
+# Required Semaphore Variables:
+#   - ANSIBLE_PUB_KEY (Secret/Env: Ed25519/RSA SSH public key)
+# Optional Semaphore Variables:
+#   - NOTIFY_URL, NOTIFY_TOKEN (Gotify URL & token; skipped if unset)
+#   - ANSIBLE_USERNAME (default: ansible)
+#   - ANSIBLE_CONTROLLER_IPS (optional CIDR/IP restriction for from="...")
+#   - target_hosts (default: all), exclude_hosts (default: [])
+
+- name: Check host reachability
+  hosts: "{{ target_hosts | default('all') }}"
+  gather_facts: false
+  tasks:
+    - name: Probe SSH reachability on target hosts
+      block:
+        - name: Wait up to 10s for SSH connection
+          ansible.builtin.wait_for_connection:
+            connect_timeout: 5
+            sleep: 2
+            timeout: 10
+          check_mode: false
+
+        - name: Add host to reachable_hosts
+          ansible.builtin.group_by:
+            key: reachable_hosts
+      rescue:
+        - name: Add host to unreachable_hosts
+          ansible.builtin.group_by:
+            key: unreachable_hosts
+
+- name: Create and configure automation user on reachable hosts
+  hosts: reachable_hosts
+  gather_facts: true
+  become: true
+  vars:
+    ansible_username: "{{ ANSIBLE_USERNAME | default('ansible', true) | trim }}"
+    ansible_pub_key: "{{ ANSIBLE_PUB_KEY | default('', true) | trim }}"
+    ansible_controller_ips: "{{ ANSIBLE_CONTROLLER_IPS | default('', true) | trim }}"
+    exclude_hosts: []
+
+  tasks:
+    - name: Verify ANSIBLE_PUB_KEY is provided
+      ansible.builtin.assert:
+        that:
+          - ansible_pub_key | length > 0
+        fail_msg: "Set ANSIBLE_PUB_KEY in Semaphore Variable Group."
+      run_once: true
+
+    - name: Check for TrueNAS appliance marker
+      ansible.builtin.stat:
+        path: /usr/bin/midclt
+      register: midclt_stat
+      check_mode: false
+
+    - name: Store host label and appliance check
+      ansible.builtin.set_fact:
+        host_label: "{{ ansible_facts['hostname'] | default(inventory_hostname) }}"
+        is_excluded_host: >-
+          {{
+            (inventory_hostname in exclude_hosts)
+            or ((ansible_facts['hostname'] | default('') | lower) is search('truenas'))
+            or (midclt_stat.stat.exists | default(false))
+          }}
+
+    - name: Skip TrueNAS or excluded hosts
+      ansible.builtin.set_fact:
+        bootstrap_outcome: skipped
+      when: is_excluded_host | bool
+
+    - name: Create automation user, sudoers rule, and SSH authorized key
+      when: bootstrap_outcome is not defined
+      block:
+        - name: Ensure sudo package is installed
+          ansible.builtin.package:
+            name: sudo
+            state: present
+
+        - name: Ensure automation user exists
+          ansible.builtin.user:
+            name: "{{ ansible_username }}"
+            groups: "{{ 'wheel' if ansible_facts['os_family'] == 'RedHat' else 'sudo' }}"
+            append: true
+            state: present
+            create_home: true
+            shell: /bin/bash
+
+        - name: Allow passwordless sudo via /etc/sudoers.d
+          ansible.builtin.copy:
+            dest: "/etc/sudoers.d/{{ ansible_username }}"
+            owner: root
+            group: root
+            mode: "0440"
+            content: |
+              # Managed by Ansible
+              {{ ansible_username }} ALL=(ALL) NOPASSWD: ALL
+            validate: "visudo -cf %s"
+
+        - name: Ensure .ssh directory exists for automation user
+          ansible.builtin.file:
+            path: "/home/{{ ansible_username }}/.ssh"
+            state: directory
+            owner: "{{ ansible_username }}"
+            group: "{{ ansible_username }}"
+            mode: "0700"
+
+        - name: Install SSH public key for automation user
+          ansible.posix.authorized_key:
+            user: "{{ ansible_username }}"
+            state: present
+            exclusive: false
+            key: "{{ ansible_pub_key }}"
+            key_options: "{{ ('from=\"' ~ ansible_controller_ips ~ '\"') if (ansible_controller_ips | length > 0) else omit }}"
+
+        - name: Record successful user setup
+          ansible.builtin.set_fact:
+            bootstrap_outcome: ok
+      rescue:
+        - name: Record failed user setup
+          ansible.builtin.set_fact:
+            bootstrap_outcome: failed
+            bootstrap_error: "{{ ansible_failed_result.msg | default('Failed to configure automation user') }}"
+
+- name: Send combined summary notification
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    notify_url: "{{ NOTIFY_URL | default('', true) | trim | regex_replace('/+$', '') }}"
+    notify_token: "{{ NOTIFY_TOKEN | default('', true) | trim }}"
+    reachable_vars: "{{ groups['reachable_hosts'] | default([]) | map('extract', hostvars) | list }}"
+    ok_hosts: "{{ reachable_vars | selectattr('bootstrap_outcome', 'defined') | selectattr('bootstrap_outcome', 'equalto', 'ok') | map(attribute='host_label') | sort | list }}"
+    skipped_hosts: "{{ reachable_vars | selectattr('bootstrap_outcome', 'defined') | selectattr('bootstrap_outcome', 'equalto', 'skipped') | map(attribute='host_label') | sort | list }}"
+    failed_hosts: >-
+      {{
+        ((reachable_vars | selectattr('bootstrap_outcome', 'defined') | selectattr('bootstrap_outcome', 'equalto', 'failed') | list)
+        + (reachable_vars | selectattr('bootstrap_outcome', 'undefined') | list))
+        | selectattr('host_label', 'defined') | map(attribute='host_label') | unique | sort | list
+      }}
+    unreachable_hosts_list: >-
+      {%- set out = [] -%}
+      {%- for h in groups['unreachable_hosts'] | default([]) -%}
+        {%- set _ = out.append(h ~ (' (' ~ hostvars[h]['ansible_host'] ~ ')' if hostvars[h]['ansible_host'] is defined else '')) -%}
+      {%- endfor -%}
+      {{ out }}
+
+  tasks:
+    - name: Post summary notification
+      ansible.builtin.uri:
+        url: "{{ notify_url }}/message"
+        method: POST
+        headers:
+          X-Gotify-Key: "{{ notify_token }}"
+          User-Agent: "ansible-playbook-studio/1.0"
+          Content-Type: "application/json"
+        body_format: json
+        body:
+          title: "Ansible User Setup - OK: {{ ok_hosts | length }}, Skipped: {{ skipped_hosts | length }}, Failed: {{ failed_hosts | length }}"
+          priority: "{{ (9 if (failed_hosts | length > 0) else (7 if (unreachable_hosts_list | length > 0) else 5)) | int }}"
+          message: |-
+            Automation User Setup Complete:
+            - Configured ({{ ok_hosts | length }}): {{ ok_hosts | join(', ') or 'None' }}
+            - Skipped ({{ skipped_hosts | length }}): {{ skipped_hosts | join(', ') or 'None' }}
+            - Failed ({{ failed_hosts | length }}): {{ failed_hosts | join(', ') or 'None' }}
+            - Unreachable ({{ unreachable_hosts_list | length }}): {{ unreachable_hosts_list | join(', ') or 'None' }}
+        status_code: [200, 201, 204]
+      when:
+        - notify_url | length > 0
+        - notify_token | length > 0
+
+    - name: Fail job if any host failed
+      ansible.builtin.fail:
+        msg: "Automation user setup failed on: {{ failed_hosts | join(', ') }}"
+      when: failed_hosts | length > 0
