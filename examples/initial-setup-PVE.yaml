@@ -1,0 +1,431 @@
+---
+# Playbook Studio Qualified Example
+# Purpose: Configure Proxmox VE no-subscription repos, optional APT proxy/TZ/Chrony, packages, and dist-upgrade (no auto-reboot).
+# Required Semaphore Variables: (None)
+# Optional Semaphore Variables:
+#   - APT_CACHE_HOST (apt-cacher-ng host; skipped if unset), APT_CACHE_PORT (default: 3142)
+#   - TARGET_TIMEZONE (e.g. America/New_York; skipped if unset)
+#   - NTP_SERVER (primary NTP host; Chrony sources skipped if unset), SECONDARY_NTP_SERVER, exclusive_local_ntp (default: true)
+#   - NOTIFY_URL, NOTIFY_TOKEN (Gotify URL & token; skipped if unset)
+#   - target_hosts (default: all), exclude_hosts (default: [])
+
+- name: Check host reachability
+  hosts: "{{ target_hosts | default('all') }}"
+  gather_facts: false
+  tasks:
+    - name: Probe SSH reachability on target hosts
+      block:
+        - name: Wait up to 10s for SSH connection
+          ansible.builtin.wait_for_connection:
+            connect_timeout: 5
+            sleep: 2
+            timeout: 10
+          check_mode: false
+
+        - name: Add host to reachable_hosts
+          ansible.builtin.group_by:
+            key: reachable_hosts
+      rescue:
+        - name: Add host to unreachable_hosts
+          ansible.builtin.group_by:
+            key: unreachable_hosts
+
+- name: Initial setup and updates for Proxmox VE hosts
+  hosts: reachable_hosts
+  gather_facts: true
+  become: true
+  vars:
+    apt_cache_host: "{{ APT_CACHE_HOST | default('', true) | trim }}"
+    apt_cache_port: "{{ APT_CACHE_PORT | default(3142) }}"
+    target_timezone: "{{ TARGET_TIMEZONE | default('', true) | trim }}"
+    ntp_server: "{{ NTP_SERVER | default('', true) | trim }}"
+    secondary_ntp_server: "{{ SECONDARY_NTP_SERVER | default('', true) | trim }}"
+    exclusive_local_ntp: true
+    exclude_hosts: []
+
+  tasks:
+    - name: Check Proxmox VE and TrueNAS markers
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: marker_stats
+      check_mode: false
+      loop:
+        - /etc/pve
+        - /usr/bin/midclt
+
+    - name: Store host label and eligibility
+      ansible.builtin.set_fact:
+        host_label: "{{ ansible_facts['hostname'] | default(inventory_hostname) }}"
+        is_pve: "{{ marker_stats.results[0].stat.exists | default(false) }}"
+        is_truenas: "{{ (inventory_hostname in exclude_hosts) or (marker_stats.results[1].stat.exists | default(false)) or ((ansible_facts['hostname'] | default('') | lower) is search('truenas')) }}"
+
+    - name: Skip non-PVE, TrueNAS, or excluded hosts
+      ansible.builtin.set_fact:
+        pve_init_outcome: skipped
+      when: (is_truenas | bool) or (ansible_facts['os_family'] != 'Debian') or not (is_pve | bool)
+
+    - name: Configure PVE repos, optional services, packages, and updates
+      when: pve_init_outcome is not defined
+      block:
+        - name: Configure Proxmox no-subscription and Debian repos
+          tags: [repos]
+          block:
+            - name: Stat repo files
+              ansible.builtin.stat:
+                path: "{{ item }}"
+              loop:
+                - /etc/apt/sources.list
+                - /etc/apt/sources.list.d/pve-enterprise.sources
+                - /etc/apt/sources.list.d/pve-enterprise.list
+                - /etc/apt/sources.list.d/ceph.sources
+                - /etc/apt/sources.list.d/ceph.list
+              register: repo_stats
+              check_mode: false
+
+            - name: Build repo lookup map
+              ansible.builtin.set_fact:
+                repo_exists: "{{ dict(repo_stats.results | map(attribute='item') | zip(repo_stats.results | map(attribute='stat.exists'))) }}"
+
+            - name: Disable pve-enterprise.sources
+              ansible.builtin.replace:
+                path: /etc/apt/sources.list.d/pve-enterprise.sources
+                regexp: '^Enabled:\s*(?:true|yes)\s*$'
+                replace: "Enabled: false"
+              when: repo_exists['/etc/apt/sources.list.d/pve-enterprise.sources'] | default(false)
+
+            - name: Ensure pve-enterprise.sources contains Enabled false
+              ansible.builtin.lineinfile:
+                path: /etc/apt/sources.list.d/pve-enterprise.sources
+                regexp: "^Enabled:"
+                line: "Enabled: false"
+                state: present
+              when: repo_exists['/etc/apt/sources.list.d/pve-enterprise.sources'] | default(false)
+
+            - name: Comment out pve-enterprise.list
+              ansible.builtin.replace:
+                path: /etc/apt/sources.list.d/pve-enterprise.list
+                regexp: '^(deb\s+.*)$'
+                replace: '# \1'
+              when: repo_exists['/etc/apt/sources.list.d/pve-enterprise.list'] | default(false)
+
+            - name: Switch ceph.sources URL to no-subscription
+              ansible.builtin.replace:
+                path: /etc/apt/sources.list.d/ceph.sources
+                regexp: 'https://enterprise\.proxmox\.com/debian/ceph-'
+                replace: "http://download.proxmox.com/debian/ceph-"
+              when: repo_exists['/etc/apt/sources.list.d/ceph.sources'] | default(false)
+
+            - name: Switch ceph.sources component to no-subscription
+              ansible.builtin.replace:
+                path: /etc/apt/sources.list.d/ceph.sources
+                regexp: '^(Components:\s*)enterprise\b'
+                replace: '\1no-subscription'
+              when: repo_exists['/etc/apt/sources.list.d/ceph.sources'] | default(false)
+
+            - name: Ensure ceph.sources is enabled
+              ansible.builtin.replace:
+                path: /etc/apt/sources.list.d/ceph.sources
+                regexp: '^Enabled:\s*(?:false|no)\s*$'
+                replace: "Enabled: true"
+              when: repo_exists['/etc/apt/sources.list.d/ceph.sources'] | default(false)
+
+            - name: Comment out enterprise ceph.list lines
+              ansible.builtin.replace:
+                path: /etc/apt/sources.list.d/ceph.list
+                regexp: '^(deb\s+https://enterprise\.proxmox\.com/.*)$'
+                replace: '# \1'
+              when: repo_exists['/etc/apt/sources.list.d/ceph.list'] | default(false)
+
+            - name: Ensure non-free-firmware is enabled on Debian lines
+              ansible.builtin.replace:
+                path: /etc/apt/sources.list
+                regexp: "^(deb\\s+https?://\\S*debian\\.org/\\S*\\s+{{ ansible_facts['distribution_release'] }}\\S*\\s+main\\s+contrib)\\s*$"
+                replace: '\1 non-free-firmware'
+              when: repo_exists['/etc/apt/sources.list'] | default(false)
+
+            - name: Check if pve-no-subscription is active in sources.list
+              ansible.builtin.shell: grep -qE '^deb\s+.*pve-no-subscription' /etc/apt/sources.list 2>/dev/null
+              register: pve_nosub_check
+              check_mode: false
+              changed_when: false
+              failed_when: false
+
+            - name: Detect Proxmox archive keyring path
+              ansible.builtin.shell: ls -1 /usr/share/keyrings/proxmox*.gpg 2>/dev/null | head -n 1
+              register: prox_keyring
+              check_mode: false
+              changed_when: false
+
+            - name: Enable pve-no-subscription in proxmox.sources
+              ansible.builtin.copy:
+                dest: /etc/apt/sources.list.d/proxmox.sources
+                mode: "0644"
+                content: |
+                  Types: deb
+                  URIs: http://download.proxmox.com/debian/pve
+                  Suites: {{ ansible_facts['distribution_release'] }}
+                  Components: pve-no-subscription
+                  Signed-By: {{ prox_keyring.stdout | default('/usr/share/keyrings/proxmox-archive-keyring.gpg', true) }}
+                  Enabled: true
+              when: pve_nosub_check.rc != 0
+
+        - name: Configure optional APT cache proxy
+          tags: [apt-cache]
+          when: apt_cache_host | length > 0
+          block:
+            - name: Install apt-proxy-detect helper
+              ansible.builtin.copy:
+                dest: /usr/local/bin/apt-proxy-detect
+                mode: "0755"
+                content: |
+                  #!/bin/bash
+                  if timeout 1 bash -c "exec 3<>/dev/tcp/{{ apt_cache_host }}/{{ apt_cache_port }}" 2>/dev/null; then
+                    echo "http://{{ apt_cache_host }}:{{ apt_cache_port }}"
+                  else
+                    echo "DIRECT"
+                  fi
+
+            - name: Configure APT to use apt-proxy-detect
+              ansible.builtin.copy:
+                dest: /etc/apt/apt.conf.d/99aptproxy
+                mode: "0644"
+                content: |
+                  # Managed by Ansible
+                  Acquire::http::Proxy-Auto-Detect "/usr/local/bin/apt-proxy-detect";
+                  Acquire::https::Proxy "DIRECT";
+
+            - name: Probe apt-cacher-ng reachability
+              ansible.builtin.command: /usr/local/bin/apt-proxy-detect
+              register: proxy_detect_res
+              check_mode: false
+              changed_when: false
+
+        - name: Install baseline PVE packages
+          tags: [packages]
+          ansible.builtin.apt:
+            name:
+              - sudo
+              - curl
+              - htop
+              - btop
+              - git
+              - apt-transport-https
+              - ca-certificates
+              - gnupg
+              - chrony
+              - tzdata
+            state: present
+            update_cache: true
+            force_apt_get: true
+            lock_timeout: 60
+            dpkg_options: "force-confdef,force-confold"
+          environment:
+            DEBIAN_FRONTEND: noninteractive
+            APT_LISTCHANGES_FRONTEND: none
+            UCF_FORCE_CONFFOLD: "1"
+            NEEDRESTART_MODE: "a"
+
+        - name: Configure optional system timezone
+          tags: [timezone]
+          when: target_timezone | length > 0
+          block:
+            - name: Set system timezone
+              community.general.timezone:
+                name: "{{ target_timezone }}"
+              register: tz_res
+
+            - name: Gather service facts if timezone changed
+              ansible.builtin.service_facts:
+              check_mode: false
+              when: tz_res.changed
+
+            - name: Restart rsyslog and cron if running
+              ansible.builtin.systemd:
+                name: "{{ item }}"
+                state: restarted
+              loop:
+                - rsyslog.service
+                - cron.service
+              when:
+                - tz_res.changed
+                - item in (ansible_facts['services'] | default({}))
+                - ansible_facts['services'][item]['state'] == 'running'
+
+        - name: Configure optional Chrony NTP client
+          tags: [chrony]
+          when: ntp_server | length > 0
+          block:
+            - name: Ensure chrony service is enabled and started
+              ansible.builtin.systemd:
+                name: chrony.service
+                enabled: true
+                state: started
+
+            - name: Write /etc/chrony/sources.d/local-ntp.sources
+              ansible.builtin.copy:
+                dest: /etc/chrony/sources.d/local-ntp.sources
+                mode: "0644"
+                content: |
+                  # Managed by Ansible
+                  server {{ ntp_server }} iburst prefer
+                  {% if secondary_ntp_server | length > 0 %}
+                  server {{ secondary_ntp_server }} iburst
+                  {% endif %}
+              register: local_sources
+
+            - name: Comment out default pool/server lines in chrony.conf
+              ansible.builtin.replace:
+                path: /etc/chrony/chrony.conf
+                regexp: '^((?:pool|server)\s+.*)$'
+                replace: '# \1'
+              register: chrony_pools
+              when: exclusive_local_ntp | bool
+
+            - name: Restart chrony if chrony.conf changed
+              ansible.builtin.systemd:
+                name: chrony.service
+                state: restarted
+              when: chrony_pools.changed | default(false)
+
+            - name: Reload chrony sources if only sources.d changed
+              ansible.builtin.command: chronyc reload sources
+              changed_when: false
+              when:
+                - not (chrony_pools.changed | default(false))
+                - local_sources.changed | default(false)
+
+        - name: Run PVE dist-upgrade and check reboot status
+          tags: [updates]
+          block:
+            - name: Record dpkg.log line count
+              ansible.builtin.shell: wc -l < /var/log/dpkg.log 2>/dev/null || echo 0
+              register: dpkg_before
+              check_mode: false
+              changed_when: false
+
+            - name: Get running kernel version
+              ansible.builtin.command: uname -r
+              register: running_kernel
+              check_mode: false
+              changed_when: false
+
+            - name: Perform Proxmox VE dist-upgrade
+              ansible.builtin.apt:
+                update_cache: true
+                upgrade: dist
+                force_apt_get: true
+                lock_timeout: 60
+                dpkg_options: "force-confdef,force-confold"
+              environment:
+                DEBIAN_FRONTEND: noninteractive
+                APT_LISTCHANGES_FRONTEND: none
+                UCF_FORCE_CONFFOLD: "1"
+                NEEDRESTART_MODE: "a"
+              async: 900
+              poll: 15
+              when: not ansible_check_mode
+
+            - name: Remove unused dependencies
+              ansible.builtin.apt:
+                autoremove: true
+                force_apt_get: true
+              environment:
+                DEBIAN_FRONTEND: noninteractive
+                UCF_FORCE_CONFFOLD: "1"
+              when: not ansible_check_mode
+
+            - name: List upgraded packages
+              ansible.builtin.shell: |
+                tail -n +{{ (dpkg_before.stdout | int) + 1 }} /var/log/dpkg.log 2>/dev/null \
+                  | grep -E ' (install|upgrade) ' | awk '{ gsub(/:.*/, "", $4); print $4 " (" $6 ")" }' | sort -u || true
+              register: upgraded_pkgs
+              check_mode: false
+              changed_when: false
+
+            - name: Get latest installed kernel version
+              ansible.builtin.shell: ls -1 /boot/vmlinuz-* 2>/dev/null | sed 's|.*/vmlinuz-||' | sort -V | tail -n 1
+              register: latest_kernel_cmd
+              check_mode: false
+              changed_when: false
+
+            - name: Check /var/run/reboot-required
+              ansible.builtin.stat:
+                path: /var/run/reboot-required
+                get_checksum: false
+              register: reboot_flag
+              check_mode: false
+
+            - name: Store firmware, kernel, and reboot facts
+              ansible.builtin.set_fact:
+                fw_upd: "{{ upgraded_pkgs.stdout is search('(pve-firmware|firmware-|intel-microcode|amd64-microcode)') }}"
+                krn_upd: "{{ running_kernel.stdout != (latest_kernel_cmd.stdout | default(running_kernel.stdout, true)) }}"
+                host_updated_pkgs: "{{ upgraded_pkgs.stdout_lines | default([], true) }}"
+
+            - name: Record PVE init outcome
+              ansible.builtin.set_fact:
+                reboot_req: "{{ (reboot_flag.stat.exists | default(false)) or (krn_upd | bool) or (fw_upd | bool) }}"
+                pve_init_outcome: "{{ 'reboot_needed' if ((reboot_flag.stat.exists | default(false)) or (krn_upd | bool) or (fw_upd | bool)) else 'ok' }}"
+                cache_mode_tag: "{{ 'DIRECT' if ((proxy_detect_res.stdout | default('') | trim) == 'DIRECT') else 'Cache' }}"
+                reboot_tag: "{{ host_label ~ (' [FW+KRN]' if ((fw_upd | bool) and (krn_upd | bool)) else (' [FW]' if (fw_upd | bool) else (' [KRN]' if (krn_upd | bool) else ''))) }}"
+
+            - name: Refresh PatchMon agent if installed
+              ansible.builtin.shell: command -v patchmon-agent >/dev/null 2>&1 && patchmon-agent report || true
+              changed_when: false
+              when: not ansible_check_mode
+      rescue:
+        - name: Record failed PVE init outcome
+          ansible.builtin.set_fact:
+            pve_init_outcome: failed
+            pve_init_error: "{{ ansible_failed_result.msg | default('PVE initial setup failed') }}"
+
+- name: Send combined summary notification
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    notify_url: "{{ NOTIFY_URL | default('', true) | trim | regex_replace('/+$', '') }}"
+    notify_token: "{{ NOTIFY_TOKEN | default('', true) | trim }}"
+    rv: "{{ groups['reachable_hosts'] | default([]) | map('extract', hostvars) | list }}"
+    reboot_hosts: "{{ rv | selectattr('pve_init_outcome', 'defined') | selectattr('pve_init_outcome', 'equalto', 'reboot_needed') | map(attribute='reboot_tag') | sort | list }}"
+    ok_hosts: "{{ rv | selectattr('pve_init_outcome', 'defined') | selectattr('pve_init_outcome', 'equalto', 'ok') | map(attribute='host_label') | sort | list }}"
+    skip_hosts: "{{ rv | selectattr('pve_init_outcome', 'defined') | selectattr('pve_init_outcome', 'equalto', 'skipped') | map(attribute='host_label') | sort | list }}"
+    fail_hosts: >-
+      {{
+        ((rv | selectattr('pve_init_outcome', 'defined') | selectattr('pve_init_outcome', 'equalto', 'failed') | list)
+        + (rv | selectattr('pve_init_outcome', 'undefined') | list))
+        | selectattr('host_label', 'defined') | map(attribute='host_label') | unique | sort | list
+      }}
+    unique_pkgs: "{{ rv | selectattr('host_updated_pkgs', 'defined') | map(attribute='host_updated_pkgs') | flatten | unique | sort | list }}"
+    unreach_list: "{{ groups['unreachable_hosts'] | default([]) }}"
+
+  tasks:
+    - name: Post summary notification
+      ansible.builtin.uri:
+        url: "{{ notify_url }}/message"
+        method: POST
+        headers:
+          X-Gotify-Key: "{{ notify_token }}"
+          User-Agent: "ansible-playbook-studio/1.0"
+          Content-Type: "application/json"
+        body_format: json
+        body:
+          title: "Init-PVE Complete - Reboot Needed: {{ reboot_hosts | length }}, OK: {{ ok_hosts | length }}, Failed: {{ fail_hosts | length }}"
+          priority: "{{ (9 if (fail_hosts | length > 0) else (8 if ((reboot_hosts | length > 0) or (unreach_list | length > 0)) else 5)) | int }}"
+          message: |-
+            Proxmox VE Initial Setup Complete:
+            - Reboot Required ({{ reboot_hosts | length }}): {{ reboot_hosts | join(', ') or 'None' }}
+            - Up-to-date ({{ ok_hosts | length }}): {{ ok_hosts | join(', ') or 'None' }}
+            - Skipped ({{ skip_hosts | length }}): {{ skip_hosts | join(', ') or 'None' }}
+            - Failed ({{ fail_hosts | length }}): {{ fail_hosts | join(', ') or 'None' }}
+            - Unreachable ({{ unreach_list | length }}): {{ unreach_list | join(', ') or 'None' }}
+            Packages Updated ({{ unique_pkgs | length }}): {{ unique_pkgs | join(', ') or 'None' }}
+        status_code: [200, 201, 204]
+      when:
+        - notify_url | length > 0
+        - notify_token | length > 0
+
+    - name: Fail job if any host failed
+      ansible.builtin.fail:
+        msg: "PVE initial setup failed on: {{ fail_hosts | join(', ') }}"
+      when: fail_hosts | length > 0
