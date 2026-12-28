@@ -1498,6 +1498,41 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(str(requests[0].url), "https://git.example.test/api/v1/user")
             self.assertEqual(requests[0].headers["authorization"], "token fixture-token")
 
+    async def test_new_repository_url_replaces_previous_gitea_address(self):
+        requests = []
+        def respond(request):
+            requests.append(request)
+            return httpx.Response(200, json={"login": "tester"})
+        client = httpx.AsyncClient
+        main.save_settings({"gitea_url": "http://old-gitea.test:3001", "git_repo_url": "http://old-gitea.test:3001/team/repo.git",
+                            "git_token": "fixture-token", "git_repo_name": "custom", "last_update_check_date": "2000-01-01"})
+        main.save_settings({"git_repo_url": "https://new.example.test/gitea/team/repo.git"})
+        saved = main._load_settings_raw()
+        for stale in ("gitea_url", "git_repo_name", "last_update_check_date"):
+            self.assertNotIn(stale, saved)
+        # Installs that already saved the new URL still hold the old address.
+        main.save_settings({"gitea_url": "http://old-gitea.test:3001"})
+        with patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: client(transport=httpx.MockTransport(respond), **kw)):
+            await main.test_git()
+        self.assertEqual(str(requests[0].url), "https://new.example.test/gitea/api/v1/user")
+
+    async def test_unreachable_gitea_reports_connection_error(self):
+        def respond(request):
+            raise httpx.ConnectError("refused", request=request)
+        client = httpx.AsyncClient
+        main.save_settings({"git_repo_url": "https://gone.example.test/team/repo.git", "git_token": "fixture-token"})
+        with patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: client(transport=httpx.MockTransport(respond), **kw)):
+            for call in (main.test_git(), main.ensure_git_repo(main.EnsureRepoIn(repo_name="repo"))):
+                with self.assertRaises(HTTPException) as error:
+                    await call
+                self.assertEqual(error.exception.status_code, 502)
+                self.assertIn("gone.example.test", error.exception.detail)
+
+    def test_saving_blank_notification_url_clears_it(self):
+        main.save_settings({"notify_url": "http://gotify.example.test"})
+        main.save_settings({"notify_url": ""})
+        self.assertEqual(main.get_settings()["notify_url"], "")
+
     async def test_github_connection_without_token_checks_public_repository(self):
         main.save_settings({"git_repo_url": "https://github.com/team/repo"})
         requests = []

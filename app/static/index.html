@@ -1288,10 +1288,8 @@ function loadSettingsToUi(s, restoreWizard = true) {
   document.getElementById("setSemHost").value = s.semaphore_host || "";
   document.getElementById("setGiteaHost").value = s.gitea_host || "";
   const repoNameEl = document.getElementById("setGitRepoName");
-  if (repoNameEl && s.git_repo_url) {
-    const parsedName = s.git_repo_url.split("/").pop()?.replace(/\.git$/i, "");
-    if (parsedName) repoNameEl.value = parsedName;
-  }
+  const repoName = s.git_repo_name || s.git_repo_url?.split("/").pop()?.replace(/\.git$/i, "");
+  if (repoNameEl && repoName) repoNameEl.value = repoName;
   document.getElementById("setNotifyType").value = s.notify_type || "gotify";
   document.getElementById("setNotifyUrl").value = s.notify_url || "";
   document.getElementById("setCloudflare").checked = !!s.behind_cloudflare;
@@ -1317,6 +1315,11 @@ function loadSettingsToUi(s, restoreWizard = true) {
     document.getElementById("setSemUrl").value = s.semaphore_url || "";
     document.getElementById("setSemHost").value = s.semaphore_host || "";
     document.getElementById("setGiteaHost").value = s.gitea_host || "";
+    // The wizard keeps its own copy of these URLs and would otherwise write old ones back.
+    const wizRepoUrl = document.getElementById("wizRepoUrl");
+    if (wizRepoUrl && s.git_repo_url) wizRepoUrl.value = s.git_repo_url;
+    const wizSemTarget = document.getElementById("wizSemTarget");
+    if (wizSemTarget && s.semaphore_url && document.getElementById("wizSemChoice").value === "existing") wizSemTarget.value = s.semaphore_url;
     refreshSettingsChecks();
   }
   settingsDirty = false;
@@ -4225,7 +4228,10 @@ async function persistSettings(silent = false, completeOnboarding = false) {
   const gitT = document.getElementById("setGitToken").value; if (gitT) payload.git_token = gitT;
   const semT = document.getElementById("setSemToken").value; if (semT) payload.semaphore_token = semT;
   const notT = document.getElementById("setNotifyToken").value; if (notT) payload.notify_token = notT;
-  const notifyUrl = document.getElementById("setNotifyUrl").value; if (notifyUrl) payload.notify_url = notifyUrl;
+  const notifyUrl = document.getElementById("setNotifyUrl").value; if (notifyUrl || cachedSettingsMeta.notify_url) payload.notify_url = notifyUrl;
+  const repoName = document.getElementById("setGitRepoName")?.value?.trim();
+  const savedRepoName = cachedSettingsMeta.git_repo_name || cachedSettingsMeta.git_repo_url?.split("/").pop()?.replace(/\.git$/i, "");
+  if (repoName && repoName !== savedRepoName) payload.git_repo_name = repoName;
   const notifyUser = document.getElementById("setNotifyUserKey").value; if (notifyUser) payload.notify_user_key = notifyUser;
 
   try {

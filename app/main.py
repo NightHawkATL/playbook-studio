@@ -228,6 +228,18 @@ def _load_settings_raw() -> Dict[str, Any]:
     return defaults
 
 
+def _gitea_base_url(settings: Dict[str, Any]) -> str:
+    # The repository URL is what the user edits, so it wins over the address remembered from earlier setup.
+    parsed = urlparse((settings.get("git_repo_url") or "").strip())
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        subpath = "/".join(parsed.path.rstrip("/").split("/")[:-2])
+        return f"{parsed.scheme}://{parsed.netloc}{subpath}"
+    base = (settings.get("gitea_url") or "").strip().rstrip("/")
+    if not base and settings.get("gitea_host"):
+        base = f"http://{settings['gitea_host'].strip()}:3001"
+    return base
+
+
 def _parse_git_repo(repo_url: str) -> Dict[str, str]:
     parsed = urlparse(repo_url.strip())
     if not parsed.scheme or not parsed.netloc:
@@ -983,14 +995,7 @@ async def _probe_semaphore(url: str) -> Dict[str, Any]:
 async def services_health():
     s = _load_settings_raw()
     sem_url = (s.get("semaphore_url") or "").strip()
-
-    git_url = (s.get("gitea_url") or "").strip()
-    if not git_url and s.get("git_repo_url"):
-        parsed = urlparse(s["git_repo_url"].strip())
-        if parsed.scheme and parsed.netloc:
-            git_url = f"{parsed.scheme}://{parsed.netloc}"
-    if not git_url and s.get("gitea_host"):
-        git_url = f"http://{s['gitea_host'].strip()}:3001"
+    git_url = _gitea_base_url(s)
 
     sem_res = await _probe_semaphore(sem_url) if sem_url else {"status": "unconfigured"}
     git_res = await _probe_http_service(git_url, ["/api/v1/version", "/"]) if git_url else {"status": "unconfigured"}
@@ -1043,14 +1048,7 @@ async def services_updates(force: bool = Query(False)):
     if not sem_url and s.get("semaphore_host"):
         sem_url = f"http://{s['semaphore_host'].strip()}:3000"
     sem_tok = (s.get("semaphore_token") or "").strip()
-
-    git_url = (s.get("gitea_url") or "").strip().rstrip("/")
-    if not git_url and s.get("git_repo_url"):
-        parsed = urlparse(s["git_repo_url"].strip())
-        if parsed.scheme and parsed.netloc:
-            git_url = f"{parsed.scheme}://{parsed.netloc}"
-    if not git_url and s.get("gitea_host"):
-        git_url = f"http://{s['gitea_host'].strip()}:3001"
+    git_url = _gitea_base_url(s)
 
     async def check_sem() -> Dict[str, Any]:
         if not sem_url:
@@ -1286,7 +1284,17 @@ def save_settings(payload: Dict[str, Any]):
     for k, v in payload.items():
         if k not in SECRET_FIELDS and not k.startswith("has_"):
             merged[k] = v
+    # Drop values remembered from the previous address so they can't override the new one.
+    url_changed = {k for k in ("git_repo_url", "semaphore_url") if k in payload and payload[k] != current.get(k)}
+    if "git_repo_url" in url_changed:
+        for k in ("gitea_url", "git_repo_name"):
+            if k not in payload:
+                merged.pop(k, None)
+    if url_changed:
+        merged.pop("last_update_check_date", None)
     with _db() as conn:
+        if payload.get("notify_url") == "":
+            conn.execute("DELETE FROM kv WHERE k='secret:notify_url'")
         if "notify_type" in payload and payload["notify_type"] != current["notify_type"]:
             for key in ("notify_url", "notify_token", "notify_user_key"):
                 conn.execute("DELETE FROM kv WHERE k=?", (f"secret:{key}",))
@@ -1518,11 +1526,7 @@ async def auto_configure_stack(force: bool = Query(False)):
     else:
         logs.append("[WARN] No Semaphore URL configured yet.")
 
-    git_url = (raw.get("gitea_url") or "").strip().rstrip("/")
-    if not git_url and raw.get("git_repo_url"):
-        parsed = urlparse(raw["git_repo_url"].strip())
-        if parsed.scheme and parsed.netloc:
-            git_url = f"{parsed.scheme}://{parsed.netloc}"
+    git_url = _gitea_base_url(raw)
     git_tok = (raw.get("git_token") or "").strip()
     if git_url and git_tok:
         await _sync_gitea_key_and_token(git_url, git_tok, pub_key, log, force=force)
@@ -2296,16 +2300,21 @@ class EnsureRepoIn(BaseModel):
     private: bool = True
 
 
+@contextmanager
+def _gitea_connection_errors(git_url: str):
+    host = urlparse(git_url).hostname or "the configured address"
+    try:
+        yield
+    except (httpx.RequestError, httpx.InvalidURL) as exc:
+        raise HTTPException(502, f"Could not connect to Gitea at {host}. Check the Git Repository URL in Settings and save it.") from exc
+    except ValueError as exc:
+        raise HTTPException(502, f"{host} did not return a Gitea API response. Check the Git Repository URL in Settings.") from exc
+
+
 @app.post("/api/git/ensure-repo")
 async def ensure_git_repo(body: EnsureRepoIn):
     s = _load_settings_raw()
-    git_url = (s.get("gitea_url") or "").strip().rstrip("/")
-    if not git_url and s.get("git_repo_url"):
-        parsed = urlparse(s["git_repo_url"].strip())
-        if parsed.scheme and parsed.netloc:
-            git_url = f"{parsed.scheme}://{parsed.netloc}"
-    if not git_url and s.get("gitea_host"):
-        git_url = f"http://{s['gitea_host'].strip()}:3001"
+    git_url = _gitea_base_url(s)
     git_tok = (s.get("git_token") or "").strip()
     if not git_url or not git_tok:
         raise HTTPException(400, "Gitea URL and Git Write Token are required to configure a repository.")
@@ -2313,35 +2322,36 @@ async def ensure_git_repo(body: EnsureRepoIn):
     clean_repo = re.sub(r"[^a-zA-Z0-9._-]", "-", (body.repo_name or "ansible-playbooks").strip()) or "ansible-playbooks"
     headers = {"Authorization": f"token {git_tok}", "User-Agent": "ansible-playbook-studio/1.0", "Accept": "application/json"}
 
-    async with httpx.AsyncClient(timeout=15.0, verify=False) as client:
-        u_r = await client.get(f"{git_url}/api/v1/user", headers=headers)
-        if u_r.status_code != 200:
-            raise HTTPException(u_r.status_code, f"Gitea auth failed: {u_r.text}")
-        username = u_r.json().get("login") or u_r.json().get("username")
+    with _gitea_connection_errors(git_url):
+        async with httpx.AsyncClient(timeout=15.0, verify=False) as client:
+            u_r = await client.get(f"{git_url}/api/v1/user", headers=headers)
+            if u_r.status_code != 200:
+                raise HTTPException(u_r.status_code, f"Gitea auth failed: {u_r.text}")
+            username = u_r.json().get("login") or u_r.json().get("username")
 
-        # Check if repository already exists
-        chk_r = await client.get(f"{git_url}/api/v1/repos/{username}/{clean_repo}", headers=headers)
-        if chk_r.status_code == 200:
-            data = chk_r.json()
+            # Check if repository already exists
+            chk_r = await client.get(f"{git_url}/api/v1/repos/{username}/{clean_repo}", headers=headers)
+            if chk_r.status_code == 200:
+                data = chk_r.json()
+                repo_url = data.get("clone_url") or f"{git_url}/{username}/{clean_repo}.git"
+                branch = data.get("default_branch") or "main"
+                save_settings({"git_repo_url": repo_url, "git_branch": branch, "gitea_url": git_url})
+                return {"ok": True, "already_exists": True, "repo_url": repo_url, "message": f"Repository '{clean_repo}' already exists; linked to Settings."}
+
+            cr_r = await client.post(
+                f"{git_url}/api/v1/user/repos",
+                headers=headers,
+                json={"name": clean_repo, "private": body.private, "auto_init": True, "default_branch": "main"},
+            )
+            if cr_r.status_code not in (200, 201):
+                raise HTTPException(cr_r.status_code, f"Create repo failed: {cr_r.text}")
+            data = cr_r.json()
             repo_url = data.get("clone_url") or f"{git_url}/{username}/{clean_repo}.git"
-            branch = data.get("default_branch") or "main"
-            save_settings({"git_repo_url": repo_url, "git_branch": branch, "gitea_url": git_url})
-            return {"ok": True, "already_exists": True, "repo_url": repo_url, "message": f"Repository '{clean_repo}' already exists; linked to Settings."}
-
-        cr_r = await client.post(
-            f"{git_url}/api/v1/user/repos",
-            headers=headers,
-            json={"name": clean_repo, "private": body.private, "auto_init": True, "default_branch": "main"},
-        )
-        if cr_r.status_code not in (200, 201):
-            raise HTTPException(cr_r.status_code, f"Create repo failed: {cr_r.text}")
-        data = cr_r.json()
-        repo_url = data.get("clone_url") or f"{git_url}/{username}/{clean_repo}.git"
-        save_settings({"git_repo_url": repo_url, "git_branch": "main", "gitea_url": git_url})
-        async def _noop_log(_m: str) -> None:
-            pass
-        await _sync_repo_to_semaphore(_noop_log)
-        return {"ok": True, "already_exists": False, "repo_url": repo_url, "message": f"Created private repository '{clean_repo}' and linked to Settings."}
+            save_settings({"git_repo_url": repo_url, "git_branch": "main", "gitea_url": git_url})
+            async def _noop_log(_m: str) -> None:
+                pass
+            await _sync_repo_to_semaphore(_noop_log)
+            return {"ok": True, "already_exists": False, "repo_url": repo_url, "message": f"Created private repository '{clean_repo}' and linked to Settings."}
 
 
 @app.post("/api/git/test")
@@ -2397,29 +2407,24 @@ async def test_git():
             result["note"] = "Public repository readable (no token set)" if parts else "Reachable (no token set)"
         return result
 
-    git_url = (s.get("gitea_url") or "").strip().rstrip("/")
-    if not git_url and s.get("git_repo_url"):
-        parsed = urlparse(s["git_repo_url"].strip())
-        if parsed.scheme and parsed.netloc:
-            git_url = f"{parsed.scheme}://{parsed.netloc}"
-    if not git_url and s.get("gitea_host"):
-        git_url = f"http://{s['gitea_host'].strip()}:3001"
+    git_url = _gitea_base_url(s)
     git_tok = (s.get("git_token") or "").strip()
     if not git_url:
         raise HTTPException(400, "Gitea / Git repository URL is required.")
     headers = {"User-Agent": "ansible-playbook-studio/1.0", "Accept": "application/json"}
     if git_tok:
         headers["Authorization"] = f"token {git_tok}"
-    async with httpx.AsyncClient(timeout=15.0, verify=False) as client:
-        if git_tok:
-            r = await client.get(f"{git_url}/api/v1/user", headers=headers)
+    with _gitea_connection_errors(git_url):
+        async with httpx.AsyncClient(timeout=15.0, verify=False) as client:
+            if git_tok:
+                r = await client.get(f"{git_url}/api/v1/user", headers=headers)
+                if r.status_code != 200:
+                    raise HTTPException(r.status_code, f"Gitea auth failed: {r.text}")
+                return {"ok": True, "provider": "Gitea", "user": r.json().get("login") or r.json().get("username"), "url": git_url}
+            r = await client.get(f"{git_url}/api/v1/version", headers=headers)
             if r.status_code != 200:
-                raise HTTPException(r.status_code, f"Gitea auth failed: {r.text}")
-            return {"ok": True, "provider": "Gitea", "user": r.json().get("login") or r.json().get("username"), "url": git_url}
-        r = await client.get(f"{git_url}/api/v1/version", headers=headers)
-        if r.status_code != 200:
-            raise HTTPException(r.status_code, f"Gitea reachable check failed: HTTP {r.status_code}")
-        return {"ok": True, "provider": "Gitea", "version": r.json().get("version"), "url": git_url, "note": "Reachable (no token set)"}
+                raise HTTPException(r.status_code, f"Gitea reachable check failed: HTTP {r.status_code}")
+            return {"ok": True, "provider": "Gitea", "version": r.json().get("version"), "url": git_url, "note": "Reachable (no token set)"}
 
 
 @app.post("/api/semaphore/test")
