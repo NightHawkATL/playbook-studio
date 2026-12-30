@@ -1,6 +1,6 @@
 ---
 # Playbook Studio Qualified Example
-# Purpose: Update :latest stacks and containers across Dockhand environments with Plex idle guard.
+# Purpose: Update :latest stacks and containers across Dockhand environments with Plex idle guard and transient pull retries.
 # Required Semaphore Variables:
 #   - DOCKHAND_URL (Extra Var: e.g. http://192.168.1.20:3030)
 #   - DOCKHAND_TOKEN (Secret: Dockhand API bearer token)
@@ -168,6 +168,7 @@
             import json, os, sys, time, urllib.error, urllib.request
             BASE, TOKEN, ITEM = os.environ["DH_URL"].rstrip("/"), os.environ["DH_TOKEN"], json.loads(os.environ["JOB"])
             DRY, AMULTI, NOBATCH = os.environ["DRY"].lower() == "true", os.environ["AMULTI"].lower() == "true", {x.strip().lower() for x in json.loads(os.environ["NOBATCH"])}
+            TRANSIENT = ("toomanyrequests", "retry-after", "rate limit", "too many requests", "429", "tls handshake timeout", "i/o timeout", "connection reset", "temporary failure")
             def parse(raw):
                 txt = (raw or "").strip()
                 if not txt: return {}
@@ -197,7 +198,7 @@
                         return r.getcode(), parse(r.read().decode("utf-8", "replace"))
                 except urllib.error.HTTPError as e: return e.code, parse(e.read().decode("utf-8", "replace"))
                 except Exception as e: return 0, {"error": str(e)}
-            def act(m, p, b):
+            def act_once(m, p, b):
                 c, d = api(m, p, b)
                 if c in (200, 201, 202) and isinstance(d, dict) and d.get("jobId"):
                     dl = time.time() + 600
@@ -212,6 +213,12 @@
                 if isinstance(d, dict) and d.get("skipped") is True: return False, "Skipped (no repo changes)"
                 if c not in (200, 201, 202, 204) or (isinstance(d, dict) and d.get("success") is False): return False, err_txt(c, d)
                 return True, ""
+            def act(m, p, b):
+                for att in range(3):
+                    ok, err = act_once(m, p, b)
+                    if ok or att == 2 or not any(x in (err or "").lower() for x in TRANSIENT): return ok, err
+                    time.sleep(5 * (att + 1))
+                return False, "Retry limit exceeded"
             eid, ename, ttype, name, gid, grep, conts = ITEM["eid"], ITEM["ename"], ITEM["target_type"], ITEM["name"], ITEM.get("git_stack_id"), bool(ITEM.get("git_repull")), ITEM.get("containers") or []
             if DRY: print(json.dumps({"success": True, "label": f"[{ename}] {ttype}:{name} (dry run)", "eid": eid, "ename": ename, "containers": conts})); sys.exit(0)
             if ttype == "stack":
