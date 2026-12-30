@@ -1,12 +1,12 @@
 ---
 # Playbook Studio Qualified Example
-# Purpose: Install and enroll the PatchMon agent across reachable Linux hosts.
-# Required Semaphore Variables:
+# Purpose: Install new PatchMon agents or upgrade existing agents in-place via patchmon-agent update-agent.
+# Required Semaphore Variables (for fresh installs):
 #   - PATCHMON_URL (Extra Var: e.g. https://patchmon.example.com)
-#   - PATCHMON_API_KEY, PATCHMON_API_SECRET (Secrets: PatchMon scoped API credentials)
+#   - PATCHMON_API_KEY, PATCHMON_API_SECRET (Secrets: PatchMon API credentials)
 # Optional Semaphore Variables:
 #   - NOTIFY_URL, NOTIFY_TOKEN, NOTIFY_USER, NOTIFY_PROVIDER (Gotify/ntfy/Pushover/Pushbullet/Apprise; skipped if unset)
-#   - target_hosts (default: all), exclude_hosts (default: [])
+#   - force_reinstall (default: false), force_agent_update (default: false), target_hosts (default: all), exclude_hosts (default: [])
 
 - name: Check host reachability
   hosts: "{{ target_hosts | default('all') }}"
@@ -29,7 +29,7 @@
           ansible.builtin.group_by:
             key: unreachable_hosts
 
-- name: Deploy PatchMon agent to Linux hosts
+- name: Deploy or upgrade PatchMon agent on Linux hosts
   hosts: reachable_hosts
   gather_facts: true
   become: true
@@ -37,69 +37,196 @@
     patchmon_url: "{{ PATCHMON_URL | default('', true) | trim | regex_replace('/+$', '') }}"
     patchmon_api_key: "{{ PATCHMON_API_KEY | default('', true) | trim }}"
     patchmon_api_secret: "{{ PATCHMON_API_SECRET | default('', true) | trim }}"
+    force_reinstall: false
+    force_agent_update: false
+    reinstall_on_broken_ping: true
     exclude_hosts: []
 
   tasks:
-    - name: Validate PatchMon API configuration is provided
-      ansible.builtin.assert:
-        that:
-          - patchmon_url | length > 0
-          - patchmon_api_key | length > 0
-          - patchmon_api_secret | length > 0
-        fail_msg: "PATCHMON_URL, PATCHMON_API_KEY, and PATCHMON_API_SECRET must be set in Semaphore."
-        quiet: true
-      run_once: true
-
-    - name: Check for TrueNAS appliance marker
-      ansible.builtin.stat:
-        path: /usr/bin/midclt
-      register: midclt_stat
+    - name: Gather service facts
+      ansible.builtin.service_facts:
       check_mode: false
 
-    - name: Store host label and eligibility
+    - name: Check TrueNAS and existing PatchMon markers
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: pm_stats
+      check_mode: false
+      loop: [/usr/bin/midclt, /usr/local/bin/patchmon-agent, /etc/patchmon/credentials.yml]
+
+    - name: Store host label and existing install state
       ansible.builtin.set_fact:
         host_label: "{{ ansible_facts['hostname'] | default(inventory_hostname) }}"
-        is_excluded_host: >-
-          {{
-            (inventory_hostname in exclude_hosts)
-            or (midclt_stat.stat.exists | default(false))
-            or ((ansible_facts['hostname'] | default('') | lower) is search('truenas'))
-            or (ansible_facts['system'] | default('') != 'Linux')
-          }}
+        is_excluded_host: "{{ (inventory_hostname in exclude_hosts) or (pm_stats.results[0].stat.exists | default(false)) or ((ansible_facts['hostname'] | default('') | lower) is search('truenas')) or (ansible_facts['system'] | default('') != 'Linux') }}"
+        pm_bin_exists: "{{ pm_stats.results[1].stat.exists | default(false) }}"
+        pm_creds_exists: "{{ pm_stats.results[2].stat.exists | default(false) }}"
 
     - name: Skip TrueNAS, excluded, or non-Linux hosts
       ansible.builtin.set_fact:
         pm_outcome: skipped
       when: is_excluded_host | bool
 
-    - name: Install PatchMon agent
-      when: pm_outcome is not defined
+    - name: Probe existing PatchMon agent version and connectivity
+      when: pm_outcome is not defined and (pm_bin_exists | bool) and (pm_creds_exists | bool) and not (force_reinstall | bool)
       block:
+        - name: Check existing patchmon-agent version, ping, and check-version
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import json, subprocess
+                def run(args):
+                    p = subprocess.run(args, capture_output=True, text=True, check=False)
+                    return p.returncode, (p.stdout + "\n" + p.stderr).strip()
+                _, vout = run(["/usr/local/bin/patchmon-agent", "--version"])
+                ver = vout.splitlines()[0].strip() if vout else "unknown"
+                _, hout = run(["/usr/local/bin/patchmon-agent", "--help"])
+                can_upd = "update-agent" in hout
+                prc, _ = run(["/usr/local/bin/patchmon-agent", "ping"])
+                _, cout = run(["/usr/local/bin/patchmon-agent", "check-version"]) if can_upd else (1, "")
+                clow = cout.lower()
+                up_to_date = ("up to date" in clow) or ("already on latest" in clow)
+                print(json.dumps({"version": ver, "can_upd": can_upd, "ping_ok": (prc == 0), "update_avail": (("update available" in clow) or (can_upd and not up_to_date))}))
+          register: pm_probe_raw
+          check_mode: false
+          changed_when: false
+
+        - name: Store existing PatchMon probe
+          ansible.builtin.set_fact:
+            pm_probe: "{{ pm_probe_raw.stdout | from_json }}"
+
+    - name: Decide agent deploy vs upgrade action
+      ansible.builtin.set_fact:
+        pm_action: "{{ 'fresh_or_force' if ((force_reinstall | bool) or not (pm_bin_exists | bool) or not (pm_creds_exists | bool) or not (pm_probe.can_upd | default(false) | bool) or ((reinstall_on_broken_ping | bool) and not (pm_probe.ping_ok | default(false) | bool))) else ('upgrade_existing' if ((force_agent_update | bool) or (pm_probe.update_avail | default(false) | bool)) else 'already_current') }}"
+      when: pm_outcome is not defined
+
+    - name: Upgrade existing PatchMon agent in-place
+      when: pm_outcome is not defined and pm_action == 'upgrade_existing'
+      block:
+        - name: Run patchmon-agent update-agent
+          ansible.builtin.command: /usr/local/bin/patchmon-agent update-agent
+          register: pm_upd_res
+          changed_when: "'up to date' not in ((pm_upd_res.stdout | default('')) | lower)"
+          when: not ansible_check_mode
+
+        - name: Ensure patchmon-agent service is enabled and running
+          ansible.builtin.systemd:
+            name: patchmon-agent
+            enabled: true
+            state: started
+            daemon_reload: true
+          when: not ansible_check_mode and ('patchmon-agent.service' in ansible_facts['services'])
+
+        - name: Read updated version and trigger report
+          ansible.builtin.shell:
+            executable: /bin/bash
+            cmd: |
+              ver=$(/usr/local/bin/patchmon-agent --version 2>/dev/null | head -n1 || echo "unknown")
+              /usr/local/bin/patchmon-agent report >/dev/null 2>&1 || true
+              echo "$ver"
+          register: pm_post_ver
+          check_mode: false
+          changed_when: false
+
+        - name: Record upgraded PatchMon agent outcome
+          ansible.builtin.set_fact:
+            pm_outcome: updated
+            pm_ver_info: "{{ (pm_probe.version | default('?')) ~ ' -> ' ~ (pm_post_ver.stdout | default('?') | trim) }}"
+      rescue:
+        - name: Record failed PatchMon agent upgrade
+          ansible.builtin.set_fact:
+            pm_outcome: failed
+            pm_error: "{{ ansible_failed_result.msg | default('patchmon-agent update-agent failed') }}"
+
+    - name: Ensure already-current agent service is running
+      when: pm_outcome is not defined and pm_action == 'already_current'
+      block:
+        - name: Ensure patchmon-agent service is enabled and started
+          ansible.builtin.systemd:
+            name: patchmon-agent
+            enabled: true
+            state: started
+          when: not ansible_check_mode and ('patchmon-agent.service' in ansible_facts['services'])
+
+        - name: Record current PatchMon agent outcome
+          ansible.builtin.set_fact:
+            pm_outcome: current
+            pm_ver_info: "{{ pm_probe.version | default('installed') }}"
+      rescue:
+        - name: Record failed service start
+          ansible.builtin.set_fact:
+            pm_outcome: failed
+            pm_error: "{{ ansible_failed_result.msg | default('Failed starting patchmon-agent') }}"
+
+    - name: Fresh install or forced reinstall of PatchMon agent
+      when: pm_outcome is not defined and pm_action == 'fresh_or_force'
+      block:
+        - name: Validate PatchMon enrollment URL and credentials
+          ansible.builtin.assert:
+            that:
+              - patchmon_url | length > 0
+              - patchmon_api_key | length > 0
+              - patchmon_api_secret | length > 0
+            fail_msg: "PATCHMON_URL, PATCHMON_API_KEY, and PATCHMON_API_SECRET must be set to install new/broken hosts."
+            quiet: true
+
         - name: Ensure curl is installed
           ansible.builtin.package:
             name: curl
             state: present
 
-        - name: Run PatchMon server install script
-          ansible.builtin.shell:
-            executable: /bin/bash
-            cmd: |
-              set -euo pipefail
-              curl -fsSL "{{ patchmon_url }}/api/v1/hosts/install" \
-                -H "X-API-ID: {{ patchmon_api_key }}" \
-                -H "X-API-KEY: {{ patchmon_api_secret }}" | sh
+        - name: Download and run PatchMon install script
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import os, subprocess, sys, tempfile, urllib.error, urllib.request
+                url, key, sec, force = os.environ["PM_URL"], os.environ["PM_KEY"], os.environ["PM_SEC"], os.environ["PM_FORCE"].lower() == "true"
+                ep = f"{url}/api/v1/hosts/install" + ("?force=true" if force else "")
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(ep, headers={"X-API-ID": key, "X-API-KEY": sec, "User-Agent": "ansible-playbook-studio/1.0"}), timeout=30) as r:
+                        script = r.read().decode("utf-8", "replace")
+                except urllib.error.HTTPError as e:
+                    sys.stderr.write(f"Download failed: HTTP {e.code} {e.read().decode('utf-8', 'replace')[:300]}\n"); sys.exit(1)
+                except Exception as e:
+                    sys.stderr.write(f"Download error: {e}\n"); sys.exit(1)
+                with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as tf:
+                    tf.write(script); sp = tf.name
+                try:
+                    p = subprocess.run(["sh", sp, "--force"] if force else ["sh", sp], capture_output=True, text=True, check=False)
+                    if p.returncode != 0:
+                        out = (p.stdout + "\n" + p.stderr).replace(key, "***").replace(sec, "***")
+                        sys.stderr.write(f"Installer exited {p.returncode}: {out[-500:]}\n"); sys.exit(p.returncode)
+                finally:
+                    try: os.unlink(sp)
+                    except OSError: pass
+          environment:
+            PM_URL: "{{ patchmon_url }}"
+            PM_KEY: "{{ patchmon_api_key }}"
+            PM_SEC: "{{ patchmon_api_secret }}"
+            PM_FORCE: "{{ (force_reinstall | bool) or (pm_bin_exists | bool) }}"
           changed_when: true
-          no_log: true
           when: not ansible_check_mode
 
-        - name: Record successful PatchMon deployment
+        - name: Read installed patchmon-agent version
+          ansible.builtin.command: /usr/local/bin/patchmon-agent --version
+          register: pm_new_ver
+          check_mode: false
+          changed_when: false
+          failed_when: false
+          when: not ansible_check_mode
+
+        - name: Record successful PatchMon install
           ansible.builtin.set_fact:
-            pm_outcome: ok
+            pm_outcome: installed
+            pm_ver_info: "{{ (pm_new_ver.stdout | default('installed') | trim) if not ansible_check_mode else 'dry-run' }}"
       rescue:
-        - name: Record failed PatchMon deployment
+        - name: Record failed PatchMon installation
           ansible.builtin.set_fact:
             pm_outcome: failed
-            pm_error: "{{ ansible_failed_result.msg | default('PatchMon agent deployment failed') }}"
+            pm_error: "{{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default('PatchMon agent install failed')) }}"
 
 - name: Send combined summary notification
   hosts: localhost
@@ -111,11 +238,12 @@
     notify_token: "{{ NOTIFY_TOKEN | default('', true) | trim }}"
     notify_user: "{{ NOTIFY_USER | default('', true) | trim }}"
     notify_provider: "{{ NOTIFY_PROVIDER | default('', true) | trim | lower }}"
-    patchmon_url: "{{ PATCHMON_URL | default('', true) | trim | regex_replace('/+$', '') }}"
     rv: "{{ groups['reachable_hosts'] | default([]) | map('extract', hostvars) | list }}"
-    ok_hosts: "{{ rv | selectattr('pm_outcome', 'defined') | selectattr('pm_outcome', 'equalto', 'ok') | map(attribute='host_label') | sort | list }}"
-    skipped_hosts: "{{ rv | selectattr('pm_outcome', 'defined') | selectattr('pm_outcome', 'equalto', 'skipped') | map(attribute='host_label') | sort | list }}"
-    failed_hosts: "{{ rv | selectattr('pm_outcome', 'defined') | selectattr('pm_outcome', 'equalto', 'failed') | map(attribute='host_label') | sort | list }}"
+    installed_list: "{% set o = [] %}{% for h in rv %}{% if (h.pm_outcome | default('')) == 'installed' %}{% set _ = o.append(h.host_label ~ ' (' ~ (h.pm_ver_info | default('ok')) ~ ')') %}{% endif %}{% endfor %}{{ o | sort | list }}"
+    updated_list: "{% set o = [] %}{% for h in rv %}{% if (h.pm_outcome | default('')) == 'updated' %}{% set _ = o.append(h.host_label ~ ' (' ~ (h.pm_ver_info | default('ok')) ~ ')') %}{% endif %}{% endfor %}{{ o | sort | list }}"
+    current_list: "{% set o = [] %}{% for h in rv %}{% if (h.pm_outcome | default('')) == 'current' %}{% set _ = o.append(h.host_label ~ ' (' ~ (h.pm_ver_info | default('ok')) ~ ')') %}{% endif %}{% endfor %}{{ o | sort | list }}"
+    skip_list: "{{ rv | selectattr('pm_outcome', 'defined') | selectattr('pm_outcome', 'equalto', 'skipped') | map(attribute='host_label') | sort | list }}"
+    fail_list: "{% set o = [] %}{% for h in rv %}{% if (h.pm_outcome | default('')) == 'failed' or (h.pm_outcome is not defined) %}{% set _ = o.append((h.host_label | default(h.inventory_hostname)) ~ (' (' ~ h.pm_error ~ ')' if (h.pm_error is defined) else '')) %}{% endif %}{% endfor %}{{ o | sort | list }}"
     unreach_list: "{{ groups['unreachable_hosts'] | default([]) }}"
 
   tasks:
@@ -162,13 +290,15 @@
         N_TOK: "{{ notify_token }}"
         N_USR: "{{ notify_user }}"
         N_PRV: "{{ notify_provider }}"
-        N_TTL: "PatchMon Agent Deploy - OK: {{ ok_hosts | length }}, Skipped: {{ skipped_hosts | length }}, Failed: {{ failed_hosts | length }}"
-        N_PRI: "{{ 9 if (failed_hosts | length > 0) else (7 if (unreach_list | length > 0) else 5) }}"
+        N_TTL: "PatchMon Agent - Installed: {{ installed_list | length }}, Upgraded: {{ updated_list | length }}, Current: {{ current_list | length }}, Failed: {{ fail_list | length }}"
+        N_PRI: "{{ 9 if (fail_list | length > 0) else (7 if (unreach_list | length > 0) else 5) }}"
         N_MSG: |-
-          PatchMon Agent Deployment Complete ({{ patchmon_url }}):
-          - Deployed ({{ ok_hosts | length }}): {{ ok_hosts | join(', ') or 'None' }}
-          - Skipped ({{ skipped_hosts | length }}): {{ skipped_hosts | join(', ') or 'None' }}
-          - Failed ({{ failed_hosts | length }}): {{ failed_hosts | join(', ') or 'None' }}
+          PatchMon Agent Deploy & Upgrade Complete:
+          - Newly Installed ({{ installed_list | length }}): {{ installed_list | join(', ') or 'None' }}
+          - Upgraded ({{ updated_list | length }}): {{ updated_list | join(', ') or 'None' }}
+          - Already Current ({{ current_list | length }}): {{ current_list | join(', ') or 'None' }}
+          - Skipped ({{ skip_list | length }}): {{ skip_list | join(', ') or 'None' }}
+          - Failed ({{ fail_list | length }}): {{ fail_list | join(', ') or 'None' }}
           - Unreachable ({{ unreach_list | length }}): {{ unreach_list | join(', ') or 'None' }}
       no_log: true
       changed_when: false
@@ -176,5 +306,5 @@
 
     - name: Fail job if any host failed
       ansible.builtin.fail:
-        msg: "PatchMon deployment failed on: {{ failed_hosts | join(', ') }}"
-      when: failed_hosts | length > 0
+        msg: "PatchMon agent failures: {{ fail_list | join(' | ') }}"
+      when: fail_list | length > 0
